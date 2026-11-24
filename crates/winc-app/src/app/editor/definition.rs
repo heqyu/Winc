@@ -13,6 +13,7 @@ use ropey::Rope;
 use winc_core::movement;
 use winc_editor::definition::{self, Finder, Kind};
 use winc_editor::usages::{self, Filter};
+use winc_editor::NavServer;
 use winc_editor::{FileResult, MAX_SEARCH_THREADS, ProjectSearch, Query};
 use winc_i18n::t;
 use winc_syntax::Language;
@@ -201,14 +202,19 @@ impl App {
 
     /// 转到光标所在名字的定义（`F12`、`⌘` 单击）。
     ///
-    /// 当前文件内有定义时，跳到离光标最近的一处：优先取光标之前（含同一行）最近的一处，光标之前没有
-    /// 时取第一处；没有定义时在项目中后台搜索，只有一处就直接跳转，有多处则列出供选择。光标原本就在
-    /// 定义上时改为列出用法：局部变量只在当前文件中找（见 [`Self::show_local_usages`]），其余在项目
-    /// 中找（见 [`Self::show_usages`]）；重新赋值（之前已有同名的定义）时不算在定义上。
+    /// 项目设置里配置了该语言的外部程序时先问它（见 [`Self::external_definition`]）；没有配置
+    /// 或外部程序没有结果时按内置的启发式查找：当前文件内有定义时，跳到离光标最近的一处：优先取
+    /// 光标之前（含同一行）最近的一处，光标之前没有时取第一处；没有定义时在项目中后台搜索，只有
+    /// 一处就直接跳转，有多处则列出供选择。光标原本就在定义上时改为列出用法：局部变量只在当前
+    /// 文件中找（见 [`Self::show_local_usages`]），其余在项目中找（见 [`Self::show_usages`]）；
+    /// 重新赋值（之前已有同名的定义）时不算在定义上。
     pub(in crate::app) fn go_to_definition(&mut self) {
         let Some(name) = self.name_at_caret() else {
             return;
         };
+        if self.external_definition() {
+            return;
+        }
         let Some(doc) = self.editor.active() else {
             return;
         };
@@ -594,6 +600,167 @@ impl App {
         None
     }
 
+    /// 跳转定义、查找引用的外部程序（项目设置 `navigation.commands` 里配置的），按工作区
+    /// 复用；配置里没有该语言的命令时为 `None`。
+    fn nav_server(&mut self) -> Option<NavServer> {
+        let commands = self.project_format()?.navigation_commands;
+        (!commands.is_empty()).then_some(NavServer::new(&commands))
+    }
+
+    /// 把外部程序的位置转成浮窗的条目：读入目标文件，取该行的内容作预览。
+    ///
+    /// 读不到的文件（已删除、远端）仍然列出，只是没有预览文字。
+    fn places_from_locations(results: Vec<winc_editor::NavLocation>) -> Vec<Place> {
+        let mut previews: HashMap<PathBuf, Option<String>> = HashMap::new();
+        results
+            .into_iter()
+            .map(|location| {
+                let preview = previews
+                    .entry(location.path.clone())
+                    .or_insert_with(|| {
+                        winc_backend::fs::read_to_string(&location.path)
+                            .ok()
+                            .map(|text| {
+                                text.lines()
+                                    .nth(location.line)
+                                    .map(str::trim_start)
+                                    .unwrap_or_default()
+                                    .to_owned()
+                            })
+                    })
+                    .clone();
+                let character = preview
+                    .as_ref()
+                    .and_then(|line| {
+                        // `character` 是 UTF-16 偏移，换算成字符偏移；越界时按行尾处理。
+                        let line_chars: Vec<char> = line.chars().collect();
+                        let mut utf16 = 0;
+                        let mut chars = 0;
+                        for c in &line_chars {
+                            if utf16 >= location.character {
+                                break;
+                            }
+                            utf16 += c.len_utf16();
+                            chars += 1;
+                        }
+                        (utf16 >= location.character).then_some(chars).or(Some(line_chars.len()))
+                    })
+                    .unwrap_or(location.character);
+                Place {
+                    path: location.path.clone(),
+                    relative: location.path.display().to_string(),
+                    line: location.line,
+                    col: Some(character),
+                    preview: preview.unwrap_or_default(),
+                    marks: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    /// 问外部程序光标所在名字的定义并跳转或列出，配置了外部程序且有结果时返回 `true`。
+    ///
+    /// 请求在当前线程上等待（最多 `winc_editor::jsonrpc::TIMEOUT`）；应答不来时回退到内置的
+    /// 启发式查找。
+    fn external_definition(&mut self) -> bool {
+        let Some(results) = self.external_locations(true) else {
+            return false;
+        };
+        let name = self
+            .name_span()
+            .and_then(|(from, to)| self.editor.active()?.text_range(from, to))
+            .unwrap_or_default();
+        match results.len() {
+            0 => {
+                let at_caret = self.on_definition_line();
+                self.no_definition(&name, at_caret);
+            }
+            1 => {
+                let place = results.into_iter().next().unwrap();
+                self.jump_to(place.line, place.character, name.chars().count());
+            }
+            _ => {
+                let items = Self::places_from_locations(results);
+                self.show_places(PlacesKind::Definitions, name, items);
+            }
+        }
+        true
+    }
+
+    /// 查找引用：问外部程序，结果显示在浮窗中；配置了外部程序且有应答时返回 `true`。
+    pub(in crate::app) fn external_references(&mut self) -> bool {
+        let Some(results) = self.external_locations(false) else {
+            return false;
+        };
+        let name = self
+            .name_span()
+            .and_then(|(from, to)| self.editor.active()?.text_range(from, to))
+            .unwrap_or_default();
+        let items = Self::places_from_locations(results);
+        match items.len() {
+            0 => self.hint_at_name(t!("editor-usages-not-found", name = name.as_str())),
+            _ => self.show_places(PlacesKind::Usages, name, items),
+        }
+        true
+    }
+
+    /// 问外部程序光标所在位置的 `definition`（`definition` 为真）或 `references`。
+    ///
+    /// 没有配置该语言的外部程序、连接建立失败或应答不来时返回 `None`（调用方回退到内置的
+    /// 启发式）。`references` 的结果排除了定义本身。
+    fn external_locations(
+        &mut self,
+        definition: bool,
+    ) -> Option<Vec<winc_editor::NavLocation>> {
+        let server = self.nav_server()?;
+        let doc = self.editor.active()?;
+        let language = doc.highlighter.language();
+        let path = doc.path.as_deref()?;
+        let (line, col) = doc.text().pos_to_line_col(doc.selection.head);
+        let text = doc.text().rope()?;
+        // LSP 的列偏移按 UTF-16 码元计：把当前行的字符偏移换算过去。
+        let line_text = text.line(line.min(text.len_lines().saturating_sub(1)));
+        let character = line_text
+            .chars()
+            .take(col)
+            .map(|c| c.len_utf16())
+            .sum::<usize>();
+        let uri = path_to_uri(path);
+        if definition {
+            server.definition(language, &uri, line, character)
+        } else {
+            // 用法：去掉定义所在的那一处（与发起位置相同的）。
+            server
+                .references(language, &uri, line, character)
+                .map(|results| {
+                    results
+                        .into_iter()
+                        .filter(|location| {
+                            location.line != line || location.character != character
+                        })
+                        .collect()
+                })
+        }
+    }
+
+    /// 光标所在的行是否是一个定义（内置启发式的判断），用于外部程序返回空时的提示。
+    fn on_definition_line(&self) -> bool {
+        let Some(doc) = self.editor.active() else {
+            return false;
+        };
+        let (line, _) = doc.text().pos_to_line_col(doc.selection.head);
+        let Some(text) = doc.text().rope() else {
+            return false;
+        };
+        let line_text = text.line(line.min(text.len_lines().saturating_sub(1))).to_string();
+        let name = self
+            .name_span()
+            .and_then(|(from, to)| doc.text_range(from, to))
+            .unwrap_or_default();
+        Finder::new(&name, false, false)
+            .is_some_and(|finder| finder.in_line(&line_text).is_some())
+    }
+
     /// 在状态栏提示没有找到 `name` 的定义。
     ///
     /// `at_caret` 为 `true` 时改为提示光标处本身就是定义。
@@ -712,7 +879,9 @@ impl App {
 
     /// 查找引用（`⇧F12`）：对光标所在的名字做全字匹配、区分大小写的全局搜索。
     ///
-    /// 结果显示在侧栏的搜索面板中。没有打开目录时在状态栏提示。
+    /// 项目设置里配置了该语言的外部程序时先问它（见 [`Self::external_references`]）；没有配置
+    /// 或应答不来时按内置的方式：全字匹配的全局搜索，结果显示在侧栏的搜索面板中。没有打开目录
+    /// 时在状态栏提示。
     pub(in crate::app) fn find_references(&mut self) {
         if self.editor.workspace.is_none() {
             self.flash(t!("editor-open-folder-first"));
@@ -721,6 +890,11 @@ impl App {
         let Some(name) = self.name_at_caret() else {
             return;
         };
+
+        if self.external_references() {
+            self.request_redraw();
+            return;
+        }
 
         self.panels.global.case_sensitive = true;
         self.panels.global.whole_word = true;
@@ -858,4 +1032,26 @@ fn name_in_preview(
     let start = highlight.start + hit.rfind(name)?;
     let from = preview[..start].chars().count();
     Some(from..from + name.chars().count())
+}
+
+/// 把本机路径写成 `file://` URI（外部程序识别的写法；空格等按百分号编码）。
+fn path_to_uri(path: &Path) -> String {
+    let mut uri = String::from("file:///");
+    #[cfg(windows)]
+    let path = {
+        // Windows 的 `C:\…` 写成 `C:/…`。
+        path.to_string_lossy().replace('\\', "/")
+    };
+    #[cfg(not(windows))]
+    let path = path.to_string_lossy().into_owned();
+    for byte in path.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':'
+            | b'@' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' => {
+                uri.push(*byte as char)
+            }
+            byte => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
 }

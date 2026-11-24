@@ -1,5 +1,6 @@
-//! 跳转定义、查找引用的外部程序：按项目设置 `navigation.commands` 配置的命令，经
-//! [`jsonrpc`](super::jsonrpc) 与它通讯。
+//! 跳转定义、查找引用的外部程序：按项目设置 `navigation.commands` 配置的命令，经 JSON-RPC
+//! 2.0（LSP 风格的 `Content-Length` 分帧，标准输入输出）与它通讯，传输层见
+//! `navigation::jsonrpc`。
 //!
 //! 一个工作区一个 [`Server`]：配置里写了该语言的命令时，第一次用到才启动外部程序（常驻，
 //! 之后复用）；启动失败、应答不来或结果无法理解时返回 `None`，调用方回退到内置的启发式查找。
