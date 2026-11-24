@@ -3,6 +3,8 @@
 //!
 //! 每个子模块负责一类命令，由 [`App`] 上对应的方法调用；文档状态保存在 [`App`] 的字段里。
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 pub(super) mod bookmarks;
@@ -65,4 +67,8 @@ pub(crate) struct Jumps {
     pub(in crate::app) navigation: editor::navigation::Navigation,
     /// 正在后台进行的项目内定义查找。
     pub(in crate::app) definitions: Option<editor::definition::DefinitionSearch>,
+    /// 跳转定义、查找引用的外部程序：连接在多次查找之间复用；附带创建时的命令表，命令表
+    /// 变了就重建。
+    pub(in crate::app) nav_server:
+        Option<(BTreeMap<String, String>, winc_editor::NavServer)>,
 }

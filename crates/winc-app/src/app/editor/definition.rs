@@ -602,9 +602,23 @@ impl App {
 
     /// 跳转定义、查找引用的外部程序（项目设置 `navigation.commands` 里配置的），按工作区
     /// 复用；配置里没有该语言的命令时为 `None`。
-    fn nav_server(&mut self) -> Option<NavServer> {
+    ///
+    /// 服务器连同创建时的命令表记在 [`Jumps::nav_server`] 里，外部程序因此常驻；配置的
+    /// `navigation` 节变了就重建。
+    fn nav_server(&mut self) -> Option<&NavServer> {
         let commands = self.project_format()?.navigation_commands;
-        (!commands.is_empty()).then_some(NavServer::new(&commands))
+        if commands.is_empty() {
+            self.jumps.nav_server = None;
+            return None;
+        }
+        match &self.jumps.nav_server {
+            Some((old, _)) if *old == commands => {}
+            _ => {
+                let server = NavServer::new(&commands);
+                self.jumps.nav_server = Some((commands, server));
+            }
+        }
+        Some(&self.jumps.nav_server.as_ref()?.1)
     }
 
     /// 把外部程序的位置转成浮窗的条目：读入目标文件，取该行的内容作预览。
@@ -712,10 +726,12 @@ impl App {
         &mut self,
         definition: bool,
     ) -> Option<Vec<winc_editor::NavLocation>> {
-        let server = self.nav_server()?;
+        // `NavServer` 是克隆句柄：取一份出来，后面的编辑器状态照常访问。
+        let server = self.nav_server()?.clone();
         let doc = self.editor.active()?;
         let language = doc.highlighter.language();
         let path = doc.path.as_deref()?;
+        let root = self.editor.root()?.to_path_buf();
         let (line, col) = doc.text().pos_to_line_col(doc.selection.head);
         let text = doc.text().rope()?;
         // LSP 的列偏移按 UTF-16 码元计：把当前行的字符偏移换算过去。
@@ -727,11 +743,11 @@ impl App {
             .sum::<usize>();
         let uri = path_to_uri(path);
         if definition {
-            server.definition(language, &uri, line, character)
+            server.definition(language, &uri, line, character, &root)
         } else {
             // 用法：去掉定义所在的那一处（与发起位置相同的）。
             server
-                .references(language, &uri, line, character)
+                .references(language, &uri, line, character, &root)
                 .map(|results| {
                     results
                         .into_iter()
