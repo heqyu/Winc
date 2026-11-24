@@ -15,5 +15,8 @@ pub mod definition;
 pub mod jsonrpc;
 pub mod keypath;
 pub mod links;
+pub mod nav_server;
 pub mod symbols;
 pub mod usages;
+
+pub use nav_server::{Location, Server};
