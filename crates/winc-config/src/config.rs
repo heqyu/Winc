@@ -295,6 +295,11 @@ pub struct Config {
     ///
     /// 没写的语言自动选择工具。
     pub fix_commands: BTreeMap<String, String>,
+    /// 各语言跳转定义和查找引用的外部程序命令，键是语言的 id。
+    ///
+    /// 命令经 JSON-RPC（LSP 风格的 Content-Length 分帧，标准输入输出）通讯；没写的语言
+    /// 用内置的启发式查找。
+    pub navigation_commands: BTreeMap<String, String>,
 }
 
 /// 终端里哪一边的 ⌥ 当 Meta 用；另一边仍然输入 `å`、`∑` 这类字符。
@@ -811,7 +816,8 @@ impl Config {
         out
     }
 
-    /// 读取项目配置（`root` 下的 `.winc/config.json`），只认 `format` 一节，其他内容报告后忽略。
+    /// 读取项目配置（`root` 下的 `.winc/config.json`），只认 `format` 和 `navigation` 两节，
+    /// 其他内容报告后忽略。
     ///
     /// 文件不存在时返回 `None`；无法读取或无法理解的部分与用户配置相同，退回默认值并报告。
     /// 远端主机上的目录没有项目配置：这里只读本机的文件，项目配置管的格式化也只在本机运行。
@@ -840,10 +846,12 @@ impl Config {
             return (config, problems);
         };
         for (key, value) in object {
-            if key == "format" {
-                read_section(&mut config, "format", FORMAT, value, &mut problems);
-            } else {
-                problems.push(t!("config-project-unsupported-key", key = key.as_str()));
+            match key.as_str() {
+                "format" => read_section(&mut config, "format", FORMAT, value, &mut problems),
+                "navigation" => {
+                    read_section(&mut config, "navigation", NAVIGATION, value, &mut problems)
+                }
+                _ => problems.push(t!("config-project-unsupported-key", key = key.as_str())),
             }
         }
         (config, problems)
