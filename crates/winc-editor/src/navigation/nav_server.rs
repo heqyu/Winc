@@ -64,14 +64,17 @@ impl Server {
     }
 
     /// 在 `uri`（`file://` URI）的 `line` 行 `character` 列转到定义，返回找到的各处位置。
+    ///
+    /// `root` 是工作区打开的目录，外部程序在这里启动。
     pub fn definition(
         &self,
         language: &Language,
         uri: &str,
         line: usize,
         character: usize,
+        root: &Path,
     ) -> Option<Vec<Location>> {
-        let result = self.call(language, "winc/definition", uri, line, character)?;
+        let result = self.call(language, "winc/definition", uri, line, character, root)?;
         Some(locations(&result))
     }
 
@@ -82,12 +85,15 @@ impl Server {
         uri: &str,
         line: usize,
         character: usize,
+        root: &Path,
     ) -> Option<Vec<Location>> {
-        let result = self.call(language, "winc/references", uri, line, character)?;
+        let result = self.call(language, "winc/references", uri, line, character, root)?;
         Some(locations(&result))
     }
 
     /// 发出 `method` 请求：连接还没建立时先启动外部程序；应答不来时丢弃连接，下次重建。
+    ///
+    /// 外部程序的工作目录取工作区打开的目录 `root`（它从这里查找项目）。
     fn call(
         &self,
         language: &Language,
@@ -95,12 +101,13 @@ impl Server {
         uri: &str,
         line: usize,
         character: usize,
+        root: &Path,
     ) -> Option<Json> {
         let mut connections = self.shared.connections.lock().unwrap_or_else(|e| e.into_inner());
         let entry = connections.entry(language.id).or_default();
         if entry.is_none() {
             let command = self.shared.commands.get(language.id)?;
-            *entry = Connection::start(&mut command_line(command)?, Path::new("/"));
+            *entry = Connection::start(&mut command_line(command)?, root);
         }
         let result = entry
             .as_ref()?
