@@ -6,11 +6,13 @@
 //! - `symbols`：提取文件内的函数、类型、标题等符号，供转到符号使用。
 //! - `keypath`：计算光标在 JSON、YAML、TOML 文件中的键路径。
 //! - `links`：找出一行中的网址、Markdown 链接和维基链接。
+//! - `jsonrpc`：与跳转定义、查找引用的外部程序通讯的 JSON-RPC 传输层。
 //!
 //! 各模块只处理调用方传入的文本，不访问磁盘，也不依赖界面。
 
 pub mod bookmarks;
 pub mod definition;
+pub mod jsonrpc;
 pub mod keypath;
 pub mod links;
 pub mod symbols;
