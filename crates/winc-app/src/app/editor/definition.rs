@@ -691,7 +691,18 @@ impl App {
             }
             1 => {
                 let place = results.into_iter().next().unwrap();
-                self.jump_to(place.line, place.character, name.chars().count());
+                // 目标常在其他文件中：经 `open_place` 打开文件再跳，直接 `jump_to` 只会
+                // 在当前文档里跳同一行号。列传 `None`：打开后按名字在该行里重新定位，
+                // 外部程序给的 UTF-16 偏移与文档的字符偏移在有宽字符的行上会差一两位。
+                let place = Place {
+                    path: place.path,
+                    relative: String::new(),
+                    line: place.line,
+                    col: None,
+                    preview: String::new(),
+                    marks: Vec::new(),
+                };
+                self.open_place(&place, &name);
             }
             _ => {
                 let items = Self::places_from_locations(results);
