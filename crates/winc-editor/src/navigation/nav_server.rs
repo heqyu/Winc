@@ -106,13 +106,26 @@ impl Server {
         let mut connections = self.shared.connections.lock().unwrap_or_else(|e| e.into_inner());
         let entry = connections.entry(language.id).or_default();
         if entry.is_none() {
-            let command = self.shared.commands.get(language.id)?;
-            *entry = Connection::start(&mut command_line(command)?, root);
+            let Some(command) = self.shared.commands.get(language.id) else {
+                eprintln!("winc nav: {method}: no command for {}", language.id);
+                return None;
+            };
+            match Connection::start(&mut command_line(command)?, root) {
+                Some(connection) => {
+                    eprintln!("winc nav: external program started for {}", language.id);
+                    *entry = Some(connection);
+                }
+                None => {
+                    eprintln!("winc nav: failed to start {}", command);
+                    return None;
+                }
+            }
         }
         let result = entry
             .as_ref()?
             .call(method, &params(uri, line, character));
         if result.is_none() {
+            eprintln!("winc nav: {method} returned no result, retrying next time");
             // 连接已废（进程退出、应答不来）：丢掉，下次调用重新启动。
             if let Some(connection) = entry.take() {
                 connection.shutdown();
