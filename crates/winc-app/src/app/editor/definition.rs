@@ -726,8 +726,13 @@ impl App {
         &mut self,
         definition: bool,
     ) -> Option<Vec<winc_editor::NavLocation>> {
-        // `NavServer` 是克隆句柄：取一份出来，后面的编辑器状态照常访问。
-        let server = self.nav_server()?.clone();
+        let server = match self.nav_server() {
+            Some(server) => server.clone(),
+            None => {
+                eprintln!("winc nav: no server configured (open a folder with .winc/config.json)");
+                return None;
+            }
+        };
         let doc = self.editor.active()?;
         let language = doc.highlighter.language();
         let path = doc.path.as_deref()?;
