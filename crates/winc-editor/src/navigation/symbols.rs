@@ -198,6 +198,16 @@ static TOP_VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
 static PY_ASSIGN: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^(?P<name>IDENT)\s*(?::[^=]*)?=(?:[^=]|$)"));
 
+/// Lua 的函数定义：`function name(...)`、`local function name(...)`，名字可以带 `.`、`:` 的
+/// 限定（`M.helper`、`Class:method`），限定部分完整保留在名字里。
+static LUA_FUNCTION: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^(?:local\s+)?function\s+(?P<name>IDENT(?:[.:]IDENT)*)"));
+
+/// Lua 顶层的局部变量（文件内后续函数的 upvalue）：`local name = …`，Luau 的
+/// `local name <const> = …` 也算；`==` 比较不算。
+static LUA_LOCAL: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^local\s+(?P<name>IDENT)(?:\s*<[^>]*>)?\s*=(?:[^=]|$)"));
+
 /// shell 函数：`name() {` 或 `function name {`。
 static SHELL_FUNCTION: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^\s*(?:function\s+(?P<name>[\w.:-]+)|(?P<bare>[\w.:-]+)\s*\(\))"));
@@ -707,6 +717,26 @@ fn recognize(
                 indent,
                 None,
             ));
+        }
+        "lua" => {
+            // 只认顶格的定义：函数体内的局部变量和嵌套函数不列进大纲。
+            if let Some(caps) = LUA_FUNCTION.captures(content)
+                && indent == 0
+            {
+                // 带表名或接收者的写法（`M.helper`、`Class:method`）是方法。
+                let kind = if caps["name"].contains(['.', ':']) {
+                    SymbolKind::Method
+                } else {
+                    SymbolKind::Function
+                };
+                return found(&caps, kind);
+            }
+            if indent == 0
+                && let Some(caps) = LUA_LOCAL.captures(content)
+            {
+                return found(&caps, SymbolKind::Variable);
+            }
+            return None;
         }
         "text" | "json" | "html" | "xml" | "svg" | "css" | "scss" | "sass" | "less" | "wxss"
         | "dockerfile" | "dotenv" | "ignore" => return None,
