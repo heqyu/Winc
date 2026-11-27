@@ -444,11 +444,49 @@ fn lua_long_brackets_hide_their_lines() {
         "local a = [[同一行结束]] local b = 2\n",
         "--[[ 同一行结束 ]]\nfunction after()\nend\n",
     );
-    assert_eq!(names("lua", text), ["get5x", "after"]);
+    assert_eq!(names("lua", text), ["get5x", "text", "a", "after"]);
     // 引号中的、行注释中不紧跟注释符的 `[[` 不是开头。
     let text = concat!(
         "local s = find(\"[[\", '\\'[[')\nfunction quoted()\nend\n",
         "-- 见 [[ 的写法\nfunction commented()\nend\n",
     );
-    assert_eq!(names("lua", text), ["quoted", "commented"]);
+    assert_eq!(names("lua", text), ["s", "quoted", "commented"]);
+}
+
+/// Lua 的函数定义与顶层的局部变量：方法的限定名（`Class:method`）完整写出，顶层的
+/// `local`（文件内后续函数的 upvalue）列为变量；函数体内的定义不列进大纲。
+#[test]
+fn lua_functions_and_top_locals() {
+    let text = "\
+local logic_chat_channel_friend = require('game.logic.chat')
+local ui_chat_channel_friend = UIClass()
+
+function ui_chat_channel_friend:ctor()
+    local inner = 1
+end
+
+function ui_chat_channel_friend:OnShow()
+end
+
+function M.helper(a)
+end
+
+function helper()
+end
+
+local function local_helper()
+end
+";
+    assert_eq!(
+        outline("lua", text),
+        [
+            ("logic_chat_channel_friend".into(), "变量", None),
+            ("ui_chat_channel_friend".into(), "变量", None),
+            ("ui_chat_channel_friend:ctor".into(), "方法", None),
+            ("ui_chat_channel_friend:OnShow".into(), "方法", None),
+            ("M.helper".into(), "方法", None),
+            ("helper".into(), "函数", None),
+            ("local_helper".into(), "函数", None),
+        ]
+    );
 }
