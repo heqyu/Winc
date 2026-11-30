@@ -43,7 +43,7 @@ fn each_protocol_has_its_path_body_and_key_header() {
         body(AiProtocol::ChatCompletions),
         concat!(
             r#"{"messages":[{"content":"S","role":"system"},"#,
-            r#"{"content":"U","role":"user"}],"model":"m"}"#
+            r#"{"content":"U","role":"user"}],"model":"m","stream":true}"#
         )
     );
     assert_eq!(
@@ -119,6 +119,26 @@ fn the_text_is_read_from_each_protocol_reply() {
 }
 
 #[test]
+fn the_text_is_assembled_from_stream_events() {
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n",
+        "\n",
+        ": ping\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"fix: \"}}]}\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n",
+        "data: {\"choices\":[]}\n",
+        "data: [DONE]\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\n",
+    );
+    assert_eq!(stream_text(sse).as_deref(), Some("fix: a"));
+    assert_eq!(stream_text("\r\ndata: {\"broken\"\r\n"), None);
+    assert_eq!(
+        stream_text(r#"{"choices":[{"message":{"content":"x"}}]}"#),
+        None
+    );
+}
+
+#[test]
 fn errors_and_thinking_are_read_from_the_reply() {
     let message = |json: &str| error_message(&Json::parse(json).unwrap());
     let nested = r#"{"type":"error","error":{"type":"not_found_error","message":"model: x"}}"#;
@@ -126,6 +146,10 @@ fn errors_and_thinking_are_read_from_the_reply() {
     assert_eq!(
         message(r#"{"message":"Unauthorized"}"#).as_deref(),
         Some("Unauthorized")
+    );
+    assert_eq!(
+        message(r#"{"code":11101,"msg":"Non-stream chat request is not supported"}"#).as_deref(),
+        Some("Non-stream chat request is not supported")
     );
     assert_eq!(message(r#"{"error":"bad"}"#), None);
 

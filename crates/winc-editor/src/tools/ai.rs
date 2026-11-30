@@ -1,7 +1,8 @@
 //! 调用模型生成文本：按配置的协议构造单轮对话的请求，用 `curl` 发送，从响应中取出文本。
 //!
-//! 支持 Chat Completions、Responses、Messages、Interactions 四种协议，不使用流式响应。网址、
-//! 请求头和正文以 `curl` 配置的形式从标准输入传入，密钥和正文不出现在进程的命令行参数中。
+//! 支持 Chat Completions、Responses、Messages、Interactions 四种协议。Chat Completions 以
+//! 流式发送（部分服务只接受流式请求），从事件流中拼接增量文本；其余协议不使用流式响应。
+//! 网址、请求头和正文以 `curl` 配置的形式从标准输入传入，密钥和正文不出现在进程的命令行参数中。
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -116,14 +117,24 @@ pub fn complete(
         }));
     }
     let response = parse_response(&output.stdout).ok_or(AiError::Send(SendError::Invalid))?;
-    let reply = Json::parse(&String::from_utf8_lossy(&response.body));
+    let body = String::from_utf8_lossy(&response.body);
+    let reply = Json::parse(&body);
     if !(200..300).contains(&response.status) {
         let message = reply.as_ref().and_then(error_message);
         return Err(AiError::Status(response.status, message));
     }
-    let text = reply
-        .as_ref()
-        .and_then(|r| reply_text(endpoint.protocol, r));
+    let text = match endpoint.protocol {
+        // Chat Completions 已按流式发送：回答通常在事件流中；忽略流式选项的服务按非流式
+        // JSON 返回，退回普通的解析。
+        AiProtocol::ChatCompletions => stream_text(&body).or_else(|| {
+            reply
+                .as_ref()
+                .and_then(|r| reply_text(endpoint.protocol, r))
+        }),
+        _ => reply
+            .as_ref()
+            .and_then(|r| reply_text(endpoint.protocol, r)),
+    };
     let text = without_thinking(&text.unwrap_or_default())
         .trim()
         .to_owned();
@@ -142,10 +153,11 @@ fn request(endpoint: &Endpoint, system: &str, input: &str) -> (&'static str, Jso
     };
     match endpoint.protocol {
         AiProtocol::ChatCompletions => {
+            // 流式发送：部分服务只接受流式请求；忽略流式选项、按非流式返回的服务另行解析。
             let messages = Json::Array(vec![message("system", system), message("user", input)]);
             (
                 "/chat/completions",
-                Json::object([model, ("messages", messages)]),
+                Json::object([model, ("messages", messages), ("stream", Json::Bool(true))]),
             )
         }
         AiProtocol::Responses => {
@@ -235,10 +247,41 @@ fn items<'a>(json: &'a Json, key: &str, kind: &'a str) -> impl Iterator<Item = &
         .filter(move |item| item.get("type").and_then(Json::as_str) == Some(kind))
 }
 
-/// 返回错误响应中的说明：四种协议都写在 `error.message`，部分兼容接口写在顶层的 `message`。
+/// 拼接流式响应（SSE 事件流）中各事件的 `choices[0].delta.content`，到 `[DONE]` 为止；
+/// 正文中没有事件流时返回 `None`。
+fn stream_text(body: &str) -> Option<String> {
+    let mut text = String::new();
+    for line in body.lines() {
+        // 空行和 `event:`、`: ping` 等行跳过；坏掉的事件整个退回非流式的解析。
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let chunk = Json::parse(data)?;
+        let delta = chunk
+            .get("choices")
+            .and_then(Json::as_array)
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice.get("delta"));
+        if let Some(part) = delta
+            .and_then(|delta| delta.get("content"))
+            .and_then(Json::as_str)
+        {
+            text.push_str(part);
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// 返回错误响应中的说明：四种协议都写在 `error.message`，部分兼容接口写在顶层的 `message`
+/// 或 `msg`。
 fn error_message(reply: &Json) -> Option<String> {
     let message = (reply.get("error").and_then(|e| e.get("message")))
-        .or_else(|| reply.get("message"))?
+        .or_else(|| reply.get("message"))
+        .or_else(|| reply.get("msg"))?
         .as_str()?
         .trim();
     (!message.is_empty()).then(|| message.to_owned())
