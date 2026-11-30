@@ -42,7 +42,7 @@ editor-large-no-multi-cursor = 文件过大，不支持多光标查找
 
 editor-word-wrap-on-large = 文件过大，无法自动换行
 editor-word-wrap-on-pending = 已开启自动换行（大文件模式）
-editor-word-wrap-on-table = 按列对齐的表格不支持自动换行
+editor-word-wrap-on-table = 按列对齐的表格不支持自动换行，关闭「CSV、TSV 按列对齐」后可换行
 editor-word-wrap-on = 已开启自动换行
 editor-word-wrap-off = 已关闭自动换行
 editor-fold-large = 文件过大，无法折叠
@@ -117,6 +117,20 @@ editor-large-identity = 文件有多个硬链接或属于其他用户，保存�
 editor-large-handed-save = 大文件不能以管理员身份保存
 editor-moved-while-saving = 文件在保存期间被移走
 editor-large-cannot-compare = 文件过大，无法比较
+editor-compare-no-text = 当前标签页中没有可比较的文本
+editor-compare-clipboard-empty = 剪贴板中没有文字
+editor-compare-clipboard-too-large = 剪贴板中的文字过大，无法比较
+editor-compare-clipboard-identical = 「{ $name }」与剪贴板中的文字相同
+editor-compare-clipboard-identical-selection = 所选内容与剪贴板中的文字相同
+editor-compare-clipboard-title = 剪贴板 ↔ { $name }
+editor-compare-saved-untitled = 「{ $name }」尚未保存过
+editor-compare-saved-failed = 无法读取「{ $name }」：{ $error }
+editor-compare-saved-identical = 「{ $name }」与已保存的版本相同
+editor-compare-saved-title = 已保存的版本 ↔ { $name }
+editor-compare-side-clipboard = 剪贴板
+editor-compare-side-saved = 已保存的版本
+editor-compare-side-line = { $name } 第 { $line } 行
+editor-compare-side-lines = { $name } 第 { $first }–{ $last } 行
 editor-large-utf8-only = 文件过大，只能按 UTF-8 打开
 editor-file-read-only = 文件为只读
 editor-temp-file-failed = 无法创建临时文件
@@ -130,6 +144,7 @@ editor-download-skipped-link-loop = 符号链接存在循环
 editor-open-binary = 此文件为二进制文件，无法打开
 editor-open-too-large = 文件过大（{ $size } MB），超过 { $limit } GB 的上限
 editor-unreadable-not-found = 文件不存在
+editor-new-file = 新文件，保存后写入磁盘
 editor-unreadable-permission = 无读取权限
 editor-unreadable-failed = 读取失败（{ $error }）
 editor-unsupported-image = 图片
@@ -203,6 +218,15 @@ editor-vim-help-supported = 支持
 editor-vim-help-unsupported = 不支持
 editor-vim-help-ex = 命令行的命令（方括号中的部分可省略）
 editor-vim-help-options = :set 的选项（括号中是缩写）
+editor-vim-help-lists = 列表与只读视图（文件树、搜索结果、大纲、提交列表、Git 日志、只读的预览）
+editor-vim-help-list-move = 上下移动
+editor-vim-help-list-ends = 移到第一行、最后一行
+editor-vim-help-list-page = 向下、向上翻页
+editor-vim-help-list-fold = 收起、展开（仅列表）
+editor-vim-help-list-open = 打开（仅列表）
+editor-vim-help-list-focus = 在侧栏、编辑区与终端之间移动焦点
+editor-vim-help-tree = 文件树
+editor-vim-key-notice = { $key } 已由 Vim 处理，未执行「{ $action }」
 
 ## 复制和粘贴。
 
@@ -220,6 +244,8 @@ editor-paste-image-markdown-only = 图片只能粘贴到 Markdown 文件或文�
 editor-paste-image-save-failed = 无法保存图片：{ $error }
 editor-paste-clipboard-empty = 剪贴板为空
 editor-paste-clipboard-unavailable = 无法写入系统剪贴板
+editor-copied-image = 已复制图片
+editor-copy-image-failed = 无法复制图片：{ $error }
 editor-paste-copy-name = { $stem } 副本{ $ext }
 editor-paste-copy-name-numbered = { $stem } 副本 { $number }{ $ext }
 
@@ -234,3 +260,34 @@ hex-goto-placeholder = 0x4E 或 78
 hex-goto-total = 共 { $size }
 editor-readonly-hex = 十六进制视图只能查看
 editor-definition-in-dependencies = 项目中没有「{ $name }」的定义，正在依赖目录中查找…
+
+## HTTP 请求文件。
+
+editor-http-sending = 正在发送请求…
+editor-http-cancel = 取消请求
+editor-http-cancelled = 已取消请求
+editor-http-received = 已收到响应：{ $status }，用时 { $millis } 毫秒
+editor-http-failed = 无法发送请求：{ $error }
+editor-http-no-request = 光标处未找到请求
+editor-http-undefined-variable = 无法发送请求：变量「{ $name }」未定义
+editor-http-response-title = 响应：{ $request }
+editor-http-binary-body = （二进制内容，{ $size } 字节）
+editor-http-body-truncated = （仅显示前 { $shown } 字节，共 { $size } 字节）
+editor-http-curl-missing = 未找到 curl
+editor-http-too-large = 响应过大
+
+## 美化与压缩 JSON。
+
+editor-json-not-found = 未找到 JSON
+editor-json-invalid = 无法{ $action ->
+        [compact] 压缩
+       *[pretty] 美化
+    } JSON：第 { $line } 行第 { $column } 列不符合 JSON 语法
+editor-json-incomplete = 无法{ $action ->
+        [compact] 压缩
+       *[pretty] 美化
+    } JSON：内容不完整
+editor-json-too-deep = 无法{ $action ->
+        [compact] 压缩
+       *[pretty] 美化
+    } JSON：嵌套超过 { $depth } 层

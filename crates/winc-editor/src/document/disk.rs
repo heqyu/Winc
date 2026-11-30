@@ -50,7 +50,7 @@ impl Reread {
         } = self;
         let outcome = match append.and_then(|a| a.read(&path)) {
             Some(appended) => Outcome::Appended(appended),
-            None => Outcome::Loaded(load_chosen(&path, chosen, allow_binary, encoding)),
+            None => Outcome::Loaded(load_chosen(&path, chosen, allow_binary, encoding, None)),
         };
         DiskRead {
             path,
@@ -119,7 +119,7 @@ impl DiskTake {
     /// 读取文件，可以逐行比较时算出改动（耗时与文件大小成正比，在后台线程上调用）。
     pub fn read(self) -> DiskTaken {
         let binary = self.encoding == Encoding::Binary;
-        let loaded = load_chosen(&self.path, self.chosen, binary, self.encoding);
+        let loaded = load_chosen(&self.path, self.chosen, binary, self.encoding, None);
         let changes = match (&loaded, &self.current) {
             (Ok(fresh), Some(current))
                 if !matches!(fresh.encoding, Encoding::Lossy | Encoding::Binary) =>
@@ -160,6 +160,24 @@ pub struct DiskTaken {
 pub struct Opened {
     config: FileConfig,
     content: OpenedContent,
+}
+
+impl Opened {
+    /// 文件是否已不存在（其他读取错误不算）。
+    pub(crate) fn missing(&self) -> bool {
+        matches!(
+            &self.content,
+            OpenedContent::Text(Err(OpenError::Io(error))) if winc_backend::fs::is_absent(error)
+        )
+    }
+
+    /// 文件不存在、可以在该路径新建：路径中间的一段不是目录时建不出来，不算。
+    pub(crate) fn creatable(&self) -> bool {
+        let OpenedContent::Text(Err(OpenError::Io(error))) = &self.content else {
+            return false;
+        };
+        error.kind() == io::ErrorKind::NotFound
+    }
 }
 
 /// 打开时读到了什么。
@@ -266,6 +284,7 @@ impl Document {
     /// 另存为：换成新路径（语言按新文件名重新识别）并保存。
     ///
     /// 保存失败时文档仍对应原来的路径（语言、`.editorconfig` 也恢复），不会指向一个没有写成的文件。
+    /// 保存成功后不再保留打开时选用的写法（[`Document::opened_path`]）。
     ///
     /// # Errors
     ///
@@ -274,14 +293,22 @@ impl Document {
         let before = (
             self.path.clone(),
             self.highlighter.clone(),
+            self.language_chosen,
             self.editorconfig.clone(),
         );
         self.set_path(path);
         let result = self.save();
         if result.is_err() {
-            (self.path, self.highlighter, self.editorconfig) = before;
+            (
+                self.path,
+                self.highlighter,
+                self.language_chosen,
+                self.editorconfig,
+            ) = before;
             self.revision += 1;
             self.columns = None;
+        } else {
+            self.opened_path = None;
         }
         result
     }
@@ -365,15 +392,7 @@ impl Document {
             .path
             .as_deref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, t!("editor-file-no-path")))?;
-        let too_large = || io::Error::other(t!("editor-large-cannot-compare")).into();
-        // 大文件读入时要先把整个文件扫一遍建索引，无法逐行比较，因此先按大小排除。
-        if winc_backend::fs::metadata(path)?.len > LARGE_FILE {
-            return Err(too_large());
-        }
-        match load_auto(path, false, self.encoding, None)?.text {
-            Content::Rope(rope) => Ok(rope.to_string()),
-            Content::Large(_) => Err(too_large()),
-        }
+        saved_text(path, self.encoding)
     }
 
     /// 解决冲突：换成磁盘上的内容，放弃未保存的修改。
@@ -727,14 +746,48 @@ impl Document {
         self.pending_hex
     }
 
+    /// 尚未读取的文档读取时文件不存在则成为新文件（见 [`Document::new_file`]）。
+    pub(crate) fn read_as_new(&mut self) {
+        self.pending_new = true;
+    }
+
+    /// 尚未读取的文档读取时文件不存在是否成为新文件（见 [`Document::read_as_new`]）。
+    pub(crate) fn reads_as_new(&self) -> bool {
+        self.pending_new
+    }
+
+    /// 用后台读到文件不存在的 `opened` 建一个对应 `path` 的空文档：新文件，保存时才写入磁盘。
+    ///
+    /// 语言按文件名识别，`.editorconfig` 取自 `opened`，自身不访问磁盘。
+    pub(crate) fn new_file(id: DocumentId, path: PathBuf, opened: Opened) -> Self {
+        let mut document = Document::empty(id);
+        document.set_path_with(path, opened.config);
+        if let Some(eol) = document.editorconfig.end_of_line {
+            document.line_ending = eol;
+        }
+        document
+    }
+
+    /// 是否是还没写入过磁盘的新文件：有路径、显示的是文本，但从未读写过磁盘上的文件。
+    pub fn is_new_file(&self) -> bool {
+        self.path.is_some() && self.disk_mtime.is_none() && self.holds_file_text()
+    }
+
     /// 文本是否就是文件的内容：已经读取，不是十六进制视图，也不是打不开的文件的占位标签。
     pub fn holds_file_text(&self) -> bool {
         !self.pending && self.hex.is_none() && self.unsupported.is_none()
     }
 
-    /// 尚未读取的文档读取时用的编码：用户选的（见 `Document::chosen`），没有选时为 `None`。
-    pub(crate) fn reads_with(&self) -> Option<Encoding> {
+    /// 用户通过「通过编码重新打开」选的编码（见 `Document::chosen`），没有选时为 `None`：
+    /// 尚未读取的文档读取时，以及之后从磁盘重新读取时，按该编码解码。
+    pub fn chosen_encoding(&self) -> Option<Encoding> {
         self.chosen
+    }
+
+    /// 恢复现场时记下用户选过的编码 `encoding`，自身不读取：尚未读取的文档读取时按该编码解码，
+    /// 已有内容的文档（取自备份）之后从磁盘重新读取时按该编码解码。
+    pub fn restore_chosen_encoding(&mut self, encoding: Encoding) {
+        self.chosen = Some(encoding);
     }
 
     /// 读好以后按 `encoding` 解码时记下它，之后从磁盘重新读取仍按它解码。
@@ -788,7 +841,8 @@ impl Document {
     }
 
     /// 与 [`Document::read_any`] 相同；`as_text` 为 `true` 时图片和二进制文件也按文本读入
-    /// （「以文本方式打开」），读过的字节计入 `progress`。
+    /// （「以文本方式打开」），`encoding` 是用户选的编码时按 [`load_chosen`] 读，读过的字节计入
+    /// `progress`。
     pub(crate) fn read(
         path: &Path,
         as_text: bool,
@@ -812,10 +866,9 @@ impl Document {
             } else if !as_text && winc_preview::pdf::supported() && winc_preview::pdf::is_pdf(path)
             {
                 OpenedContent::Pdf(mtime())
-            } else if let Some(encoding) = encoding.filter(|e| *e != Encoding::Utf8) {
-                OpenedContent::Text(load_as(path, encoding))
             } else {
-                OpenedContent::Text(load_auto(path, as_text, Encoding::Utf8, progress))
+                let loaded = load_chosen(path, encoding, as_text, Encoding::Utf8, progress);
+                OpenedContent::Text(loaded)
             }
         };
         // 远端的文件：内容和 `.editorconfig` 各要一次往返，互不依赖，同时进行。
@@ -950,18 +1003,20 @@ fn load_as(path: &Path, encoding: Encoding) -> Result<Loaded, OpenError> {
     })
 }
 
-/// 按用户选的编码 `chosen` 重新读文件：选的是 UTF-8 时仍然读（大文件也能读），不再判断是否
-/// 二进制；选的是其他编码时按它解码；没有选时同 [`load_with`]。
+/// 按用户选的编码 `chosen` 读文件：选的是 UTF-8 时仍然读（大文件也能读），不再判断是否二进制，
+/// 也不改按 Unicode 转义显示；选的是其他编码时按该编码解码；没有选时同 [`load_auto`]。已读的字节
+/// 计入 `progress`。
 fn load_chosen(
     path: &Path,
     chosen: Option<Encoding>,
     allow_binary: bool,
     encoding: Encoding,
+    progress: Option<&ReadProgress>,
 ) -> Result<Loaded, OpenError> {
     match chosen {
-        Some(Encoding::Utf8) => load_with(path, true, Encoding::Utf8, None),
+        Some(Encoding::Utf8) => load_with(path, true, Encoding::Utf8, progress),
         Some(chosen) => load_as(path, chosen),
-        None => load_auto(path, allow_binary, encoding, None),
+        None => load_auto(path, allow_binary, encoding, progress),
     }
 }
 
@@ -969,6 +1024,24 @@ fn load_chosen(
 /// 仍然读入，编码记为 `Binary`。
 pub(super) fn load(path: &Path, allow_binary: bool) -> Result<Loaded, OpenError> {
     load_auto(path, allow_binary, Encoding::Utf8, None)
+}
+
+/// 读出磁盘上文件 `path` 的内容（按编码 `encoding` 解码，换行统一为 `\n`），用于和编辑器中的
+/// 内容比较。耗时与文件大小成正比，应在后台线程调用。
+///
+/// # Errors
+///
+/// 读取失败、文件变成二进制、超过大小上限，或是按需读取的大文件时返回 [`OpenError`]。
+pub fn saved_text(path: &Path, encoding: Encoding) -> Result<String, OpenError> {
+    let too_large = || io::Error::other(t!("editor-large-cannot-compare")).into();
+    // 大文件读入时要先把整个文件扫一遍建索引，无法逐行比较，因此先按大小排除。
+    if winc_backend::fs::metadata(path)?.len > LARGE_FILE {
+        return Err(too_large());
+    }
+    match load_auto(path, false, encoding, None)?.text {
+        Content::Rope(rope) => Ok(rope.to_string()),
+        Content::Large(_) => Err(too_large()),
+    }
 }
 
 /// 与 [`load_with`] 相同，读好后再按 [`unicode_escapes`] 判断是否改按 Unicode 转义显示。
@@ -1227,7 +1300,7 @@ fn write_rope(
         });
     }
     let bytes = charset::encode_with(&rope.to_string(), encoding, origin).map_err(|c| {
-        let (char, encoding) = (c.to_string(), encoding.label());
+        let (char, encoding) = (c.to_string(), charset::label(encoding));
         let message = t!(
             "editor-encoding-unencodable",
             char = char,

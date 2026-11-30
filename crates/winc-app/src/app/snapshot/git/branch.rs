@@ -57,8 +57,8 @@ fn branch_menu_creates_switches_pushes_and_deletes() {
     assert_eq!(head(&app), "featurex");
     assert!(app.git.branches.iter().any(|b| b.name == "side"));
 
-    // 菜单里：当前分支只能从它新建分支和重命名，别的分支能检出、新建、比较、合并、变基、删除。
-    // 没有上游：分支选择器里的拉取灰显。
+    // 菜单里：当前分支只能从它新建分支、重命名和复制名字，别的分支另外还能检出、比较、合并、
+    // 变基、删除。没有上游：分支选择器里的拉取灰显。
     assert!(!app.picker_action_enabled(crate::app::PickerPart::Pull));
     let ops = |app: &App, name: &str| {
         branch_ops(index_of(app, name), &app.git.branches, &[], &[], false)
@@ -66,8 +66,8 @@ fn branch_menu_creates_switches_pushes_and_deletes() {
             .filter(|entry| matches!(entry, MenuEntry::Item(..)))
             .count()
     };
-    assert_eq!(ops(&app, "featurex"), 2);
-    assert_eq!(ops(&app, "main"), 8);
+    assert_eq!(ops(&app, "featurex"), 3);
+    assert_eq!(ops(&app, "main"), 9);
 
     // 检出 main，再删除 featurex。
     let main = index_of(&app, "main");
@@ -103,12 +103,11 @@ fn branch_menu_creates_switches_pushes_and_deletes() {
     // 没有远程：推送说明原因。
     app.run_branch_command(MenuCommand::GitPush);
     assert!(
-        app.notice
-            .text
-            .as_deref()
+        app.notices
+            .text()
             .is_some_and(|n| n.contains("未配置远程仓库")),
         "{:?}",
-        app.notice.text
+        app.notices.text()
     );
 
     // 加一个远程：第一次推送设好上游，之后获取、拉取都能用，远程分支出现在列表里。
@@ -155,6 +154,13 @@ fn branch_menu_creates_switches_pushes_and_deletes() {
     git_in(&root, &["push", "-q", "origin", "main:topic"]);
     app.run_branch_command(MenuCommand::GitFetch);
     let topic = index_of(&app, "origin/topic");
+    // 复制远程分支的名字时带着远程名，和列表里显示的一致。
+    choose_in_branch_menu(&mut app, MenuCommand::GitBranch(BranchOp::CopyName, topic));
+    assert_eq!(app.clipboard_text().as_deref(), Some("origin/topic"));
+    assert_eq!(
+        app.status.message.as_deref(),
+        Some("已复制分支名「origin/topic」")
+    );
     choose_in_branch_menu(&mut app, MenuCommand::GitBranch(BranchOp::Checkout, topic));
     assert_eq!(head(&app), "topic");
     paint(&mut app);
@@ -602,19 +608,14 @@ fn carrying_changes_works_when_git_refuses_the_switch() {
     git_in(&root, &["switch", "-q", "main"]);
     std::fs::write(&file, lines.replacen("1\n", "mine\n", 1)).unwrap();
     app.git_refresh();
-    app.notice.text = None;
+    app.notices.clear();
     app.switch_branch(other, false);
     app.git_refresh();
     let current = app.git.branches.iter().find(|b| b.current).unwrap();
     assert_eq!(current.name, "other");
     assert!(std::fs::read_to_string(&file).unwrap().contains("<<<<<<<"));
     assert_eq!(app.git.stashes.len(), 1);
-    assert!(
-        app.notice
-            .text
-            .as_deref()
-            .is_some_and(|n| n.contains("other"))
-    );
+    assert!(app.notices.text().is_some_and(|n| n.contains("other")));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -646,8 +647,8 @@ fn an_untracked_file_in_the_way_is_stashed_and_reported() {
     assert_eq!(app.git.stashes.len(), 1, "无法恢复的内容保留在储藏里");
     // 工作区没有冲突标记，提示不能说有。
     let conflict = winc_i18n::t!("git-switch-carry-conflict", branch = "other");
-    assert_ne!(app.notice.text.as_deref(), Some(conflict.as_str()));
-    assert!(app.notice.text.is_some());
+    assert_ne!(app.notices.text(), Some(conflict.as_str()));
+    assert!(!app.notices.is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -677,9 +678,9 @@ fn a_failed_stash_reports_why_the_switch_failed() {
         .find(|b| b.name == "other")
         .unwrap()
         .clone();
-    app.notice.text = None;
+    app.notices.clear();
     app.carry_then_checkout(other);
-    let notice = app.notice.text.as_deref().unwrap();
+    let notice = app.notices.text().unwrap();
     assert!(!notice.to_lowercase().contains("stash"), "{notice}");
     assert!(app.git.stashes.is_empty());
     let _ = std::fs::remove_dir_all(&root);
@@ -703,7 +704,7 @@ fn a_refused_switch_with_nothing_to_stash_keeps_old_stashes() {
     app.carry_then_checkout(missing);
     app.git_refresh();
     assert_eq!(app.git.stashes.len(), 1);
-    assert!(app.notice.text.is_some());
+    assert!(!app.notices.is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -828,12 +829,11 @@ fn pulling_keeps_uncommitted_changes_and_reports_a_conflicting_restore() {
     app.git_refresh();
     assert_eq!(app.git.status.as_ref().unwrap().behind, 0);
     assert!(
-        app.notice
-            .text
-            .as_deref()
+        app.notices
+            .text()
             .is_some_and(|n| n.contains("拉取完成") && n.contains("保留在储藏中")),
         "{:?}",
-        app.notice.text
+        app.notices.text()
     );
     assert!(std::fs::read_to_string(&file).unwrap().contains("mine"));
     assert_eq!(app.git.stashes.len(), 1);
@@ -1301,5 +1301,51 @@ fn publishing_asks_with_the_target_remote_until_told_not_to() {
 
     let _ = std::fs::remove_dir_all(&fork);
     let _ = std::fs::remove_dir_all(&origin);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 回归（#515）：仓库的钩子未经信任时切换分支被拒绝，关掉询问信任的提示框后无处再信任。失败
+/// 提示提供「信任此仓库…」，信任后可以切换。
+#[cfg(unix)]
+#[test]
+fn a_refused_switch_offers_to_trust_the_repository() {
+    use crate::app::NoticeAction;
+    use crate::app::git::branch::BranchOp;
+    use crate::app::input::context_menu::MenuCommand;
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some((mut app, root)) = git_app("git-trust-refused", false) else {
+        return;
+    };
+    git_in(&root, &["add", "."]);
+    git_in(&root, &["commit", "-q", "-m", "second"]);
+    git_in(&root, &["branch", "side"]);
+    let hook = root.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    app.git_refresh();
+    let side = (app.git.branches.iter()).position(|b| b.name == "side");
+    let checkout = MenuCommand::GitBranch(BranchOp::Checkout, side.unwrap());
+    choose_in_branch_menu(&mut app, checkout);
+    app.poll_branch_ops();
+    assert_eq!(head_name(&app).as_deref(), Some("main"));
+    let action = Some(NoticeAction::TrustGitRepository(root.clone()));
+    assert_eq!(
+        app.notices.action().cloned(),
+        action,
+        "{:?}",
+        app.notices.text()
+    );
+
+    let git = app.git.tool.get().unwrap();
+    let fingerprint = git.known_untrusted(&root).unwrap().fingerprint;
+    app.answer_git_trust(&root, fingerprint, true);
+    let side = (app.git.branches.iter()).position(|b| b.name == "side");
+    choose_in_branch_menu(
+        &mut app,
+        MenuCommand::GitBranch(BranchOp::Checkout, side.unwrap()),
+    );
+    app.poll_branch_ops();
+    assert_eq!(head_name(&app).as_deref(), Some("side"));
     let _ = std::fs::remove_dir_all(&root);
 }

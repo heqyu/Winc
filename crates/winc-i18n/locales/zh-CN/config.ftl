@@ -8,6 +8,16 @@ config-project-read-failed = 无法读取（{ $error }），已忽略
 config-project-invalid-json = 不是有效的 JSON 对象，已忽略
 config-project-unsupported-key = 项目设置仅支持 format 和 navigation，已忽略 { $key }
 
+## 用户主题（themes/*.json）。
+
+config-custom-theme-invalid-json = 主题文件不是有效的 JSON，已忽略
+config-custom-theme-read-failed = 无法读取（{ $error }），已忽略
+config-custom-theme-invalid-id = 文件名不是有效的 UTF-8，已忽略
+config-custom-theme-built-in-id = 文件名与内置主题的 id 相同，已忽略
+config-custom-theme-root-not-object = 主题文件的顶层应为对象，已忽略
+config-custom-theme-unknown-base = base 中的内置主题「{ $value }」不存在，已忽略
+config-custom-theme-invalid-color = { $name } 应为 #RRGGBB 或 #RGB 格式的颜色，已忽略
+
 ## 运行配置（.winc/run.json）。
 
 config-run-read-failed = 无法读取（{ $error }），已忽略
@@ -21,9 +31,13 @@ config-run-template-note = 每项需要 name 和 command；args、cwd、env 为�
 
 config-theme-invalid = { $name } 的值只能是 auto、dark 或 light，已忽略
 config-render-whitespace-invalid = { $name } 的值只能是 none、selection、trailing 或 all，已忽略
+config-cursor-style-invalid = { $name } 的值只能是 line、block 或 underline，已忽略
+config-right-click-invalid = { $name } 的值只能是 menu 或 copyOrPaste，已忽略
 config-smooth-caret-invalid = { $name } 的值只能是 off、snappy 或 gliding，已忽略
 config-open-worktree-invalid = { $name } 的值只能是 ask、newWindow 或 currentWindow，已忽略
 config-pull-invalid = { $name } 的值只能是 config、merge 或 rebase，已忽略
+config-ai-protocol-invalid = { $name } 的值只能是 chatCompletions、responses、messages 或 interactions，已忽略
+config-log-placement-invalid = { $name } 的值只能是 panel 或 editor，已忽略
 config-auto-save-invalid = { $name } 的值只能是 off、onFocusChange 或 afterDelay，已忽略
 config-drop-folder-invalid = { $name } 的值只能是 ask、add 或 open，已忽略
 config-find-in-files-invalid = { $name } 的值只能是 sidebar 或 dialog，已忽略
@@ -37,6 +51,7 @@ config-vim-leader-invalid = { $name } 应为一个按键的记法，已忽略
 config-vim-keys-invalid = { $name } 应为映射的数组，各项含 mode（normal、visual、insert 或 operator）、keys 与 to，已忽略
 config-background-fit-invalid = { $name } 的值只能是 fill、fit、stretch 或 tile，已忽略
 config-text-width-invalid = { $name } 的值只能是 standard、wide 或 full，已忽略
+config-split-preview-position-invalid = { $name } 的值只能是 right 或 left，已忽略
 config-language-invalid = { $name } 的值只能是 auto、zh-CN 或 en-US，已忽略
 config-not-integer = { $name } 应为整数（当前为 { $value }），已忽略
 config-not-string = { $name } 应为字符串，已忽略
@@ -45,6 +60,7 @@ config-title-bar-style-invalid = { $name } 应为 "custom" 或 "native"，已忽
 config-option-as-meta-invalid = { $name } 应为 "left"、"right"、"both" 或 "none"，已忽略
 config-not-array = { $name } 应为数组，已忽略
 config-item-not-non-empty-string = { $name } 中的项应为非空字符串，已忽略
+config-item-not-column = { $name } 中的项应为 1 至 { $max } 的整数，已忽略
 config-item-not-string = { $name } 中的项应为字符串，已忽略
 config-not-object = { $name } 应为对象，已忽略
 config-remote-folder-invalid = { $name }：键应写成「主机:/远端目录」，如 devbox:/home/me，已忽略
@@ -64,5 +80,6 @@ config-label-vim-scroll-off = 光标与窗口边缘之间保留的行数
 config-label-vim-timeout-len = 映射等待后续按键的毫秒数
 config-label-vim-yank-highlight = 复制后高亮的毫秒数
 config-label-repository-scan-depth = 仓库扫描深度
+config-label-ai-timeout = 等待模型响应的秒数
 config-label-lines = 行数
 config-label-contrast = 对比度

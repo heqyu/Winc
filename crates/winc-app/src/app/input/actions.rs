@@ -2,7 +2,7 @@
 //!
 //! 快捷键和命令面板都经由 [`App::run_action`] 执行，每个命令只有一处实现。
 
-use winc_core::transform::Case;
+use winc_core::transform::{Case, JsonLayout};
 use winc_editor::panes::Axis;
 use winc_editor::{Command, EntryKind, FoldCommand};
 use winc_preview::markdown::paragraph::Kind;
@@ -10,7 +10,7 @@ use winit::keyboard::NamedKey;
 
 use super::*;
 use crate::field::TextField;
-use crate::keymap::{Action, Context};
+use crate::keymap::{Action, Context, Group};
 use crate::layout::{PanelButton, SearchButton, SettingsPage, SidebarView};
 
 impl App {
@@ -23,6 +23,12 @@ impl App {
 
         if !self.action_available(action) {
             return false;
+        }
+        // 「未提交的更改」中编辑的命令（复制、粘贴、撤销等）交给当前段，按差异标签处理。
+        if action.group() == crate::keymap::Group::Edit
+            && let Some(done) = self.in_combined_current(|app| app.run_action(action))
+        {
+            return done;
         }
         if action == Copy && self.vim_side_copy() {
             return true;
@@ -85,6 +91,7 @@ impl App {
                     && !self.picker_lists_symbols()
                     && !self.overlays.picker.folders
                     && !self.overlays.picker.languages
+                    && !self.overlays.picker.notices
                     && self.overlays.picker.vim_list.is_none()
                     && self.overlays.picker.remote.is_none()
                 {
@@ -105,7 +112,10 @@ impl App {
             GoBack => self.navigate_history(false),
             GoForward => self.navigate_history(true),
             Settings => self.open_settings(),
+            ExportSettings => self.pick(Pick::ExportSettings),
+            ImportSettings => self.pick(Pick::ImportSettings),
             ReleaseNotes => self.open_release_notes(crate::release_notes::Scope::All),
+            RecentNotices => self.open_notice_history(),
             KeyboardShortcuts => {
                 self.open_settings();
                 self.settings_show_page(SettingsPage::Keys);
@@ -125,9 +135,18 @@ impl App {
             OpenRecent => self.open_recent_folders(),
             Save => self.save_active(),
             SaveAs => {
-                if let Some(id) = self.editor.active().map(|d| d.id) {
+                if let Some(id) = self
+                    .editor
+                    .active()
+                    .filter(|doc| !doc.terminal)
+                    .map(|doc| doc.id)
+                {
                     self.pick(Pick::SaveAs(id));
                 }
+            }
+            // Git 面板（日志或筛选输入框）获得焦点时关闭面板中显示的日志，不关闭编辑区的标签。
+            CloseTab if self.git_panel_focused() => {
+                self.close_panel_log(self.git.panel.at);
             }
             CloseTab => {
                 if let Some(index) = self.editor.active {
@@ -153,18 +172,40 @@ impl App {
             NextPane => self.cycle_pane(true),
             PreviousPane => self.cycle_pane(false),
             SplitTerminal => self.split_terminal(),
+            MoveTerminalToGroup => self.move_terminal_to_new_group(),
+            MoveTerminalToEditor => self.move_terminal_to_editor(),
+            MoveTerminalToPanel => self.move_terminal_to_panel(),
             NextTerminalPane => self.cycle_terminal_pane(true),
             PreviousTerminalPane => self.cycle_terminal_pane(false),
             NextTab => self.cycle_tab(true),
             PreviousTab => self.cycle_tab(false),
+            FocusTab1 | FocusTab2 | FocusTab3 | FocusTab4 | FocusTab5 | FocusTab6 | FocusTab7
+            | FocusTab8 | FocusTab9 => {
+                if let Some(index) = action.tab_index() {
+                    self.focus_tab_number(index);
+                }
+            }
+            SwitchTab => self.switch_tab(true),
+            SwitchTabBack => self.switch_tab(false),
             CloseFolder => self.close_folder(),
             // 只有一个窗口，关闭窗口就是退出，未保存的内容按退出的流程备份或询问。
             CloseWindow => self.request_close_window(),
-            CopyPath | CopyRelativePath | RevealInFinder => match self.shortcut_target() {
-                Some(path) if action == RevealInFinder => self.reveal_in_file_manager(&path),
-                Some(path) => self.copy_path(&path, action == CopyRelativePath),
-                None => self.flash(winc_i18n::t!("cmd-no-selected-file")),
-            },
+            CopyPath | CopyRelativePath | CopyFileName | RevealInFinder => {
+                match self.shortcut_target() {
+                    Some(path) if action == RevealInFinder => self.reveal_in_file_manager(&path),
+                    Some(path) if action == CopyFileName => self.copy_file_names(&[path]),
+                    Some(path) => self.copy_path(&path, action == CopyRelativePath),
+                    None => self.flash(winc_i18n::t!("cmd-no-selected-file")),
+                }
+            }
+            CopyAsPrompt => {
+                let paths = self
+                    .editor
+                    .workspace
+                    .as_ref()
+                    .map_or_else(Vec::new, winc_editor::Workspace::selection);
+                self.copy_as_prompt(paths);
+            }
             CopyKeyPath => self.copy_key_path(),
             CopyReference => self.copy_reference(false),
             CopyAbsoluteReference => self.copy_reference(true),
@@ -172,6 +213,7 @@ impl App {
                 let target = self.shortcut_target();
                 self.open_in_terminal(target.as_deref());
             }
+            RevealActiveInTree => self.locate_active_in_tree(),
             CopyActivePath | RevealActiveFile => {
                 match self.editor.active().and_then(|d| d.path.clone()) {
                     Some(path) if action == RevealActiveFile => self.reveal_in_file_manager(&path),
@@ -329,6 +371,8 @@ impl App {
                     },
                 );
             }
+            PrettyPrintJson => self.reformat_json(JsonLayout::Pretty),
+            MinifyJson => self.reformat_json(JsonLayout::Compact),
             IndentUsingSpaces => self.use_indent(false),
             IndentUsingTabs => self.use_indent(true),
             ConvertIndentationToSpaces => self.convert_indentation(false),
@@ -364,9 +408,11 @@ impl App {
                 }
             }
             Fix => self.fix_active(),
+            CompareWithClipboard => self.compare_with_clipboard(),
+            CompareWithSaved => self.compare_with_saved(),
 
-            // 日志标签里 `⌘F` 是筛选输入框。
-            Find if self.log_active() => {
+            // 日志里 `⌘F` 是筛选输入框。
+            Find if self.log_focused() => {
                 self.focus = Focus::LogFilter;
                 self.git.log.filter.select_all();
                 self.request_redraw();
@@ -452,6 +498,7 @@ impl App {
             ZoomIn => self.step_zoom(Some(true)),
             ZoomOut => self.step_zoom(Some(false)),
             ResetZoom => self.step_zoom(None),
+            ToggleFullScreen => self.toggle_fullscreen(),
             ThemeAuto => self.set_theme_choice(ThemeChoice::Auto),
             ThemeLight => self.set_theme_choice(ThemeChoice::Light),
             ThemeDark => self.set_theme_choice(ThemeChoice::Dark),
@@ -473,13 +520,18 @@ impl App {
             // 差异标签里在两侧的改动之间跳；普通文件里在行号栏标出的改动之间跳。
             NextDifference | PreviousDifference => {
                 let forward = action == NextDifference;
-                if self.editor.active().is_some_and(|d| d.diff.is_some()) {
+                if self.combined_active() {
+                    self.step_combined_change(forward);
+                } else if self.editor.active().is_some_and(|d| d.diff.is_some()) {
                     self.jump_difference(forward);
                 } else if self.jump_conflict(forward) {
                     // 有合并冲突的文件里先在冲突之间跳。
                 } else if !self.jump_change(forward) {
                     return false;
                 }
+            }
+            NextDiffFile | PreviousDiffFile if self.combined_active() => {
+                self.step_combined_file(action == NextDiffFile);
             }
             NextDiffFile | PreviousDiffFile => {
                 if !self.editor.active().is_some_and(|d| d.diff.is_some()) {
@@ -494,18 +546,30 @@ impl App {
                 self.settings_toggle(crate::layout::Setting::DiffInline);
             }
             GitShowChanges => self.git_show_changes(),
+            GitShowAllChanges => self.open_combined(None),
+            GitToggleCombinedDiff => self.toggle_combined_diff(),
             ChangesShowDiff | ChangesOpenSource | ChangesRollback => {
                 return self.run_changes_action(action);
             }
+            // 面板模式下显示、隐藏 Git 面板，编辑区模式下打开日志标签。
+            GitShowLog if self.git.panel.docked => self.toggle_git_panel(),
             GitShowLog => self.git_show_log(),
             GitGoToRevision => self.open_go_to_revision(),
             GitRewordCommit => self.reword_selected_commit(),
             GitGoToChildCommit => self.go_to_log_relative(false),
             GitGoToParentCommit => self.go_to_log_relative(true),
             GitShowOutput => self.show_git_output(),
+            GitGenerateCommitMessage => {
+                // 生成的信息填入提交视图的信息框，提交视图未显示时先打开。
+                if !self.commit_shown() {
+                    self.show_commit();
+                }
+                self.generate_commit_message();
+            }
             GitClone => self.open_clone_dialog(),
             GitInit => self.git_init(),
             GitSwitchRepository => self.switch_location(true),
+            GitAddRepository => self.open_add_repository_dialog(),
             GitSwitchWorktree => self.switch_location(false),
             GitNewWorktree => self.open_worktree_dialog(),
             // 这几个命令要在仓库里：不在时说明，不弹空的选择器、不跑注定失败的 `git`。
@@ -552,12 +616,15 @@ impl App {
             ToggleTerminalPanel => self.click_terminal_button(),
             EnableTerminal => self.settings_toggle(crate::layout::Setting::TerminalModule),
             RunConfiguration => self.run_current_config(),
+            RunCurrentFile => self.run_active_file(),
             StopConfiguration => self.stop_current_config(),
             EditRunConfigurations => self.edit_run_configs(),
+            SendHttpRequest => return self.send_http_request(None),
             ClearTerminal => self.clear_terminal(),
             TerminalCopy => self.terminal_copy(false),
             TerminalPaste => self.terminal_paste(),
             NewTerminal => self.new_terminal_tab(),
+            NewEditorTerminal => self.new_editor_terminal(None),
             CloseTerminal => self.close_terminal_pane(),
             NextTerminal => self.cycle_terminal_tab(true),
             PreviousTerminal => self.cycle_terminal_tab(false),
@@ -593,9 +660,52 @@ impl App {
     /// 命令当前是否可用：属于某个模块的命令只在模块开着时可用。
     pub(in crate::app) fn action_available(&self, action: Action) -> bool {
         match action {
+            Action::Save | Action::SaveAs
+                if self.editor.active().is_some_and(|doc| doc.terminal) =>
+            {
+                return false;
+            }
             Action::RunConfiguration if self.editor.root().is_none() => return false,
+            // 焦点不在文件树或没有选中项时不可用：快捷键不被占用，交给其他控件处理。
+            Action::CopyAsPrompt => {
+                return self.focus == Focus::Tree
+                    && self
+                        .editor
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|ws| ws.current_path().is_some());
+            }
+            Action::RunCurrentFile if !self.may_run_active_file() => return false,
+            Action::MoveTerminalToEditor
+                if self.terminal.editor_at(self.terminal.group_at).is_some()
+                    || self.terminal.tab().is_none() =>
+            {
+                return false;
+            }
+            Action::MoveTerminalToPanel
+                if !self.terminal_in_editor()
+                    || !self.editor.active().is_some_and(|doc| doc.terminal) =>
+            {
+                return false;
+            }
             // 编辑提交说明只在日志里可用；其余位置同一个键执行其他命令。
-            Action::GitRewordCommit if !self.log_active() => return false,
+            Action::GitRewordCommit if !self.log_focused() => return false,
+            // Git 面板中的日志获得焦点时，编辑、查找文字的命令不作用于编辑区的文档；复制和查找
+            // 按日志处理（复制提交号、筛选），日志自己的命令照常执行。
+            _ if self.focus == Focus::GitPanel
+                && matches!(action.group(), Group::Edit | Group::Find)
+                && !matches!(
+                    action,
+                    Action::Copy
+                        | Action::Find
+                        | Action::GitRewordCommit
+                        | Action::GitGoToChildCommit
+                        | Action::GitGoToParentCommit
+                        | Action::GitGoToRevision
+                ) =>
+            {
+                return false;
+            }
             // 转到子提交、父提交只在日志的提交列表上可用：文件列表里 `←` 是返回。
             Action::GitGoToChildCommit | Action::GitGoToParentCommit
                 if !self.log_list_focused() =>
@@ -616,6 +726,8 @@ impl App {
             }
             action if action.markdown_only() && !self.markdown_keys() => return false,
             Action::EditRunConfigurations if self.editor.root().is_none() => return false,
+            // 只在 `.http` 请求文件中可用；其余文件中同一个键执行其他命令。
+            Action::SendHttpRequest if !self.active_is_http() => return false,
             // 窗格的命令只在有东西可拆、可换时可用，否则同一个键执行其他命令或交给终端。
             Action::SplitRight | Action::SplitDown if self.editor.active.is_none() => {
                 return false;
@@ -680,6 +792,7 @@ impl App {
             return;
         }
         let path = entry.path.clone();
+        self.editor.choose_spelling(&path);
         self.open_path(&path);
         if keep_focus {
             self.focus = Focus::Tree;
@@ -693,7 +806,8 @@ impl App {
         }
         self.focus = match self.panels.sidebar.view {
             SidebarView::Files => Focus::Tree,
-            SidebarView::Search => Focus::GlobalQuery,
+            SidebarView::Search if self.editor.workspace.is_some() => Focus::GlobalQuery,
+            SidebarView::Search => self.focus,
             SidebarView::Commit => self.commit_view_focus(),
         };
     }

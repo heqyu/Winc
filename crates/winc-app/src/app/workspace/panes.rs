@@ -16,11 +16,25 @@ use crate::app::preview::PanePreview;
 /// 分隔线的粗细（逻辑像素）。
 pub(crate) const DIVIDER: f32 = 1.0;
 /// 分隔线两侧各放宽的可拖动范围（逻辑像素，取自调参）。
-const GRIP: f32 = 3.0;
+pub(crate) const GRIP: f32 = 3.0;
 /// 拆分后每一侧的最小宽度或高度（逻辑像素，取自调参）。
 const PANE_MIN: f32 = 160.0;
-/// 拖动标签时，鼠标离窗格边缘不足窗格宽或高的这一比例就拆分，否则放进窗格。
-const DROP_EDGE: f32 = 1.0 / 3.0;
+/// 拖动标签或文件时贴着窗格边缘、放下会拆分的一条的宽度：窗格宽或高的这一比例，限制在
+/// [`DROP_EDGE_MIN`] 至 [`DROP_EDGE_MAX`] 之间。
+///
+/// 取自调参：大窗格中只有贴边的窄条拆分，其余位置都在窗格中打开；窄窗格的边缘仍便于拖中。
+const DROP_EDGE: f32 = 0.1;
+/// 拆分边缘的最小宽度（逻辑像素），见 [`DROP_EDGE`]。
+const DROP_EDGE_MIN: f32 = 32.0;
+/// 拆分边缘的最大宽度（逻辑像素），见 [`DROP_EDGE`]。
+const DROP_EDGE_MAX: f32 = 96.0;
+
+/// 返回宽或高为 `len`（逻辑像素）的窗格贴边拆分的一条的宽度（见 [`DROP_EDGE`]），不超过一半。
+pub(crate) fn drop_edge(len: f32) -> f32 {
+    (len * DROP_EDGE)
+        .clamp(DROP_EDGE_MIN, DROP_EDGE_MAX)
+        .min(len / 2.0)
+}
 
 /// 一个窗格的位置。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,7 +122,8 @@ struct ParkedPane {
     preview: PanePreview,
     /// 日志视图在绘制时更新的状态。
     log: crate::app::git::log::LogFrame,
-    /// 上一次画出的标签栏控件：标签、新建和列表按钮、预览切换与浏览器按钮。
+    /// 最近一次从前台换下时的标签栏控件：标签、新建和列表按钮、预览切换与浏览器按钮。
+    /// 绘制该窗格时临时换到前台，换回后随之更新。
     controls: Vec<Rect>,
 }
 
@@ -253,6 +268,9 @@ impl App {
             return false;
         }
         self.settle_editor_glide();
+        // 换下的窗格保留当前的标签栏控件，系统命中测试据此把它们排除在标题栏之外；临时换到前台
+        // 再换回（悬停判断、绘制提示等）后也不丢失。
+        let controls = self.tab_bar_controls();
         if !self.editor.focus_pane(pane) {
             return false;
         }
@@ -264,6 +282,7 @@ impl App {
         };
         self.exchange_pane_ui(&mut parked);
         parked.id = old;
+        parked.controls = controls;
         self.panes.parked.push(parked);
         self.forget_closed_panes();
         true
@@ -312,6 +331,7 @@ impl App {
     pub(in crate::app) fn focus_pane(&mut self, pane: PaneId) {
         if self.switch_pane(pane) {
             self.focus = Focus::Editor;
+            self.activate_editor_terminal();
             self.relayout();
             self.request_redraw();
         }
@@ -329,12 +349,23 @@ impl App {
             return f(self);
         };
         let saved = (self.layout, self.git.merge.geometry());
+        let terminal = (self.terminal.group_at, self.terminal.panel_at);
+        if let Some(at) = self
+            .editor
+            .active()
+            .filter(|doc| doc.terminal)
+            .and_then(|doc| self.editor_terminal_group(doc.id))
+        {
+            self.rotate_terminal_group(at);
+        }
         self.use_pane_rects(rects);
         self.place_editor_parts();
         self.sync_wrap();
         let result = f(self);
         self.switch_pane(back);
         self.layout = saved.0;
+        self.rotate_terminal_group(terminal.0);
+        self.terminal.panel_at = terminal.1;
         self.git.merge.set_geometry(saved.1);
         self.sync_wrap();
         self.scroll.glide = glide;
@@ -356,13 +387,14 @@ impl App {
         let buttons = (
             std::mem::take(&mut fx.preview),
             std::mem::take(&mut fx.browser),
+            std::mem::take(&mut fx.run_file),
             fx.preview_mode.take(),
         );
         let under = self.background_pane_at(x, y);
         for pane in self.background_panes() {
             self.focus = Focus::Tree;
             let inside = !dragging && under == Some(pane);
-            let controls = self.with_pane(pane, |app| {
+            self.with_pane(pane, |app| {
                 elsewhere |= inside;
                 app.pointer.hover = if inside {
                     app.hover_at(x, y)
@@ -373,14 +405,10 @@ impl App {
                 app.panes.drawing_background = true;
                 draw(app, false);
                 app.panes.drawing_background = false;
-                (app.editor.panes.focused == pane).then(|| app.tab_bar_controls())
             });
-            if let Some(parked) = self.panes.parked.iter_mut().find(|p| p.id == pane) {
-                parked.controls = controls.unwrap_or_default();
-            }
         }
         let fx = &mut self.motion.module_fx;
-        (fx.preview, fx.browser, fx.preview_mode) = buttons;
+        (fx.preview, fx.browser, fx.run_file, fx.preview_mode) = buttons;
         self.focus = focus;
         self.pointer.drag = drag;
         self.pointer.hover = if elsewhere { Hover::None } else { hover };
@@ -397,6 +425,7 @@ impl App {
         self.panes.hover = pane;
         let here = move |app: &mut App| {
             app.track_code_hover(x, y);
+            app.track_markdown_drag_hover(x, y);
             app.hover_at(x, y)
         };
         match pane {
@@ -486,18 +515,19 @@ impl App {
         if y < body.y {
             return Some((pane, None));
         }
-        let rx = (x - body.x) / body.w.max(1.0);
-        let ry = (y - body.y) / body.h.max(1.0);
+        // 离各边的距离与该方向拆分的一条的宽度；落在几条里时取最近的边。
+        let (across, down) = (drop_edge(body.w), drop_edge(body.h));
         let edges = [
-            (rx, Axis::Row, true),
-            (1.0 - rx, Axis::Row, false),
-            (ry, Axis::Column, true),
-            (1.0 - ry, Axis::Column, false),
+            (x - body.x, across, Axis::Row, true),
+            (body.right() - x, across, Axis::Row, false),
+            (y - body.y, down, Axis::Column, true),
+            (body.bottom() - y, down, Axis::Column, false),
         ];
-        let (near, axis, before) = (edges.into_iter())
+        let edge = (edges.into_iter())
+            .filter(|&(distance, band, ..)| distance < band)
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap_or((1.0, Axis::Row, false));
-        Some((pane, (near < DROP_EDGE).then_some((axis, before))))
+            .map(|(.., axis, before)| (axis, before));
+        Some((pane, edge))
     }
 
     /// 放下时标出的区域：窗格 `pane` 整个（含标签栏那一行），拆分时是新窗格那一半。
@@ -579,7 +609,7 @@ impl App {
         }
         self.capture_panes();
         self.focus_pane(pane);
-        let canonical = winc_config::files::canonicalize(path).unwrap_or_else(|_| path.into());
+        let canonical = self.editor.document_path(path);
         let had = (self.editor.tabs().iter()).any(|d| d.path.as_deref() == Some(&*canonical));
         self.open_path(path);
         // 没打开（读不了、被拒绝）时当前标签还是原来的，不拆。
@@ -606,7 +636,7 @@ impl App {
 
     /// 在窗格 `pane` 的标签栏上横坐标 `x` 处插入标签：插在第几个标签的位置，以及标出插入处的
     /// 竖线。
-    fn tab_slot_at(&self, pane: PaneRects, x: f32) -> (usize, Rect) {
+    pub(in crate::app) fn tab_slot_at(&self, pane: PaneRects, x: f32) -> (usize, Rect) {
         let hits = match self.panes.parked.iter().find(|p| p.id == pane.id) {
             Some(parked) => &parked.hits[..],
             None => &self.hits.tabs[..],
@@ -669,8 +699,8 @@ impl App {
                     .move_document(index, to.min(self.editor.tab_count() - 1));
             }
         }
-        if !copy {
-            for doc in docs {
+        for doc in docs {
+            if !copy || self.editor.document(*doc).is_some_and(|doc| doc.terminal) {
                 self.editor.remove_from_pane(source, *doc);
             }
         }
@@ -679,6 +709,7 @@ impl App {
             self.activate_tab(index);
         }
         self.focus = Focus::Editor;
+        self.activate_editor_terminal();
         self.relayout();
         self.request_redraw();
     }
@@ -690,7 +721,7 @@ impl App {
             .map(|d| d.index)
     }
 
-    /// 前台以外各窗格上一次画出的标签栏控件。
+    /// 前台以外各窗格保存的标签栏控件。
     pub(in crate::app) fn background_tab_controls(&self) -> impl Iterator<Item = Rect> + '_ {
         (self.panes.parked.iter()).flat_map(|p| p.controls.iter().copied())
     }
@@ -923,3 +954,6 @@ fn grip(divider: &Divider) -> Rect {
         Axis::Column => Rect::new(line.x, line.y - GRIP, line.w, line.h + 2.0 * GRIP),
     }
 }
+
+#[cfg(test)]
+mod tests;

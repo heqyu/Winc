@@ -15,6 +15,7 @@ use crate::keymap::Action;
 mod commands;
 mod diff;
 mod state;
+mod tree;
 
 /// 创建打开了内容为 `text` 的文件、并已开启 Vim 模式的界面；返回界面与样本目录。
 fn vim_app(name: &str, text: &str) -> (App, PathBuf) {
@@ -59,7 +60,7 @@ fn head(app: &App) -> usize {
 fn pixels(app: &mut App) -> Vec<u32> {
     paint(app);
     let renderer = app.frame.renderer.as_ref().unwrap();
-    renderer.image().unwrap().pixels.clone()
+    renderer.snapshot().unwrap().pixels.clone()
 }
 
 /// 返回光标占用的像素数：光标亮、灭、再亮三帧中，随光标亮灭而变化的像素。
@@ -188,6 +189,23 @@ fn the_caret_is_drawn_as_a_block_a_bar_or_an_underline() {
     let edges = changed(&hollow, &none);
     assert!(edges > 0 && edges < block, "{edges}");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `editor.cursorStyle` 只用于插入模式：普通模式仍画块状光标，进入插入模式后按设置画横线。
+#[test]
+fn the_cursor_style_applies_only_in_insert_mode() {
+    let (mut app, dir) = vim_app("vim-cursor-style", "one two\nthree\n");
+    app.config.cursor_style = Some(winc_config::CursorStyle::Underline);
+    app.window.focused = true;
+    paint(&mut app);
+    let scale = (SCALE * SCALE) as usize;
+    let underline = app.metrics.cell.round() as usize * 2 * scale;
+    assert_eq!(app.styled_caret(), None);
+    assert!(caret_pixels(&mut app) > underline);
+    keys(&mut app, "i");
+    assert_eq!(app.styled_caret(), Some(CaretShape::Underline));
+    assert_eq!(caret_pixels(&mut app), underline);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

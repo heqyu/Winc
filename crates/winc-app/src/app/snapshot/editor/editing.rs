@@ -1,5 +1,5 @@
-//! 编辑区行为的测试：剪贴板、右键菜单、自动保存、`.editorconfig`、状态栏的缩进与编码、
-//! 滚动条标记、书签、CSV 列对齐、自动换行。
+//! 编辑区行为的测试：剪贴板、自动保存、`.editorconfig`、状态栏的缩进与编码、滚动条标记、
+//! 书签、CSV 列对齐、自动换行。
 
 use super::*;
 use crate::keymap::Action;
@@ -166,117 +166,6 @@ fn copying_without_a_selection_copies_and_pastes_whole_lines() {
 }
 
 #[test]
-fn right_clicking_the_text_offers_format_cut_copy_paste() {
-    use MenuCommand::{
-        AddBookmark, Copy, CopyReference, Cut, FindReferences, Fix, Format, FormatSelection,
-        GoToDefinition, ListBookmarks, Paste, RemoveBookmark,
-    };
-
-    let dir = search_folder("editor-menu");
-    let mut app = app_with(&dir, false);
-    app.open_path(&dir.join("src/main.rs"));
-    paint(&mut app);
-    // 在第 `line` 行第 `col` 列（均从 0 起）处按右键。
-    let right_click_text = |app: &mut App, line: usize, col: usize| {
-        let t = app.layout.text;
-        let x = t.x + TEXT_PAD + col as f32 * app.metrics.cell;
-        right_click(app, (x, t.y + (line as f32 + 0.5) * app.fonts.line_height));
-    };
-    let selection = |app: &App| {
-        let s = app.editor.active().unwrap().selection;
-        (s.from(), s.to())
-    };
-    let line = |app: &App, n: usize| {
-        let text = app.editor.active().unwrap().text();
-        text.line_content(n).slice().to_string()
-    };
-
-    // 在选区内右键：保留选区，菜单命令作用于该选区。
-    app.select(20, 26);
-    right_click_text(&mut app, 1, 10);
-    let menu = app.overlays.context_menu.as_ref().unwrap();
-    assert!(matches!(menu.target, MenuTarget::Editor(_)));
-    assert_eq!(
-        menu_commands(&app),
-        [
-            (GoToDefinition, true),
-            (FindReferences, true),
-            (AddBookmark, true),
-            (RemoveBookmark, false),
-            (ListBookmarks, true),
-            (Format, true),
-            (FormatSelection, true),
-            (Fix, true),
-            (Cut, true),
-            (Copy, true),
-            (Paste, true),
-            (CopyReference, true)
-        ]
-    );
-    assert_eq!(selection(&app), (20, 26));
-    app.run_menu_command(Copy);
-    assert_eq!(app.clipboard.copied.as_deref(), Some("config"));
-
-    // 该行添加书签后，菜单项变为「删除书签」。
-    right_click_text(&mut app, 1, 10);
-    app.run_menu_command(AddBookmark);
-    right_click_text(&mut app, 1, 10);
-    let enabled = |app: &App, command| {
-        menu_commands(app)
-            .into_iter()
-            .find(|(c, _)| *c == command)
-            .map(|(_, on)| on)
-    };
-    assert_eq!(enabled(&app, AddBookmark), Some(false));
-    assert_eq!(enabled(&app, RemoveBookmark), Some(true));
-    app.run_menu_command(RemoveBookmark);
-    right_click_text(&mut app, 1, 10);
-    assert_eq!(enabled(&app, AddBookmark), Some(true));
-
-    // 在选区外右键：光标移到点击处。没有选区时，剪切的是整行。
-    right_click_text(&mut app, 0, 3);
-    assert_eq!(selection(&app), (3, 3));
-    app.run_menu_command(Cut);
-    assert_eq!(app.clipboard.copied.as_deref(), Some("fn main() {\n"));
-    assert_eq!(line(&app, 0), "    let config = load_config();");
-
-    // 粘贴整行：插入到光标所在行的上方。
-    right_click_text(&mut app, 0, 0);
-    app.run_menu_command(Paste);
-    assert_eq!(line(&app, 0), "fn main() {");
-    assert_eq!(line(&app, 1), "    let config = load_config();");
-
-    // 查找条覆盖的区域不弹出编辑区菜单，右键事件由查找条处理。
-    app.open_search(false);
-    paint(&mut app);
-    let bar = app.layout.search;
-    right_click(&mut app, (bar.x + bar.w / 2.0, bar.y + bar.h / 2.0));
-    assert!(app.overlays.context_menu.is_none());
-
-    // 只读文档：格式化、修复、剪切、粘贴不可用，转到定义、查找引用和复制仍可用。
-    app.editor.active_mut().unwrap().readonly = true;
-    right_click_text(&mut app, 0, 0);
-    assert_eq!(
-        menu_commands(&app),
-        [
-            (GoToDefinition, true),
-            (FindReferences, true),
-            (AddBookmark, true),
-            (RemoveBookmark, false),
-            (ListBookmarks, true),
-            (Format, false),
-            (Fix, false),
-            (Cut, false),
-            (Copy, true),
-            (Paste, false),
-            (CopyReference, true),
-        ]
-    );
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn auto_save_writes_on_switching_tabs_and_leaving_the_window() {
     let dir = winc_config::files::canonicalize(sample_folder("auto-save")).unwrap();
     let mut app = app_with(&dir, false);
@@ -340,10 +229,10 @@ fn auto_save_writes_on_switching_tabs_and_leaving_the_window() {
     app.auto_save(&ids);
     assert!(!b.exists());
     assert!(app.editor.active().unwrap().is_dirty());
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("已从磁盘上删除"), "{notice}");
     app.auto_save(&ids);
-    assert!(app.notice.text.is_none());
+    assert!(app.notices.is_empty());
     assert!(app.run_action(crate::keymap::Action::Save));
     assert!(b.exists());
 
@@ -453,13 +342,16 @@ fn a_save_the_system_refuses_can_be_retried_as_administrator() {
     if std::fs::OpenOptions::new().write(true).open(&file).is_err() {
         app.run(Command::Insert("new ".into()));
         assert!(!app.save_document(id, None));
-        assert_eq!(app.notice.action, Some(NoticeAction::SaveAsAdmin(id)));
+        assert_eq!(
+            app.notices.action().cloned(),
+            Some(NoticeAction::SaveAsAdmin(id))
+        );
 
         mode(&file, 0o664);
-        app.run_notice_action();
+        app.run_top_notice_action();
         assert!(!app.editor.document(id).unwrap().is_dirty());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new old\n");
-        assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+        assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     }
     mode(&locked, 0o755);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -481,7 +373,7 @@ fn saving_as_administrator_keeps_outside_changes() {
         "theirs, and longer\n"
     );
     assert!(app.editor.document(id).unwrap().is_dirty());
-    let notice = app.notice.text.clone().unwrap_or_default();
+    let notice = app.notices.text().map(str::to_owned).unwrap_or_default();
     assert!(notice.contains("文件已被其他程序修改"), "{notice}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -710,11 +602,11 @@ fn status_bar_changes_indentation_and_line_endings() {
     ));
     app.overlays.context_menu = None;
 
-    // 仅供查看的输出标签（格式化输出）的状态栏上，可点击的项只有设置按钮。
+    // 仅供查看的输出标签（格式化输出）的状态栏上，可点击的项只有设置按钮和光标位置（转到行）。
     app.editor.show_output("格式化输出", "x\n");
     paint(&mut app);
     let items: Vec<StatusItem> = app.hits.status.iter().map(|&(_, item)| item).collect();
-    assert_eq!(items, [StatusItem::Settings]);
+    assert_eq!(items, [StatusItem::Settings, StatusItem::Position]);
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -850,7 +742,7 @@ fn bookmarks_jump_list_and_survive_closing_and_restarting() {
 #[test]
 fn other_encodings_can_be_reopened_and_saved_from_the_status_bar() {
     use winc_editor::Encoding;
-    use winc_editor::encoding::CHOICES;
+    use winc_editor::encoding::{CHOICES, label};
 
     let dir = std::env::temp_dir().join(format!("winc-encoding-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -871,7 +763,7 @@ fn other_encodings_can_be_reopened_and_saved_from_the_status_bar() {
     // 检测为简体中文，状态栏显示 GB18030：猜测为 GBK 时按其超集 GB18030 记录，
     // 保存时四字节的字符也能写回；该项可点击。
     paint(&mut app);
-    assert_eq!(app.editor.active().unwrap().encoding.label(), "GB18030");
+    assert_eq!(label(app.editor.active().unwrap().encoding), "GB18030");
     assert!(
         app.hits
             .status
@@ -957,6 +849,40 @@ fn csv_columns_line_up_for_clicks_and_moving_up_and_down() {
     let columns = doc.columns(tab).unwrap();
     assert_eq!(columns.starts.len(), 3);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn narrow_gutter_aligns_with_the_first_tab_and_uses_the_text_origin() {
+    let dir = sample_folder("narrow-gutter-text-origin");
+    let mut app = app_with(&dir.join("short.rs"), false);
+    assert!(app.run_action(Action::ToggleLineNumbers));
+    paint(&mut app);
+
+    let text = app.layout.text;
+    let origin = text.x + app.text_pad();
+    assert_eq!(app.text_pad(), crate::theme::NARROW_TEXT_PAD);
+    assert_eq!(origin, app.layout.editor.x + crate::theme::TAB_INSET);
+    let first_tab = app.hits.tabs.iter().find(|h| h.index == 0).unwrap().tab;
+    assert_eq!(origin, first_tab.x);
+    let cell = app.metrics.cell;
+    let y = text.y + app.fonts.line_height / 2.0;
+    click(&mut app, (origin + 4.0 * cell, y));
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().pos_to_line_col(doc.selection.head), (0, 4));
+    assert_eq!(doc.scroll_x, 0.0);
+
+    // 将可用宽度设在整列边界附近，使两种左侧留白得到不同的换行宽度。
+    let pad = crate::theme::NARROW_TEXT_PAD;
+    let columns = ((text.w - pad - SCROLLBAR_HIT) / cell).floor() as usize;
+    let width = columns as f32 * cell + pad + SCROLLBAR_HIT + 1.0;
+    app.panels.sidebar.width += text.w - width;
+    assert!(app.run_action(Action::ToggleWordWrap));
+    paint(&mut app);
+    let (wrapped, _) = app.editor.active().unwrap().wrap_width().unwrap();
+    assert_eq!(wrapped, columns);
+    let with_full_pad = ((app.layout.text.w - TEXT_PAD - SCROLLBAR_HIT) / cell).floor() as usize;
+    assert!(wrapped > with_full_pad);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1148,8 +1074,8 @@ fn lines_read_up_to_the_right_edge_keep_the_highlight_state() {
         assert!(app.editor.active().unwrap().is_large());
         let (text, lh) = (app.layout.text, app.fonts.line_height);
         let renderer = app.frame.renderer.take().unwrap();
-        let scale = renderer.scale_factor();
-        let image = renderer.image().unwrap();
+        let scale = renderer.scale();
+        let image = renderer.snapshot().unwrap();
         let (x0, x1) = (
             (text.x * scale) as usize,
             ((text.x + 240.0) * scale) as usize,
@@ -1174,6 +1100,33 @@ fn lines_read_up_to_the_right_edge_keep_the_highlight_state() {
     assert!(far == near, "右边缘之外打开的块注释延续到下一行");
     assert!(far != none);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zero_width_find_advances_after_replace_and_selects_carets() {
+    let dir = sample_folder("zero-width-find");
+    let path = dir.join("anchors.txt");
+    std::fs::write(&path, "test\n1231\nsafas").unwrap();
+    let mut app = app_with(&path, false);
+    app.open_search(true);
+    app.bars.search.query = "$".into();
+    app.bars.search.regex = true;
+    app.bars.search.replacement = "!".into();
+    app.search_changed();
+    assert_eq!(app.bars.search.current, Some(0));
+    app.find_next(false);
+    assert_eq!(app.bars.search.current, Some(1));
+    app.find_next(true);
+    assert_eq!(app.bars.search.current, Some(0));
+
+    app.replace_current();
+    assert_eq!(app.bars.search.current, Some(1));
+    assert!(app.select_all_matches());
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().substring(0, 100), "test!\n1231\nsafas");
+    let (points, _) = doc.selections();
+    assert_eq!(points, [5, 10, 16].map(winc_core::Selection::point));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 不换行时每行只显示前 `MAX_LINE_CHARS` 个字符。查找跳到其后的匹配时展开该行并横向滚动到
@@ -1269,7 +1222,7 @@ fn lines_past_sixteen_million_rows_each_take_their_own_row() {
     paint(&mut app);
 
     let (gutter, text, lh) = (app.layout.gutter, app.layout.text, app.fonts.line_height);
-    let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let width = image.width as usize;
     let px = |v: f32| (v * SCALE) as usize;
     // 行号栏中每一行都画有行号。
@@ -1303,7 +1256,7 @@ fn long_lines_expand_by_clicking_or_by_the_setting() {
     // 文本区第 `row` 行右半边是否画有内容。
     let inked = |app: &App, row: usize| {
         let (t, lh) = (app.layout.text, app.fonts.line_height);
-        let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+        let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
         let px = |v: f32| (v * SCALE) as usize;
         let (y0, y1) = (
             px(t.y + row as f32 * lh + 2.0),
@@ -1386,7 +1339,7 @@ fn the_far_end_of_a_whole_line_is_drawn_in_place() {
     let (t, lh, cell) = (app.layout.text, app.fonts.line_height, app.metrics.cell);
     let scroll = f64::from(app.editor.active().unwrap().scroll_x);
     let expected = f64::from(t.x + TEXT_PAD) + col as f64 * f64::from(cell) - scroll;
-    let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let px = |v: f32| (v * SCALE) as usize;
     let (y0, y1) = (px(t.y + 2.0), px(t.y + lh - 2.0));
     let width = image.width as usize;
@@ -1468,6 +1421,51 @@ fn wrapped_long_lines_expand_by_clicking_or_by_the_setting() {
 }
 
 /// 「字符转为 Unicode 转义」「Unicode 转义转为字符」：没有选区时转换整个文件，可以撤销。
+#[test]
+fn json_in_a_log_line_is_pretty_printed_and_minified_at_the_caret() {
+    let dir = sample_folder("json-in-log");
+    let file = dir.join("server.log");
+    let line = r#"12:00 INFO request={"id":7,"tags":["a"]} took 3ms"#;
+    std::fs::write(&file, format!("{line}\n")).unwrap();
+    let mut app = app_with(&file, false);
+    let text = |app: &App| {
+        app.editor
+            .active()
+            .unwrap()
+            .text()
+            .rope()
+            .unwrap()
+            .to_string()
+    };
+    let caret = line.find("\"id").unwrap();
+    app.select(caret, caret);
+
+    // 缩进跟随文档（4 个空格）；转换后选中新的内容，压缩后还原为原文。
+    assert!(app.run_action(Action::PrettyPrintJson));
+    let pretty =
+        "12:00 INFO request={\n    \"id\": 7,\n    \"tags\": [\n        \"a\"\n    ]\n} took 3ms\n";
+    assert_eq!(text(&app), pretty);
+    assert!(app.run_action(Action::MinifyJson));
+    assert_eq!(text(&app), format!("{line}\n"));
+    assert!(app.run_action(Action::Undo));
+    assert_eq!(text(&app), pretty);
+
+    // 无效的 JSON 不修改，在状态栏说明位置；光标处没有 JSON 时同样提示。
+    std::fs::write(&file, "x = {\"a\":1,}\n").unwrap();
+    let mut app = app_with(&file, false);
+    app.select(5, 5);
+    assert!(app.run_action(Action::PrettyPrintJson));
+    assert_eq!(text(&app), "x = {\"a\":1,}\n");
+    assert_eq!(
+        app.status.message.as_deref(),
+        Some("无法美化 JSON：第 1 行第 12 列不符合 JSON 语法")
+    );
+    app.select(0, 0);
+    assert!(app.run_action(Action::MinifyJson));
+    assert_eq!(app.status.message.as_deref(), Some("未找到 JSON"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn unicode_escapes_convert_both_ways() {
     let dir = sample_folder("unicode-escapes");

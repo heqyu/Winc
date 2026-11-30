@@ -6,9 +6,11 @@
 use super::*;
 
 mod commit;
+mod discover;
 mod history;
 mod locate;
 mod pathspec;
+mod pending;
 
 fn root() -> PathBuf {
     PathBuf::from("/repo")
@@ -149,6 +151,24 @@ fn directories_take_the_most_visible_state_but_not_deletions() {
     assert_eq!(at("d/e"), Some(Change::Modified));
     assert_eq!(at("d"), Some(Change::Modified));
     assert_eq!(map.get(&root()), None);
+}
+
+/// 已暂存的删除只指删除已在暂存区、工作区没有其余变化的条目：这类条目提交时不再交给
+/// `git add`。
+#[test]
+fn only_deletions_with_nothing_else_unstaged_count_as_staged() {
+    let entry = |staged, unstaged| Entry {
+        path: root().join("a.rs"),
+        from: None,
+        staged,
+        unstaged,
+        is_dir: false,
+    };
+    assert!(entry(Some(Change::Deleted), None).staged_deletion());
+    // 删除还没有暂存、暂存后又改动了工作区中的同名文件，或暂存的是其他变化：都不算。
+    assert!(!entry(None, Some(Change::Deleted)).staged_deletion());
+    assert!(!entry(Some(Change::Deleted), Some(Change::Untracked)).staged_deletion());
+    assert!(!entry(Some(Change::Modified), Some(Change::Deleted)).staged_deletion());
 }
 
 #[test]
@@ -708,6 +728,12 @@ fn risks_follow_the_configured_hooks_path() {
     };
     hook(&custom, "a");
     hook(&default, "x");
+    // 名字不是钩子名的可执行文件（备份、示例）不会运行，不计入。
+    for name in ["pre-push.bak-lfs", "pre-commit.sample"] {
+        let path = custom.join(name);
+        std::fs::write(&path, "b").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let local = b"local\0core.hookspath\n.husky/\0";
     let home = root.join("home");
     let risks = |out: &[u8]| parse_risks(out, &root, Some(&default), Some(&home));
@@ -739,6 +765,28 @@ fn risks_follow_the_configured_hooks_path() {
     assert!(risks(global.as_bytes()).is_empty());
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 回归（#515）：远端主机上的仓库，用户全局设置的钩子目录（`/home/…`）在 Windows 上不算绝对
+/// 路径，被当成仓库的钩子，提交、切换分支都要求先信任。路径按仓库所在系统的写法解析。
+#[test]
+fn hooks_paths_of_a_remote_repository_use_its_system_paths() {
+    let target = winc_backend::Target::new("dev").unwrap();
+    let at = |path: &str| winc_backend::virtual_path(&target, path.as_bytes());
+    let root = at("/home/dev/repo");
+    let hooks = |out: &[u8]| hooks_dir(out, &root, None, None);
+    assert_eq!(
+        hooks(b"global\0core.hookspath\n/home/dev/.git-global-hooks\0"),
+        None
+    );
+    assert_eq!(hooks(b"system\0core.hookspath\n/etc/git-hooks\0"), None);
+    let local = hooks(b"local\0core.hookspath\n/srv/hooks\0");
+    assert_eq!(local, Some((at("/srv/hooks"), "/srv/hooks".to_owned())));
+    let relative = hooks(b"worktree\0core.hookspath\n.husky/\0");
+    assert_eq!(
+        relative,
+        Some((at("/home/dev/repo/.husky"), ".husky".to_owned()))
+    );
 }
 
 /// 仓库的配置里有过滤器和 fsmonitor 命令、hooks 目录里有钩子：信任之前读状态、取内容都
@@ -816,6 +864,12 @@ fn untrusted_repository_commands_do_not_run() {
         git.untrusted(&root)
             .is_some_and(|r| r.items.contains(&"hooks/pre-commit".to_owned()))
     );
+
+    // 信任所有仓库时不再要求确认；关闭后恢复。
+    git.trust_all(true);
+    assert!(git.untrusted(&root).is_none() && git.known_untrusted(&root).is_none());
+    git.trust_all(false);
+    assert!(git.known_untrusted(&root).is_some());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1141,41 +1195,6 @@ fn recent_branches_keep_the_latest_switch_of_each_branch() {
         parse_recent_branches(output),
         ["feature/login", "main", "dev"]
     );
-}
-
-#[test]
-fn scanning_finds_nested_repositories_within_the_depth() {
-    let dir = crate::test_util::scratch("git-scan");
-    let mark = |path: &str| std::fs::create_dir_all(dir.join(path).join(".git")).unwrap();
-    mark("a");
-    mark("group/b");
-    mark("group/deep/c");
-    // 找到的仓库不再往里找；依赖目录、隐藏目录都跳过。
-    mark("a/inner");
-    mark("node_modules/pkg");
-    mark(".cache/d");
-
-    let names = |depth| -> Vec<PathBuf> {
-        scan_repositories(&dir, depth, &Cancel::default())
-            .into_iter()
-            .map(|path| path.strip_prefix(&dir).unwrap().to_path_buf())
-            .collect()
-    };
-    assert_eq!(names(1), [PathBuf::from("a")]);
-    assert_eq!(names(2), [PathBuf::from("a"), PathBuf::from("group/b")]);
-    assert_eq!(
-        names(3),
-        [
-            PathBuf::from("a"),
-            PathBuf::from("group/b"),
-            PathBuf::from("group/deep/c"),
-        ]
-    );
-
-    let cancelled = Cancel::default();
-    cancelled.cancel();
-    assert!(scan_repositories(&dir, 3, &cancelled).is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 启动要求 HTTP 基本认证的本地服务：总是返回 401，并把收到的 `Authorization` 写入通道。

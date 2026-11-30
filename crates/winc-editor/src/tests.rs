@@ -146,6 +146,36 @@ fn reading_tabs_hold_markdown_without_editable_text() {
 }
 
 #[test]
+fn terminal_tabs_are_not_replaced_by_same_named_tool_output() {
+    let mut editor = Editor::default();
+    let first = editor.new_terminal("build");
+    let terminal = editor.documents[first].id;
+    let second = editor.new_terminal("build");
+    let other = editor.documents[second].id;
+    assert_ne!(terminal, other);
+
+    let output = editor.show_output("build", "compiler output");
+    assert_ne!(editor.documents[output].id, terminal);
+    assert_ne!(editor.documents[output].id, other);
+    editor.refresh_output("build", Some("\nfinished"), "");
+    assert_eq!(
+        editor.documents[output].text().rope().unwrap().to_string(),
+        "compiler output\nfinished"
+    );
+    assert!(editor.document(terminal).unwrap().terminal);
+    assert!(editor.document(other).unwrap().terminal);
+    editor.document_mut(terminal).unwrap().make_untitled();
+    assert!(!editor.document(terminal).unwrap().edits_text());
+    assert!(
+        editor
+            .document(terminal)
+            .unwrap()
+            .unwritable_reason()
+            .is_some()
+    );
+}
+
+#[test]
 fn output_tabs_are_read_only_and_reused() {
     let mut editor = Editor::default();
     editor.new_untitled();
@@ -203,6 +233,110 @@ fn open_deduplicates_by_canonical_path() {
     assert_eq!(editor.open(&dir.join(".").join("a.txt")), 0);
     assert_eq!(editor.documents.len(), 2);
     assert_eq!(editor.active, Some(0));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn reopening_a_file_keeps_the_spelling_it_was_opened_through() {
+    let dir = crate::test_util::scratch("open-file-link");
+    let target = dir.join("a.txt");
+    let link = dir.join("b.txt");
+    std::fs::write(&target, "x").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let mut editor = Editor::default();
+    let index = editor.open_tab(&link);
+    assert_eq!(editor.documents[index].path.as_ref(), Some(&target));
+    assert_eq!(editor.documents[index].opened_path.as_ref(), Some(&link));
+    assert!(editor.load(index));
+    assert_eq!(editor.documents[index].path.as_ref(), Some(&target));
+    assert_eq!(editor.documents[index].opened_path.as_ref(), Some(&link));
+    let id = editor.documents[index].id;
+
+    // 文件内的跳转以文档路径重新打开：仍是同一个标签，选用的写法不变。
+    assert_eq!(editor.open_tab(&target), index);
+    assert_eq!(editor.documents[index].opened_path.as_ref(), Some(&link));
+    assert_eq!(editor.documents[index].id, id);
+    assert_eq!(editor.documents.len(), 1);
+
+    // 用户选择了文档路径本身的那一项：改用文档路径；再选链接时改回链接。
+    editor.choose_spelling(&target);
+    assert_eq!(editor.documents[index].opened_path, None);
+    editor.choose_spelling(&link);
+    assert_eq!(editor.documents[index].opened_path.as_ref(), Some(&link));
+    editor.choose_spelling(&target);
+    assert_eq!(editor.open_tab(&link), index);
+    assert_eq!(editor.documents[index].opened_path.as_ref(), Some(&link));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn choosing_a_spelling_ignores_files_that_are_not_open() {
+    let dir = crate::test_util::scratch("choose-unopened");
+    let (target, other) = (dir.join("a.txt"), dir.join("c.txt"));
+    let link = dir.join("b.txt");
+    std::fs::write(&target, "x").unwrap();
+    std::fs::write(&other, "y").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let mut editor = Editor::default();
+    let index = editor.open_tab(&other);
+    editor.choose_spelling(&link);
+    assert_eq!(editor.documents.len(), 1);
+    assert_eq!(editor.documents[index].opened_path, None);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn renaming_the_link_a_file_was_opened_through_follows_it() {
+    let dir = crate::test_util::scratch("moved-file-link");
+    let target = dir.join("a.txt");
+    std::fs::create_dir_all(dir.join("links")).unwrap();
+    let link = dir.join("links/b.txt");
+    std::fs::write(&target, "x").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mut editor = Editor::default();
+    let index = editor.open(&link);
+
+    let renamed = dir.join("links/c.txt");
+    std::fs::rename(&link, &renamed).unwrap();
+    editor.moved(&link, &renamed);
+    assert_eq!(editor.documents[index].path.as_ref(), Some(&target));
+    assert_eq!(editor.documents[index].opened_path.as_ref(), Some(&renamed));
+
+    // 所在的目录改名：写法位于该目录之下，同样跟随。
+    let moved = dir.join("moved");
+    std::fs::rename(dir.join("links"), &moved).unwrap();
+    editor.moved(&dir.join("links"), &moved);
+    assert_eq!(
+        editor.documents[index].opened_path,
+        Some(moved.join("c.txt"))
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_as_forgets_the_spelling_a_file_was_opened_through() {
+    let dir = crate::test_util::scratch("save-as-file-link");
+    let target = dir.join("a.txt");
+    let link = dir.join("b.txt");
+    std::fs::write(&target, "x").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mut editor = Editor::default();
+    let index = editor.open(&link);
+
+    let copy = dir.join("copy.txt");
+    editor.documents[index].save_as(copy.clone()).unwrap();
+    assert_eq!(editor.documents[index].path.as_ref(), Some(&copy));
+    assert_eq!(editor.documents[index].opened_path, None);
+
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -322,6 +456,11 @@ fn remote_paths_are_shown_in_the_remote_spelling() {
     assert_eq!(display_name(&odd), r"a\b%.txt");
     let top = winc_backend::virtual_path(&target, b"/");
     assert_eq!(display_name(&top), "alice@devbox:/");
+    // 文件名：根目录没有。
+    assert_eq!(file_name(&odd).as_deref(), Some(r"a\b%.txt"));
+    assert_eq!(file_name(&top), None);
+    assert_eq!(file_name(Path::new("/")), None);
+    assert_eq!(file_name(Path::new("dir/sub")).as_deref(), Some("sub"));
 
     // 本机路径的显示不变。
     assert_eq!(display_name(Path::new("dir/file.txt")), "file.txt");
@@ -330,6 +469,35 @@ fn remote_paths_are_shown_in_the_remote_spelling() {
         display_path(&local, Some(Path::new("project"))),
         Path::new("src").join("lib.rs").to_string_lossy()
     );
+}
+
+/// 恢复现场时记下选过编码的尚未读取的标签，读取时按该编码解码，读好后仍记着该编码；选 UTF-8 的
+/// `.properties` 显示原文的转义。
+#[test]
+fn pending_tabs_read_with_a_restored_encoding() {
+    let dir = crate::test_util::scratch("pending-encoding");
+    let gbk = Encoding::Legacy(encoding_rs::GBK);
+    let short = dir.join("short.txt");
+    std::fs::write(&short, gbk.encode("中文").unwrap()).unwrap();
+    let properties = dir.join("app.properties");
+    std::fs::write(&properties, "hi=\\u4F60\n").unwrap();
+
+    let mut editor = Editor::default();
+    for (path, encoding, text) in [
+        (&short, gbk, "中文"),
+        (&properties, Encoding::Utf8, "hi=\\u4F60\n"),
+    ] {
+        let index = editor.open_pending(path);
+        editor.documents[index].restore_chosen_encoding(encoding);
+        assert!(editor.load(index));
+        let doc = &editor.documents[index];
+        assert_eq!(
+            (doc.encoding, doc.chosen_encoding()),
+            (encoding, Some(encoding))
+        );
+        assert_eq!(doc.text_range(0, usize::MAX).unwrap(), text);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 大文件从十六进制视图按 UTF-8 切回文本后，文件变化时仍然重新读取，不因为「选过 UTF-8」而按
@@ -360,4 +528,133 @@ fn a_large_file_chosen_as_utf8_still_rereads() {
         "b"
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 打开时记录的写法：按字面消去 `.` 和 `..`，不解开符号链接。
+#[cfg(unix)]
+#[test]
+fn given_paths_keep_links_and_drop_dots() {
+    let path = Path::new("/a/./b/../c/");
+    assert_eq!(given_path(path), PathBuf::from("/a/c"));
+}
+
+/// 经链接打开的目录：其下的真实路径换回链接的写法；链接指向上级目录时，旁边的目录也换，
+/// 链接只指向目录本身时不换。
+#[cfg(unix)]
+#[test]
+fn real_paths_are_respelled_under_the_link() {
+    let base = canonical_path(&crate::test_util::scratch("respell"));
+    let real = base.join("data/proj");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(base.join("data/proj.worktrees/feat")).unwrap();
+    std::fs::create_dir_all(base.join("work")).unwrap();
+    // `alias` 指向上级目录 `data`；`work/proj` 只指向 `data/proj`。
+    std::os::unix::fs::symlink(base.join("data"), base.join("alias")).unwrap();
+    std::os::unix::fs::symlink(&real, base.join("work/proj")).unwrap();
+    let sibling = base.join("data/proj.worktrees/feat");
+
+    let via_parent = base.join("alias/proj");
+    assert_eq!(
+        respell(&real.join("src"), &via_parent, &real),
+        Some(via_parent.join("src"))
+    );
+    assert_eq!(
+        respell(&sibling, &via_parent, &real),
+        Some(base.join("alias/proj.worktrees/feat"))
+    );
+    let via_self = base.join("work/proj");
+    assert_eq!(respell(&real, &via_self, &real), Some(via_self.clone()));
+    assert_eq!(respell(&sibling, &via_self, &real), None);
+
+    assert!(same_folder(&via_self, &real));
+    assert!(!same_folder(&via_self, &sibling));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 经链接打开的目录中，文档路径按链接的写法记录，由哪个写法打开都是同一个标签。
+#[cfg(unix)]
+#[test]
+fn documents_in_a_linked_folder_use_the_link() {
+    let base = canonical_path(&crate::test_util::scratch("linked-docs"));
+    let real = base.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("a.txt"), "a").unwrap();
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let mut editor = Editor::default();
+    editor.open_folder(&link).unwrap();
+    assert_eq!(editor.root(), Some(link.as_path()));
+    let first = editor.open_tab(&real.join("a.txt"));
+    let second = editor.open_tab(&link.join("a.txt"));
+    assert_eq!(first, second);
+    assert_eq!(editor.documents[first].path, Some(link.join("a.txt")));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 命令行给出的不存在的文件打开为新文件：空白、可以编辑、按文件名识别语言、沿用
+/// `.editorconfig` 的换行风格，磁盘上没有文件；保存时连同不存在的目录一起建出。
+#[test]
+fn missing_files_from_the_command_line_open_as_new_files() {
+    let base = crate::test_util::scratch("new-file");
+    std::fs::write(base.join(".editorconfig"), "[*]\nend_of_line = crlf\n").unwrap();
+    let path = canonical_path(&base).join("sub/new.rs");
+
+    let mut editor = Editor::default();
+    let index = editor.open_tab_or_new(&path);
+    assert!(editor.load(index));
+    let doc = &mut editor.documents[index];
+    assert!(doc.is_new_file() && doc.unsupported.is_none() && !doc.readonly);
+    assert!(!doc.is_dirty() && doc.text().rope().is_some_and(|r| r.len_chars() == 0));
+    assert_eq!(doc.highlighter.language().id, "rust");
+    assert_eq!(doc.line_ending, winc_core::text::LineEnding::CrLf);
+    assert!(!doc.deleted_on_disk() && !path.exists());
+
+    doc.execute(Command::Insert("fn main() {}".into()), 10, 4);
+    doc.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "fn main() {}");
+    assert!(!editor.documents[index].is_new_file());
+
+    // 其他入口打开不存在的文件仍是说明原因的占位标签。
+    let other = editor.open(&base.join("other.txt"));
+    assert!(editor.documents[other].unsupported.is_some());
+    // 命令行再给出同一个文件时改为新文件。
+    let again = editor.open_tab_or_new(&base.join("other.txt"));
+    assert_eq!(again, other);
+    assert!(editor.load(again) && editor.documents[again].is_new_file());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 路径中间的一段是文件时建不出新文件：命令行给出的路径仍是说明原因的占位标签。
+#[cfg(unix)]
+#[test]
+fn a_path_under_a_file_does_not_open_as_a_new_file() {
+    let base = crate::test_util::scratch("new-file-under-file");
+    std::fs::write(base.join("a.txt"), "x").unwrap();
+    let path = canonical_path(&base).join("a.txt/b.txt");
+
+    let mut editor = Editor::default();
+    let index = editor.open_tab_or_new(&path);
+    assert!(editor.load(index));
+    let doc = &editor.documents[index];
+    assert!(doc.unsupported.is_some() && !doc.is_new_file());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// 读取已经发出之后命令行才给出同一个文件：读好后同样换成新文件。
+#[test]
+fn a_load_in_flight_still_opens_a_new_file() {
+    let base = crate::test_util::scratch("new-file-in-flight");
+    let path = canonical_path(&base).join("late.txt");
+
+    let mut editor = Editor::default();
+    let index = editor.open_tab(&path);
+    let job = editor.begin_load(index).unwrap();
+    assert_eq!(editor.open_tab_or_new(&path), index);
+    assert_eq!(editor.finish_load(job.run()), Some(index));
+    assert!(editor.documents[index].is_new_file());
+
+    let _ = std::fs::remove_dir_all(&base);
 }

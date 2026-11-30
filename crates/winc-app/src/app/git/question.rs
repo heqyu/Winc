@@ -125,6 +125,21 @@ impl QuestionView {
         }
     }
 
+    /// 返回手动添加仓库的对话框内容：一个路径输入框。
+    pub(super) fn add_repository() -> Self {
+        Self {
+            title: t!("git-repository-add-title").to_owned(),
+            message: None,
+            message_lines: 0,
+            values: Vec::new(),
+            inputs: vec![QuestionInput {
+                label: t!("git-repository-add-label"),
+                placeholder: t!("git-repository-add-placeholder"),
+            }],
+            confirm: t!("git-repository-add-button"),
+        }
+    }
+
     /// 返回添加远程仓库（`editing` 为 `None`）或修改其地址的对话框内容。
     pub(crate) fn remote(editing: Option<&str>) -> QuestionView {
         let input = |label, placeholder| QuestionInput { label, placeholder };
@@ -399,6 +414,8 @@ impl App {
             | Prompt::HostKey { .. } => (TextField::masked(), DialogPart::Branch),
         };
         self.git.branch.asking = Some((asker, reply));
+        // 登录密码默认不记住；同一次连接中勾选过的，再次询问时保持勾选。
+        let checked = !matches!(prompt, Prompt::SshPassword { .. }) || self.remote_password_kept();
         let offered = remember.is_some();
         self.git.branch.remember = remember;
         // 远端仓库的操作提出的请求：答复会发到那台主机上，对话框标明它。
@@ -409,9 +426,9 @@ impl App {
             Asker::Remote => None,
         };
         self.show_form_dialog(FormKind::Question(prompt, origin), name, focus);
-        // 「记住密码」借用 `checkout` 一项，默认勾选。
+        // 「记住密码」借用 `checkout` 一项：HTTP(S) 密码默认勾选，SSH 登录密码见 `checked`。
         if let Some(dialog) = &mut self.overlays.form_dialog {
-            dialog.checkout = offered;
+            dialog.checkout = offered && checked;
         }
     }
 
@@ -447,8 +464,19 @@ impl App {
             let asker = self.git.branch.asking.as_ref().map(|(asker, _)| *asker);
             self.git.branch.password = asker.map(|asker| (asker, server.clone(), password));
         }
+        // 远程连接的登录密码：勾选「记住密码」时记下，连接成功后保存。
+        let login = match (prompt, &self.git.branch.asking) {
+            (Prompt::SshPassword { account, host }, Some((Asker::Remote, _))) => {
+                Some(format!("{account}@{host}"))
+            }
+            _ => None,
+        };
+        let chosen = self.git.branch.remember.is_some() && dialog.checkout;
         if let Some(flag) = self.git.branch.remember.take() {
             flag.store(dialog.checkout, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(login) = login {
+            self.keep_remote_password(login, &answer, chosen);
         }
         let asker = self.git.branch.asking.take().map(|(asker, reply)| {
             let _ = reply.send(answer);
@@ -502,12 +530,21 @@ impl App {
         }
     }
 
-    /// 报告操作失败：用户取消输入时提示已取消，否则显示 `message` 并提供查看完整输出的按钮。
-    pub(in crate::app) fn report_git_failure(&mut self, what: &str, message: String) {
+    /// 报告在仓库 `root` 中的操作失败：用户取消输入时提示已取消，否则显示 `message` 并提供查看
+    /// 完整输出的按钮；因仓库的配置不可信而被拒绝时改为提供信任的按钮。
+    pub(in crate::app) fn report_git_failure(
+        &mut self,
+        root: Option<&Path>,
+        what: &str,
+        message: String,
+    ) {
         if mem::take(&mut self.git.branch.declined) {
             self.flash(t!("git-op-canceled", what = what));
         } else {
-            self.notify_with(NoticeKind::Error, message, NoticeAction::GitOutput);
+            let action = self
+                .git_trust_action(root)
+                .unwrap_or(NoticeAction::GitOutput);
+            self.notify_with(NoticeKind::Error, message, action);
         }
     }
 

@@ -8,6 +8,16 @@ config-project-read-failed = Couldn’t read ({ $error }); ignored
 config-project-invalid-json = Not a valid JSON object; ignored
 config-project-unsupported-key = Project settings support only format and navigation; ignored { $key }
 
+## 用户主题（themes/*.json）。
+
+config-custom-theme-invalid-json = The theme file isn’t valid JSON; ignored
+config-custom-theme-read-failed = Couldn’t read ({ $error }); ignored
+config-custom-theme-invalid-id = The file name isn’t valid UTF-8; ignored
+config-custom-theme-built-in-id = The file name is the ID of a built-in theme; ignored
+config-custom-theme-root-not-object = The top level of the theme file should be an object; ignored
+config-custom-theme-unknown-base = No built-in theme “{ $value }” for base; ignored
+config-custom-theme-invalid-color = { $name } should be a #RRGGBB or #RGB color; ignored
+
 ## 运行配置（.winc/run.json）。
 
 config-run-read-failed = Couldn’t read ({ $error }); ignored
@@ -21,9 +31,13 @@ config-run-template-note = Each entry requires name and command; args, cwd, and 
 
 config-theme-invalid = { $name } must be auto, dark, or light; ignored
 config-render-whitespace-invalid = { $name } must be none, selection, trailing, or all; ignored
+config-cursor-style-invalid = { $name } must be line, block, or underline; ignored
+config-right-click-invalid = { $name } must be menu or copyOrPaste; ignored
 config-smooth-caret-invalid = { $name } must be off, snappy, or gliding; ignored
 config-open-worktree-invalid = { $name } must be ask, newWindow, or currentWindow; ignored
 config-pull-invalid = { $name } must be config, merge, or rebase; ignored
+config-ai-protocol-invalid = { $name } must be chatCompletions, responses, messages, or interactions; ignored
+config-log-placement-invalid = { $name } must be panel or editor; ignored
 config-auto-save-invalid = { $name } must be off, onFocusChange, or afterDelay; ignored
 config-drop-folder-invalid = { $name } must be ask, add, or open; ignored
 config-find-in-files-invalid = { $name } must be sidebar or dialog; ignored
@@ -37,6 +51,7 @@ config-vim-leader-invalid = { $name } should be the notation of one key; ignored
 config-vim-keys-invalid = { $name } should be an array of mappings, each with mode (normal, visual, insert, or operator), keys, and to; ignored
 config-background-fit-invalid = { $name } must be fill, fit, stretch, or tile; ignored
 config-text-width-invalid = { $name } must be standard, wide, or full; ignored
+config-split-preview-position-invalid = { $name } must be right or left and was ignored
 config-language-invalid = { $name } must be auto, zh-CN, or en-US; ignored
 config-not-integer = { $name } should be an integer (currently { $value }); ignored
 config-not-string = { $name } should be a string; ignored
@@ -45,6 +60,7 @@ config-title-bar-style-invalid = { $name } should be "custom" or "native"; ignor
 config-option-as-meta-invalid = { $name } should be "left", "right", "both", or "none"; ignored
 config-not-array = { $name } should be an array; ignored
 config-item-not-non-empty-string = Items in { $name } should be non-empty strings; ignored
+config-item-not-column = Items in { $name } should be whole numbers from 1 to { $max }; ignored
 config-item-not-string = Items in { $name } should be strings; ignored
 config-not-object = { $name } should be an object; ignored
 config-remote-folder-invalid = { $name }: the key should be written as host:/remote/folder, such as devbox:/home/me; ignored
@@ -64,5 +80,6 @@ config-label-vim-scroll-off = lines kept around the cursor
 config-label-vim-timeout-len = milliseconds a mapping waits for more keys
 config-label-vim-yank-highlight = milliseconds a yank stays highlighted
 config-label-repository-scan-depth = repository scan depth
+config-label-ai-timeout = model response timeout in seconds
 config-label-lines = line count
 config-label-contrast = contrast

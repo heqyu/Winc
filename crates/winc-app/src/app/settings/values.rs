@@ -3,6 +3,15 @@
 use super::*;
 
 impl App {
+    /// 返回「光标样式」设置项 `setting` 当前的选择：终端页的取终端设置，其余取编辑器设置。
+    pub(in crate::app) fn cursor_style_of(&self, setting: Setting) -> winc_config::CursorStyle {
+        if setting == Setting::TerminalCursorStyle {
+            self.terminal_cursor_style()
+        } else {
+            self.config.cursor_style.unwrap_or_default()
+        }
+    }
+
     /// 返回点击后弹出菜单的设置项 `setting` 显示的文字，以及是否写成淡色（没有选择时）。
     pub(crate) fn choice_text(&self, setting: Setting) -> (String, bool) {
         if setting == Setting::Language {
@@ -14,6 +23,9 @@ impl App {
         } else if setting == Setting::AutoSave {
             let choice = self.config.auto_save.unwrap_or_default();
             (crate::layout::auto_save_label(choice).to_owned(), false)
+        } else if matches!(setting, Setting::CursorStyle | Setting::TerminalCursorStyle) {
+            let choice = self.cursor_style_of(setting);
+            (crate::layout::cursor_style_label(choice).to_owned(), false)
         } else if setting == Setting::SmoothCaret {
             let choice = self.config.smooth_caret_movement.unwrap_or_default();
             (crate::layout::smooth_caret_label(choice).to_owned(), false)
@@ -26,12 +38,27 @@ impl App {
         } else if setting == Setting::GitOpenWorktree {
             let choice = self.config.git_open_worktree.unwrap_or_default();
             (crate::layout::open_worktree_label(choice).to_owned(), false)
+        } else if setting == Setting::GitLogPlacement {
+            let choice = self.config.git_log_placement.unwrap_or_default();
+            (crate::layout::log_placement_label(choice).to_owned(), false)
         } else if setting == Setting::GitPullMode {
             let choice = self.config.git_pull.unwrap_or_default();
             (crate::layout::pull_mode_label(choice).to_owned(), false)
+        } else if setting == Setting::AiProtocol {
+            (
+                self.config
+                    .ai_protocol
+                    .unwrap_or_default()
+                    .name()
+                    .to_owned(),
+                false,
+            )
         } else if setting == Setting::VimClipboard {
             let choice = self.config.vim_clipboard.unwrap_or_default();
             (crate::layout::vim_clipboard_label(choice).to_owned(), false)
+        } else if let Setting::VimKey(c) = setting {
+            let owner = crate::layout::vim_key_owner_label(self.vim_owns_key(c));
+            (owner.to_owned(), false)
         } else if setting == Setting::Keymap {
             (crate::keymap::current_preset().title().to_owned(), false)
         } else if setting == Setting::Zoom {
@@ -42,6 +69,11 @@ impl App {
                 None => crate::app::MenuCommand::UsePlainText.label(),
             };
             (name.to_owned(), false)
+        } else if setting == Setting::SplitPreviewPosition {
+            let text = crate::layout::split_preview_position_label(
+                self.config.split_preview_left == Some(true),
+            );
+            (text.to_owned(), false)
         } else if setting == Setting::TextWidth {
             let choice = self.config.markdown_text_width.unwrap_or_default();
             (crate::layout::text_width_label(choice).to_owned(), false)
@@ -73,6 +105,9 @@ impl App {
                 t!("settings-terminal-tab-position-top")
             };
             (text.to_owned(), false)
+        } else if setting == Setting::TerminalRightClick {
+            let choice = self.config.terminal_right_click.unwrap_or_default();
+            (crate::layout::right_click_label(choice).to_owned(), false)
         } else if setting == Setting::TerminalOptionAsMeta {
             let choice = (self.config.option_as_meta).unwrap_or(winc_config::OptionAsMeta::Left);
             (
@@ -109,9 +144,10 @@ impl App {
         let modules = crate::layout::Modules {
             git: true,
             terminal: true,
+            remote: true,
         };
         let mut changed = Vec::new();
-        for setting in Setting::all(&self.settings.languages, modules) {
+        for setting in Setting::all(&self.settings.listed, modules) {
             let Some(key) = setting.key().filter(|key| self.config.is_set(key)) else {
                 continue;
             };
@@ -125,11 +161,22 @@ impl App {
                 changed.push(setting);
             }
         }
+        // 各键的归属合在一项配置里，逐键比较默认的归属。
+        let keys = self.settings.listed.vim_keys.iter();
+        changed.extend(
+            keys.filter(|&&c| self.vim_key_changed(c))
+                .map(|&c| Setting::VimKey(c)),
+        );
         self.settings.changed = changed;
     }
 
     /// 把 `setting` 恢复为默认：去掉配置文件中的这一项，效果与在设置页中改回默认相同。
     pub(in crate::app) fn settings_reset(&mut self, setting: Setting) {
+        if let Setting::VimKey(c) = setting {
+            self.settings_leave_field();
+            self.reset_vim_key(c);
+            return;
+        }
         let Some(key) = setting.key().filter(|key| self.config.is_set(key)) else {
             return;
         };

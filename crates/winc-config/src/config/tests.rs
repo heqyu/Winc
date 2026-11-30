@@ -61,6 +61,38 @@ fn find_in_files_reads_its_values() {
 }
 
 #[test]
+fn terminal_cursor_settings_round_trip_and_reject_invalid_values() {
+    let default = Config::default();
+    assert_eq!(default.terminal_cursor_style, None);
+    assert_eq!(default.terminal_cursor_blinking, None);
+    for (style, expected) in [
+        ("line", CursorStyle::Line),
+        ("block", CursorStyle::Block),
+        ("underline", CursorStyle::Underline),
+    ] {
+        for blink in [true, false] {
+            let text =
+                format!(r#"{{"terminal":{{"cursorStyle":"{style}","cursorBlinking":{blink}}}}}"#);
+            let (config, problems) = Config::parse(&text);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(config.terminal_cursor_style, Some(expected));
+            assert_eq!(config.terminal_cursor_blinking, Some(blink));
+            assert_eq!(Config::parse(&config.to_json()), (config, Vec::new()));
+        }
+    }
+    let (invalid, problems) =
+        Config::parse(r#"{"terminal":{"cursorStyle":"bar","cursorBlinking":"false"}}"#);
+    assert_eq!(invalid, default);
+    assert_eq!(problems.len(), 2);
+    for name in ["terminal.cursorStyle", "terminal.cursorBlinking"] {
+        assert!(
+            problems.iter().any(|problem| problem.contains(name)),
+            "{problems:?}"
+        );
+    }
+}
+
+#[test]
 fn terminal_application_priority_is_optional_and_round_trips() {
     assert_eq!(Config::default().terminal_application_priority, None);
     for enabled in [true, false] {
@@ -336,6 +368,12 @@ fn round_trips_through_json() {
     let config = Config {
         editor_font: Some("Menlo".to_string()),
         editor_size: Some(14.0),
+        editor_font_weight: Some(500),
+        editor_font_ligatures: Some(true),
+        editor_rulers: vec![80, 120],
+        render_line_endings: Some(true),
+        cursor_style: Some(CursorStyle::Underline),
+        cursor_blinking: Some(false),
         ui_font: Some("「带引号」的字体".to_string()),
         ui_size: Some(12.5),
         ui_zoom: Some(150),
@@ -351,20 +389,26 @@ fn round_trips_through_json() {
         auto_save: Some(AutoSave::AfterDelay),
         hot_exit: Some(false),
         confirm_close: Some(true),
+        quit_on_last_window_close: Some(true),
         restore_folder: Some(false),
         new_file_on_startup: Some(true),
         default_language: Some("markdown".to_string()),
         detect_language_on_paste: Some(false),
+        drag_and_drop: Some(false),
         open_folder_in_new_window: Some(true),
         sticky_scroll: Some(false),
         word_wrap: Some(true),
+        align_columns: Some(false),
         whole_lines: Some(true),
         minimap: Some(true),
+        mark_unsaved_changes: Some(true),
         outline: Some(false),
         render_whitespace: Some(RenderWhitespace::Trailing),
         diff_inline: Some(true),
+        diff_collapse_unchanged: Some(false),
         line_numbers: Some(false),
         status_bar: Some(false),
+        full_tab_names: Some(false),
         restore_window: Some(false),
         theme: Some(ThemeChoice::Dark),
         light_theme: Some("paper".to_string()),
@@ -372,9 +416,11 @@ fn round_trips_through_json() {
         language: Some(LocaleChoice::Fixed(winc_i18n::Locale::EnUs)),
         markdown_remote_images: Some(false),
         markdown_text_width: Some(TextWidth::Wide),
+        split_preview_left: Some(true),
         markdown_font: Some("LXGW Neo XiHei".to_string()),
         markdown_size: Some(14.0),
         markdown_line_numbers: Some(false),
+        markdown_drag: Some(true),
         markdown_shortcuts: Some(false),
         markdown_focus: Some(true),
         markdown_typewriter: Some(true),
@@ -386,6 +432,7 @@ fn round_trips_through_json() {
         confirm_drag_and_drop: Some(false),
         compact_folders: Some(false),
         preview_on_click: Some(true),
+        tree_auto_reveal: Some(false),
         external_terminal: Some("test-terminal".to_string()),
         vim_enabled: Some(true),
         vim_clipboard: Some(VimClipboard::Always),
@@ -406,6 +453,8 @@ fn round_trips_through_json() {
         terminal_font: Some("Menlo".to_owned()),
         terminal_size: Some(12.0),
         terminal_font_weight: Some(450),
+        terminal_cursor_style: Some(CursorStyle::Line),
+        terminal_cursor_blinking: Some(false),
         terminal_scrollback: Some(5000),
         option_as_meta: Some(OptionAsMeta::Both),
         terminal_minimum_contrast: Some(4.5),
@@ -414,6 +463,7 @@ fn round_trips_through_json() {
         terminal_confirm_close: Some(false),
         terminal_prompt: Some(false),
         terminal_copy_on_select: Some(true),
+        terminal_right_click: Some(TerminalRightClick::CopyOrPaste),
         terminal_bold_is_bright: Some(true),
         terminal_right: Some(true),
         terminal_vertical_tabs: Some(true),
@@ -423,16 +473,22 @@ fn round_trips_through_json() {
         drop_folder: Some(FolderDrop::Add),
         find_in_files: Some(SearchStyle::Dialog),
         git_remember_credentials: Some(false),
+        git_trust_all_repositories: Some(true),
         system_proxy: Some(false),
         git_inline_blame: Some(false),
+        git_commit_history: Some(true),
+        git_line_counts: Some(false),
         git_auto_fetch: Some(true),
         git_staging_area: Some(true),
+        git_combined_diff: Some(true),
         repository_scan_depth: Some(4),
         git_worktree_root: Some("~/worktrees".to_string()),
         git_open_worktree: Some(WorktreeOpen::NewWindow),
         git_pull: Some(PullMode::Rebase),
+        git_log_placement: Some(LogPlacement::Editor),
         git_path: Some("C:\\Tools\\wslgit.exe".to_string()),
         remote_enabled: Some(true),
+        remote_remember_passwords: Some(false),
         remote_local_folders: BTreeMap::from([
             ("devbox:2222:/home/me".to_string(), r"Z:\".to_string()),
             ("me@build:/".to_string(), "~/mnt/build".to_string()),
@@ -444,6 +500,12 @@ fn round_trips_through_json() {
         ]
         .into(),
         git_worktree_copy: vec![".env*".to_string(), "config/local.toml".to_string()],
+        git_generate_commit_message: Some(true),
+        ai_protocol: Some(AiProtocol::Messages),
+        ai_base_url: Some("http://localhost:11434/v1".to_string()),
+        ai_model: Some("qwen3".to_string()),
+        ai_api_key: Some("sk-test".to_string()),
+        ai_timeout: Some(120),
         format_on_save: Some(false),
         format_on_save_exclude: vec!["markdown".to_string(), "yaml".to_string()],
         format_commands: BTreeMap::from([(
@@ -732,6 +794,7 @@ fn configs_are_read_as_jsonc_and_comments_are_kept_aside_when_writing() {
 fn config_path_lands_in_the_platform_directory() {
     let path = config_path().expect("总能算出配置路径");
     assert!(path.ends_with("winc/config.json"), "{}", path.display());
+    assert_eq!(themes_dir(), Some(path.with_file_name("themes")));
 
     if cfg!(target_os = "macos") {
         assert!(path.to_string_lossy().contains("Application Support"));
@@ -863,6 +926,22 @@ fn pull_reads_its_three_values_and_rejects_others() {
 }
 
 #[test]
+fn log_placement_reads_panel_or_editor_and_rejects_others() {
+    for (text, expected) in [
+        ("panel", LogPlacement::Panel),
+        ("editor", LogPlacement::Editor),
+    ] {
+        let json = format!(r#"{{ "git": {{ "logPlacement": "{text}" }} }}"#);
+        let (config, problems) = Config::parse(&json);
+        assert_eq!(config.git_log_placement, Some(expected));
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+    let (config, problems) = Config::parse(r#"{ "git": { "logPlacement": "tab" } }"#);
+    assert_eq!(config.git_log_placement, None);
+    assert_eq!(problems.len(), 1);
+}
+
+#[test]
 fn a_setting_can_be_checked_and_unset_by_name() {
     let text = r#"{"editor": {"size": 15, "minimap": true}, "theme": "dark"}"#;
     let (mut config, problems) = Config::parse(text);
@@ -878,4 +957,70 @@ fn a_setting_can_be_checked_and_unset_by_name() {
     let mut same = config.clone();
     same.unset("editor.wordWrap");
     assert_eq!(same, config);
+}
+
+/// 写有接口密钥的配置文件只有本人可以读写；没有密钥时保持原有的权限。
+#[cfg(unix)]
+#[test]
+fn a_config_with_an_api_key_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("winc-config-key-{}", std::process::id()));
+    let path = dir.join("config.json");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    let plain = Config {
+        tab_width: Some(2),
+        ..Config::default()
+    };
+    plain.save_to(&path, &Config::default()).unwrap();
+    assert_eq!(mode(&path), 0o644);
+    let keyed = Config {
+        ai_api_key: Some("sk-test".into()),
+        ..plain.clone()
+    };
+    keyed.save_to(&path, &plain).unwrap();
+    assert_eq!(mode(&path), 0o600);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 长行参考线的列：整数且在范围内的项按出现的顺序保留，重复的只留一个，其余的项忽略并逐项报告。
+#[test]
+fn rulers_keep_valid_columns_in_order() {
+    let (config, problems) =
+        Config::parse(r#"{"editor": {"rulers": [120, 0, "80", 80.5, 80, 1001, 120]}}"#);
+    assert_eq!(config.editor_rulers, [120, 80]);
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert!(problems[0].contains("editor.rulers"), "{problems:?}");
+    let (config, problems) = Config::parse(r#"{"editor": {"rulers": 80}}"#);
+    assert!(config.editor_rulers.is_empty());
+    assert_eq!(problems.len(), 1, "{problems:?}");
+}
+
+#[test]
+fn split_preview_position_defaults_to_right_and_round_trips() {
+    let (unset, problems) = Config::parse("{}");
+    assert!(problems.is_empty());
+    assert_eq!(unset.split_preview_left, None);
+    assert!(!unset.split_preview_left.unwrap_or_default());
+    assert!(!unset.to_json().contains("splitPreviewPosition"));
+
+    for (value, left) in [("right", false), ("left", true)] {
+        let json = format!(r#"{{"markdown":{{"splitPreviewPosition":"{value}"}}}}"#);
+        let (config, problems) = Config::parse(&json);
+        assert!(problems.is_empty());
+        assert_eq!(config.split_preview_left, Some(left));
+        let saved = config.to_json();
+        assert!(saved.contains(&format!(r#""splitPreviewPosition": "{value}""#)));
+        assert_eq!(Config::parse(&saved), (config, Vec::new()));
+    }
+
+    let (invalid, problems) = Config::parse(r#"{"markdown":{"splitPreviewPosition":"bottom"}}"#);
+    assert_eq!(invalid.split_preview_left, None);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("markdown.splitPreviewPosition"));
 }

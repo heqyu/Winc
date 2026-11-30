@@ -66,6 +66,7 @@ preview-markdown-link-file-not-found = 未找到链接指向的文件
 preview-markdown-link-open-failed = 无法打开链接：{ $error }
 preview-markdown-cache-folder-invalid = 缓存目录无效
 preview-markdown-download-failed = 下载失败
+preview-markdown-drop-restructures = 无法移到这里：会改变文档的结构
 
 ## Markdown 表格工具栏
 
@@ -119,6 +120,8 @@ preview-pdf-page = 第 { $page } / { $total } 页
 preview-picture-zoom = 图片缩放 { $zoom }%
 preview-pdf-encrypted = 不支持预览加密的 PDF
 preview-pdf-empty = PDF 中无页面
+preview-pdf-too-large = 文件过大
+preview-pdf-not-regular-file = 不是普通文件
 preview-pdf-render-failed = 无法渲染此页
 preview-pdf-render-failed-code = 无法渲染此页（错误代码 { $code }）
 latex-compiling = 正在编译…
