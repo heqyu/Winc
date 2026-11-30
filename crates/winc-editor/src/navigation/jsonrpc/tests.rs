@@ -27,7 +27,10 @@ fn requests_are_framed_with_content_length() {
     .unwrap();
     let text = String::from_utf8(out).unwrap();
     let body = text.split_once("\r\n\r\n").unwrap().1;
-    assert_eq!(text, format!("Content-Length: {len}\r\n\r\n{body}", len = body.len()));
+    assert_eq!(
+        text,
+        format!("Content-Length: {len}\r\n\r\n{body}", len = body.len())
+    );
     // 对象的键按字典序写出（winc_config::Json 的写法）。
     assert!(body.starts_with(r#"{"id":3,"jsonrpc":"2.0","method":"winc/definition""#));
 }
@@ -44,7 +47,8 @@ fn frames_are_read_back_to_back() {
         r#"{"jsonrpc":"2.0","id":1,"result":{"line":12}}"#
     );
     // 带多余的头和 \r\n 换行的写法同样能读。
-    let mut input = b"Content-Type: application/vscode-jsonrpc\r\nContent-Length: 2\r\n\r\nok".as_slice();
+    let mut input =
+        b"Content-Type: application/vscode-jsonrpc\r\nContent-Length: 2\r\n\r\nok".as_slice();
     assert_eq!(read_frame(&mut input).unwrap(), b"ok");
     // 头没有结束就到了流尾：帧不完整，返回 None。
     let mut input = b"Content-Length: 10\r\n".as_slice();
@@ -57,17 +61,15 @@ fn responses_are_parsed_from_json() {
     assert_eq!(response.id, 7);
     // `result: null` 是成功的应答、没有结果；出错应答才是错误。
     assert_eq!(response.result, Some(Json::Null));
-    let response = parse_response(
-        r#"{"jsonrpc":"2.0","id":8,"result":[{"uri":"file:///a.lua","range":{}}]}"#,
-    )
-    .unwrap();
+    let response =
+        parse_response(r#"{"jsonrpc":"2.0","id":8,"result":[{"uri":"file:///a.lua","range":{}}]}"#)
+            .unwrap();
     assert_eq!(response.id, 8);
     assert!(response.result.is_some());
     // 出错应答按没有结果处理。
-    let response = parse_response(
-        r#"{"jsonrpc":"2.0","id":9,"error":{"code":-32601,"message":"no"}}"#,
-    )
-    .unwrap();
+    let response =
+        parse_response(r#"{"jsonrpc":"2.0","id":9,"error":{"code":-32601,"message":"no"}}"#)
+            .unwrap();
     assert_eq!(response.id, 9);
     assert_eq!(response.result, None);
     // 通知（没有 id）和无法理解的忽略。

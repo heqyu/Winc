@@ -103,7 +103,11 @@ impl Server {
         character: usize,
         root: &Path,
     ) -> Option<Json> {
-        let mut connections = self.shared.connections.lock().unwrap_or_else(|e| e.into_inner());
+        let mut connections = self
+            .shared
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let entry = connections.entry(language.id).or_default();
         if entry.is_none() {
             let Some(command) = self.shared.commands.get(language.id) else {
@@ -121,9 +125,7 @@ impl Server {
                 }
             }
         }
-        let result = entry
-            .as_ref()?
-            .call(method, &params(uri, line, character));
+        let result = entry.as_ref()?.call(method, &params(uri, line, character));
         if result.is_none() {
             eprintln!("winc nav: {method} returned no result, retrying next time");
             // 连接已废（进程退出、应答不来）：丢掉，下次调用重新启动。
@@ -162,7 +164,11 @@ fn command_line(command: &str) -> Option<Command> {
         return None;
     }
     let mut command = Command::new(program);
-    command.args(parts.map(|part| part.trim_matches('"').to_owned()).collect::<Vec<_>>());
+    command.args(
+        parts
+            .map(|part| part.trim_matches('"').to_owned())
+            .collect::<Vec<_>>(),
+    );
     Some(command)
 }
 
