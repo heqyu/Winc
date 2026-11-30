@@ -674,12 +674,12 @@ fn large_files_edit_save_and_undo() {
     let mut search = crate::Search::default();
     search.query = "STATUS".into();
     // 查找按 8 ms 的时间片分段进行，机器繁忙（例如并行运行测试）时一次调用可能无法完成搜索；
-    // 反复调用直到搜索完成或结果达到上限，使断言不依赖机器当时的负载。
+    // 反复调用直到搜索完成，使断言不依赖机器当时的负载。
     search.update(&doc);
     while !search.is_complete() {
         search.update(&doc);
     }
-    assert!(search.is_truncated());
+    assert!(search.exceeds_match_limit());
     let (start, end) = search.matches()[1];
     assert_eq!(doc.text().pos_to_line_col(start), (1, 3));
     assert_eq!(doc.text_range(start, end).unwrap(), "status");
@@ -792,6 +792,28 @@ fn aligned_columns_follow_edits_without_drifting() {
     }
 }
 
+/// 关闭按列对齐后按原文排布，可以自动换行；分隔符仍按第一行判断（分号多于逗号时按分号）。
+#[test]
+fn columns_can_be_shown_as_written_and_then_wrap() {
+    let mut d = Document::from_text(DocumentId(1), "a;b;c,d\nlonger value;x;y\n");
+    d.set_language("a.csv");
+    assert_eq!(d.delimiter(), Some(';'));
+    assert!(d.columns(4).is_some());
+    assert!(!d.ensure_wrap(Some(8), 4), "按列对齐时不换行");
+
+    d.set_align_columns(false);
+    assert!(d.columns(4).is_none());
+    assert_eq!(d.delimiter(), Some(';'), "仍按列着色");
+    assert!(d.ensure_wrap(Some(8), 4));
+
+    d.set_align_columns(true);
+    assert!(d.columns(4).is_some());
+    assert!(!d.ensure_wrap(Some(8), 4));
+
+    d.set_language("a.txt");
+    assert_eq!(d.delimiter(), None);
+}
+
 #[test]
 fn sticky_scopes_keep_their_memo_across_edits_far_below() {
     let mut text = String::from("class A:\n    def f(self):\n");
@@ -835,11 +857,15 @@ fn unchanged_lines_are_only_known_across_plain_edits() {
     }
     assert_eq!(d.unchanged_lines_since(start), 1);
     assert_eq!(d.unchanged_lines_since(d.revision - 1), 2);
+    // 第 1 行的开头是第 2 个字符；之后在第 2 行输入，开头未变的字符仍按最靠前的一处计算。
+    assert_eq!(d.unchanged_chars_since(start), 2);
+    assert_eq!(d.unchanged_chars_since(d.revision), usize::MAX);
     // 切换语言同样使版本号递增，但不属于编辑，无法确定哪些行未改变。
     let before = d.revision;
     d.set_language("a.py");
     assert_eq!(d.unchanged_lines_since(before), 0);
     assert_eq!(d.unchanged_lines_since(start), 0);
+    assert_eq!(d.unchanged_chars_since(start), 0);
 }
 
 #[test]
@@ -1242,10 +1268,7 @@ fn far_lines_get_an_approximate_highlight_state_before_the_exact_one() {
     let line = 20_005;
     assert_eq!(doc.highlight_state(line, 10), None);
     let approx = doc.approx_highlight_state(line);
-    assert!(
-        matches!(approx, LineState::BlockComment { .. }),
-        "{approx:?}"
-    );
+    assert!(approx.is_quoted(), "{approx:?}");
     // 精确的状态推算完成后与近似状态一致。
     assert_eq!(doc.highlight_state(line, usize::MAX), Some(approx));
 }

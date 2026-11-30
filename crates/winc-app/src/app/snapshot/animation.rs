@@ -6,6 +6,7 @@ use winc_config::SmoothCaret;
 
 use super::*;
 use crate::app::animation::{CARET_MOVE, ease};
+use crate::layout::Setting;
 
 #[test]
 fn finished_animations_are_settled_before_the_last_frame() {
@@ -133,6 +134,52 @@ fn a_covered_window_does_not_wake_up_to_blink_the_caret() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 关闭闪烁后，窗口有焦点时光标持续亮起，无需定时唤醒，失去焦点时仍隐藏光标。
+#[test]
+fn disabled_cursor_blinking_keeps_the_caret_visible_without_wakes() {
+    let dir = sample_folder("blink-disabled");
+    let mut app = app_with(&dir.join("short.rs"), false);
+    app.config.cursor_blinking = Some(false);
+    app.focus = Focus::Editor;
+    app.window.focused = true;
+    assert!(app.takes_text());
+
+    for elapsed in [Duration::ZERO, BLINK, BLINK * 2, BLINK * 3] {
+        app.blink.epoch = Instant::now() - elapsed;
+        assert_eq!(app.tick(), None);
+        assert!(app.blink.visible);
+    }
+
+    app.window.focused = false;
+    assert_eq!(app.tick(), None);
+    assert!(!app.blink.visible);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 在光标隐藏的相位关闭闪烁时，下一次 `tick` 恢复光标并请求重绘，此后不再定时唤醒。
+#[test]
+fn switching_off_cursor_blinking_reveals_a_hidden_caret() {
+    let dir = sample_folder("blink-switch");
+    let mut app = app_with(&dir.join("short.rs"), false);
+    app.focus = Focus::Editor;
+    app.window.focused = true;
+    assert!(app.switch_on(Setting::CursorBlinking));
+    app.blink.epoch = Instant::now() - BLINK;
+    assert_eq!(app.tick(), Some(app.blink.epoch + BLINK * 2));
+    assert!(!app.blink.visible);
+    app.clear_frame_dirty();
+
+    app.settings_toggle(Setting::CursorBlinking);
+    assert_eq!(app.config.cursor_blinking, Some(false));
+    app.clear_frame_dirty();
+    assert_eq!(app.tick(), None);
+    assert!(app.blink.visible);
+    assert!(app.frame_dirty());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn an_unfocused_window_hides_the_caret_and_shows_it_again_on_focus() {
     let dir = sample_folder("blink-unfocused");
@@ -157,7 +204,7 @@ fn an_unfocused_window_hides_the_caret_and_shows_it_again_on_focus() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// 平滑光标移动：移动后的第一帧画在旧位置，途中按曲线前进，到时停在新位置。
+/// 平滑光标：移动后的第一帧画在旧位置，途中按曲线前进，到时停在新位置。
 #[test]
 fn smooth_caret_movement_glides_between_positions() {
     let dir = sample_folder("caret-glide");

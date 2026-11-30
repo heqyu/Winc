@@ -27,6 +27,8 @@ use crate::app::git::merge::MergeTarget;
 /// `index` 超出 `documents` 的范围时 panic。
 pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize) {
     let layout = app.layout;
+    let pad = app.text_pad();
+    let line_numbers = app.line_numbers_shown();
 
     // 折叠或展开动画进行中，按展开后的位置与高度绘制：临时替换为该状态的折叠与滚动位置，
     // 绘制后恢复。
@@ -58,7 +60,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
     // CSV 按列对齐时需要每一列的起始位置。
     let tab_width = doc.tab_width(app.editor.tab_width);
     let columns = doc.columns(tab_width);
-    let origin_x = layout.text.x + TEXT_PAD - doc.scroll_x;
+    let origin_x = layout.text.x + pad - doc.scroll_x;
     let span = (origin_x, layout.text.right(), app.metrics.cell);
     let read_cap = line_read_cap(doc, columns.is_some(), span, (layout.text.x, tab_width));
     let mut pending = false;
@@ -76,8 +78,8 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         })
         .collect();
     app.caches.highlight_pending |= pending;
-    // 鼠标在行号栏上时，所有可折叠的行都绘制箭头（已折叠的行始终绘制）。
-    let foldable: Vec<usize> = if app.pointer.hover == Hover::Gutter {
+    // 鼠标在行号栏上时，所有可折叠的行都绘制箭头（已折叠的行始终绘制）；隐藏行号时不画箭头。
+    let foldable: Vec<usize> = if line_numbers && app.pointer.hover == Hover::Gutter {
         let tab_width = doc.tab_width(app.editor.tab_width);
         doc.block_starts(segments.iter().flat_map(|r| r.clone()), tab_width)
     } else {
@@ -89,7 +91,8 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
     let conflicts = app.conflicts(index);
     let mut merge_hits = Vec::new();
 
-    // 与 `HEAD` 比较得到的改动绘制在行号右侧；改动卡片打开的一处在文字区铺一层底色。
+    // 与 `HEAD` 或已保存的版本比较得到的改动绘制在行号右侧；改动卡片打开的一处在文字区铺一层
+    // 底色。
     app.update_line_changes(index);
     let id = app.editor.documents[index].id;
 
@@ -123,15 +126,18 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         let text = doc.text();
         let tab_width = doc.tab_width(app.editor.tab_width);
         let lh = app.fonts.line_height;
-        // 查找对象是分栏右侧的预览时，匹配位置属于预览文字，不在左侧标注。
-        let show_matches =
-            (layout.search.h > 0.0 || app.vim_highlights()) && !app.markdown_focused();
+        // 查找对象是分栏右侧的预览时，匹配位置属于预览文字，不在左侧标注；其他窗格中的文档
+        // 不属于查找结果，不标注，也不计入窗口应覆盖的范围（见 `Search::matches_in`）。
+        let show_matches = (layout.search.h > 0.0 || app.vim_highlights())
+            && !app.markdown_focused()
+            && app.bars.search.document() == Some(doc.id);
 
         let selection = doc.selection;
         // Vim 的可视模式下光标画在选区的光标一端所含的字符上。
         let vim_caret = app.vim_caret();
         let caret = vim_caret.map_or(selection.head, |(pos, _)| pos);
         let (caret_line, caret_col) = text.pos_to_line_col(caret);
+        let text_drop = app.text_drop().map(|pos| text.pos_to_line_col(pos));
         // 多光标：主选区以外、位于可见范围内的选区和光标（行，列）。光标可能有上万个，
         // 只取可见的部分。
         let shown_range = {
@@ -194,9 +200,11 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             extra: &extra,
             caret_line,
             caret_col,
+            text_drop,
             relative: app.vim_relative(),
             yanked: app.vim_yanked(id),
             vim_caret: vim_caret.map(|(_, shape)| shape),
+            styled_caret: app.styled_caret(),
             extra_carets: &extra_carets,
             hunks,
             open: app
@@ -212,6 +220,8 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             blame_hover,
             line_blame,
             problems: app.latex_problem_lines(id),
+            http_requests: app.http_request_lines(doc),
+            http_mark: app.http_mark(id),
         };
 
         screen.draw_conflict_tints(frame, &conflicts);
@@ -219,6 +229,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         screen.draw_open_hunk(frame);
         screen.draw_current_lines(frame);
         screen.draw_selections(frame);
+        screen.draw_rulers(frame);
 
         // 动画中变化的行：位置不变，只显示动画已展开的部分；起始行的箭头随进度旋转。
         let curtain = motion_ref.map(|m| {
@@ -280,6 +291,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
 
     app.hits.folded = scratch.folded_hits;
     app.hits.long_lines = scratch.long_hits;
+    app.hits.http_runs = scratch.http_hits;
     draw_sticky(app, frame, index);
     minimap::draw_minimap(app, frame, index);
     // 滚动条绘制在固定行的上层，使滚动条从上到下是完整的一条。
@@ -344,12 +356,16 @@ struct Screen<'a> {
     extra: &'a [Selection],
     caret_line: usize,
     caret_col: usize,
+    /// 拖动选中的文字时将放下的位置（行，列）；没有在拖动时为 `None`。
+    text_drop: Option<(usize, usize)>,
     /// 行号栏是否显示相对行号。
     relative: bool,
     /// Vim 模式下刚被复制、仍在高亮的范围。
     yanked: Option<Selection>,
     /// Vim 模式下光标的形状；使用竖线光标时为 `None`。
     vim_caret: Option<crate::app::vim::CaretShape>,
+    /// `editor.cursorStyle` 设定的光标形状，见 [`App::styled_caret`]；竖线为 `None`。
+    styled_caret: Option<crate::app::vim::CaretShape>,
     extra_carets: &'a [(usize, usize)],
     /// 与 `HEAD` 比较得到的改动，以及改动卡片打开的一处。
     hunks: &'a [LineHunk],
@@ -365,6 +381,10 @@ struct Screen<'a> {
     line_blame: Option<(usize, String)>,
     /// LaTeX 编译出错的行（从 0 起，从小到大）。
     problems: Vec<usize>,
+    /// `.http` 文件中请求行的行号（从 0 起，从小到大）；不是 `.http` 文件时为 `None`。
+    http_requests: Option<std::rc::Rc<[usize]>>,
+    /// 正在发送或刚结束的请求：（请求行的行号，按钮的样子）。
+    http_mark: Option<(usize, crate::app::editor::http::RunMark)>,
 }
 
 /// 行尾可点击的区域及其所在的行。
@@ -384,6 +404,8 @@ struct Scratch {
     folded_hits: LineHits,
     /// 截断说明中「显示整行」的位置及其所在的行。
     long_hits: LineHits,
+    /// `.http` 文件行号栏中发送请求的按钮及其所在的请求行。
+    http_hits: LineHits,
     /// 主光标的位置；输入法候选框跟随该位置。
     ime_cursor: Option<Rect>,
     /// 主光标这一帧的绘制方式。
@@ -413,6 +435,7 @@ impl Scratch {
             guide_indent: 0,
             folded_hits: Vec::new(),
             long_hits: Vec::new(),
+            http_hits: Vec::new(),
             ime_cursor: None,
             caret: CaretDraw::default(),
         }
@@ -544,7 +567,7 @@ impl Screen<'_> {
         if !self.app.merge_panes_placed() {
             return;
         }
-        let p = self.app.palette;
+        let p = &*self.app.palette;
         let editor = self.app.layout.editor;
         let clip = Rect::new(editor.x, self.text_rect.y, editor.w, self.text_rect.h);
         // 冲突在两侧各有一段，底色半透明，只按第一侧绘制，避免叠加后颜色加深。
@@ -562,7 +585,7 @@ impl Screen<'_> {
                 let line = segment.file.start;
                 if self.visible.contains(&line) && self.shown(line) {
                     let mark = Rect::new(editor.x, self.row_y(line) - 1.0, editor.w, 2.0);
-                    frame.rect_clipped(mark, edge, 0.0, clip);
+                    frame.rect_clipped(mark, 0.0, edge, clip);
                 }
                 continue;
             }
@@ -571,7 +594,7 @@ impl Screen<'_> {
                 if self.shown(line) {
                     let h = self.doc.rows_of(line) as f32 * self.lh;
                     let band = Rect::new(editor.x, self.row_y(line), editor.w, h);
-                    frame.rect_clipped(band, color, 0.0, clip);
+                    frame.rect_clipped(band, 0.0, color, clip);
                 }
             }
         }
@@ -579,7 +602,7 @@ impl Screen<'_> {
 
     /// 为合并冲突的当前、对方、共同祖先各铺一种底色；标记行在文字绘制后绘制为标题。
     fn draw_conflict_tints(&self, frame: &mut Frame<'_>, conflicts: &[Conflict]) {
-        let p = self.app.palette;
+        let p = &*self.app.palette;
         let text_rect = self.text_rect;
         for conflict in conflicts {
             let lines = conflict.lines();
@@ -589,7 +612,7 @@ impl Screen<'_> {
                 {
                     let h = self.doc.rows_of(line) as f32 * self.lh;
                     let band = Rect::new(text_rect.x, self.row_y(line), text_rect.w, h);
-                    frame.rect_clipped(band, color, 0.0, text_rect);
+                    frame.rect_clipped(band, 0.0, color, text_rect);
                 }
             }
         }
@@ -602,7 +625,7 @@ impl Screen<'_> {
             return;
         };
         let (text, text_rect) = (self.doc.text(), self.text_rect);
-        let shade = diff::hunk_shade(self.app.palette, h);
+        let shade = diff::hunk_shade(&self.app.palette, h);
         if h.new.is_empty() {
             let line = h.new.start.min(text.line_count() - 1);
             if self.shown(line) {
@@ -612,16 +635,27 @@ impl Screen<'_> {
                     self.row_y(line)
                 };
                 let mark = Rect::new(text_rect.x, y - 1.0, text_rect.w, 2.0);
-                frame.rect_clipped(mark, shade.edge, 0.0, text_rect);
+                frame.rect_clipped(mark, 0.0, shade.edge, text_rect);
             }
         } else {
             for line in h.new.start.max(self.visible.start)..h.new.end.min(self.visible.end) {
                 if self.shown(line) {
                     let h = self.doc.rows_of(line) as f32 * self.lh;
                     let band = Rect::new(text_rect.x, self.row_y(line), text_rect.w, h);
-                    frame.rect_clipped(band, shade.line.alpha(0.6), 0.0, text_rect);
+                    frame.rect_clipped(band, 0.0, shade.line.alpha(0.6), text_rect);
                 }
             }
+        }
+    }
+
+    /// 绘制长行参考线（`editor.rulers`）：第 N 列之后的竖线，位于文字的下层，颜色同光标所在
+    /// 代码块的缩进参考线。
+    fn draw_rulers(&self, frame: &mut Frame<'_>) {
+        let color = self.app.palette.indent_guide_active;
+        for &column in &self.app.config.editor_rulers {
+            let x = (self.origin_x + column as f32 * self.cell).round();
+            let line = Rect::new(x, self.text_rect.y, 1.0, self.text_rect.h);
+            frame.rect_clipped(line, 0.0, color, self.text_rect);
         }
     }
 
@@ -672,7 +706,7 @@ impl Screen<'_> {
         let editor = self.editor;
         let y = self.part_y(line, part);
         let row = Rect::new(editor.x + 6.0, y, editor.w - 12.0, self.lh);
-        frame.rect_clipped(row, self.app.palette.current_line, RADIUS_ROW, editor);
+        frame.rect_clipped(row, RADIUS_ROW, self.app.palette.current_line, editor);
     }
 
     /// 绘制主选区和其余选区。

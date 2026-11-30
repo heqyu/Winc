@@ -21,6 +21,7 @@ foreach ($kind in @('nsis', 'msi')) {
     # msiexec cannot open a package path written with forward slashes (error 1619).
     $setup = (Resolve-Path "$bundle/$kind/Winc-$version-windows-x64$suffix").Path
     $classes = if ($kind -eq 'nsis') { 'HKCU:\Software\Classes' } else { 'HKLM:\Software\Classes' }
+    $appPath = "$(if ($kind -eq 'nsis') { 'HKCU:' } else { 'HKLM:' })\Software\Microsoft\Windows\CurrentVersion\App Paths\winc.exe"
     # An earlier NSIS version listed winc in each type's OpenWithProgids; installing must remove it.
     # `New-Item -Force` also creates missing parent keys, but it would recreate an existing key and
     # drop other programs' entries, so it runs only when the key is missing.
@@ -43,7 +44,7 @@ foreach ($kind in @('nsis', 'msi')) {
             $process = Start-Process msiexec.exe -ArgumentList "/i `"$setup`" /qn /norestart INSTALLFOLDER=`"$directory`"" -Wait -PassThru
         }
         if ($process.ExitCode -notin @(0, 1641, 3010)) { throw "$kind installation failed: $($process.ExitCode)" }
-        foreach ($file in @('winc.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe', 'winc-installation', 'winc-watch', 'winc-server-Linux-x86_64', 'winc-server-Linux-aarch64', 'bin/winc', 'bin/winc.cmd')) {
+        foreach ($file in @('winc.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe', 'winc-installation', 'winc-watch', 'winc-server-Linux-x86_64', 'winc-server-Linux-aarch64', 'winc-server-Darwin-arm64', 'winc-server-Darwin-x86_64', 'winc-server-Windows-x86_64', 'winc-server-Windows-aarch64', 'bin/winc', 'bin/winc.cmd')) {
             if (-not (Test-Path "$directory/$file")) { throw "${kind}: missing $file" }
         }
         if ((Get-Content "$directory/bin/winc" -Raw) -match "`r") { throw "${kind}: bin/winc has CRLF line endings" }
@@ -69,6 +70,9 @@ foreach ($kind in @('nsis', 'msi')) {
         if ($null -eq (Get-ItemProperty -LiteralPath "$classes\winc").'URL Protocol') { throw "${kind}: winc is not a URL scheme" }
         $command = (Get-ItemProperty -LiteralPath "$classes\winc\shell\open\command").'(default)'
         if ($command -ne "`"$directory\winc.exe`" `"%1`"") { throw "${kind}: wrong URL scheme command: $command" }
+        $exe = (Get-ItemProperty -LiteralPath $appPath).'(default)'
+        if ($exe -ne "$directory\winc.exe") { throw "${kind}: wrong App Paths target: $exe" }
+        if ($null -ne (Get-ItemProperty -LiteralPath $appPath).Path) { throw "${kind}: App Paths sets Path" }
         $link = Get-ChildItem -LiteralPath $menu -Filter 'winc.lnk'
         if (@($link).Count -ne 1 -or $link.Name -cne 'Winc.lnk') { throw "${kind}: the Start menu shortcut is not named Winc" }
         if ($kind -eq 'msi' -and (Get-Item -LiteralPath $menu).Name -cne 'Winc') { throw 'msi: the Start menu folder is not named Winc' }
@@ -122,15 +126,31 @@ foreach ($kind in @('nsis', 'msi')) {
         # inlined, and its parameters in `WINC_UPDATE_*` environment variables. Passing them as
         # `-File` arguments would reach a script that no longer declares `param`, leaving every
         # parameter empty.
+        # The application passes the digest it verified the package against when it downloaded it.
         $env:WINC_UPDATE_PARENT = "$($parent.Id)"
         $env:WINC_UPDATE_SETUP = $setup
+        $env:WINC_UPDATE_SHA256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
         $env:WINC_UPDATE_EXE = "$directory/winc.exe"
         $env:WINC_UPDATE_KIND = $kind
         $env:WINC_UPDATE_RELAUNCH = '0'
+        # The updater counts an NSIS installation that leaves winc.exe unchanged as failed, since
+        # that is how a file still in use shows. Reinstalling the same build must therefore replace
+        # something, so the installed executables first differ from the package. Running the same
+        # MSI again is a maintenance installation that replaces no files, so it stays as installed.
+        if ($kind -eq 'nsis') {
+            foreach ($file in @('winc.exe', 'winc-pty.exe')) {
+                [IO.File]::AppendAllText("$directory/$file", "`0")
+            }
+        }
+        $log = Join-Path (Split-Path -Parent $setup) 'install-error.log'
+        Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
         & powershell.exe -NoProfile -NonInteractive -Command (Get-Content -LiteralPath $update -Raw)
         $status = $LASTEXITCODE
-        Remove-Item Env:WINC_UPDATE_*
-        if ($status -ne 0) { throw "$kind updater failed" }
+        Remove-Item Env:WINC_UPDATE_* -ErrorAction SilentlyContinue
+        if ($status -ne 0) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Host }
+            throw "$kind updater failed"
+        }
         foreach ($file in @('winc.exe', 'winc-pty.exe')) {
             if ((Get-FileHash "$directory/$file").Hash -ne (Get-FileHash "$root/target/$Target/release/$file").Hash) {
                 throw "$kind update changed $file"
@@ -154,7 +174,8 @@ foreach ($kind in @('nsis', 'msi')) {
         if (Test-Path -LiteralPath "$classes\$key\shell\winc") { throw "${kind}: uninstall left the context menu under $key" }
     }
     if (Test-Path -LiteralPath "$classes\winc") { throw "${kind}: uninstall left the URL scheme behind" }
+    if (Test-Path -LiteralPath $appPath) { throw "${kind}: uninstall left the App Paths entry behind" }
     if (Test-Path -LiteralPath (Join-Path $menu 'Winc.lnk')) { throw "${kind}: uninstall left the Start menu shortcut behind" }
 }
 Expand-Archive "$bundle/portable/Winc-$version-windows-x64-portable.zip" "$work/portable" -Force
-if ((Test-Path "$work/portable/winc-installation") -or -not (Test-Path "$work/portable/winc-pty.exe") -or -not (Test-Path "$work/portable/conpty.dll") -or -not (Test-Path "$work/portable/OpenConsole.exe") -or -not (Test-Path "$work/portable/bin/winc") -or -not (Test-Path "$work/portable/winc-watch") -or -not (Test-Path "$work/portable/winc-server-Linux-x86_64") -or -not (Test-Path "$work/portable/winc-server-Linux-aarch64") -or -not (Test-Path "$work/portable/data/README.txt")) { throw 'invalid portable layout' }
+if ((Test-Path "$work/portable/winc-installation") -or -not (Test-Path "$work/portable/winc-pty.exe") -or -not (Test-Path "$work/portable/conpty.dll") -or -not (Test-Path "$work/portable/OpenConsole.exe") -or -not (Test-Path "$work/portable/bin/winc") -or -not (Test-Path "$work/portable/winc-watch") -or -not (Test-Path "$work/portable/winc-server-Linux-x86_64") -or -not (Test-Path "$work/portable/winc-server-Linux-aarch64") -or -not (Test-Path "$work/portable/winc-server-Darwin-arm64") -or -not (Test-Path "$work/portable/winc-server-Darwin-x86_64") -or -not (Test-Path "$work/portable/winc-server-Windows-x86_64") -or -not (Test-Path "$work/portable/winc-server-Windows-aarch64") -or -not (Test-Path "$work/portable/data/README.txt")) { throw 'invalid portable layout' }

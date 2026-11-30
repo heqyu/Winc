@@ -55,12 +55,13 @@ fn search_finds_settings_on_every_page() {
     assert!(rows.contains(&Setting::LightTheme) && rows.contains(&Setting::DarkTheme));
     assert_eq!(titles, ["外观"]);
 
-    // 组标题也参与匹配：按「Vim」一次搜到这一组的全部设置项。
+    // 组标题也参与匹配：按「Vim」一次搜到这一组的全部设置项，以及说明中提到 Vim 的光标样式。
     search(&mut app, "vim");
     let (rows, titles) = listed(&app);
     assert_eq!(
         rows,
         [
+            Setting::CursorStyle,
             Setting::VimMode,
             Setting::VimClipboard,
             Setting::VimRelativeNumber,
@@ -68,6 +69,18 @@ fn search_finds_settings_on_every_page() {
         ]
     );
     assert_eq!(titles, ["编辑器"]);
+
+    search(&mut app, "光标与编辑");
+    assert_eq!(
+        listed(&app).0,
+        [
+            Setting::CursorStyle,
+            Setting::CursorBlinking,
+            Setting::SmoothCaret,
+            Setting::DragAndDrop,
+        ]
+    );
+
     // 页名也参与匹配：搜到的是该页的全部设置项。
     search(&mut app, "markdown");
     let (rows, titles) = listed(&app);
@@ -89,6 +102,31 @@ fn search_finds_settings_on_every_page() {
         [Setting::UiSize, Setting::EditorSize, Setting::MarkdownSize]
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn search_finds_both_terminal_cursor_settings() {
+    let mut app = blank_app(false);
+    app.config.terminal_enabled = Some(true);
+    app.open_settings();
+    search(&mut app, "光标");
+    let (rows, titles) = listed(&app);
+    let terminal: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row.page() == SettingsPage::Terminal)
+        .collect();
+    assert_eq!(
+        terminal,
+        [
+            Setting::TerminalCursorStyle,
+            Setting::TerminalCursorBlinking
+        ]
+    );
+    assert!(
+        titles
+            .iter()
+            .any(|title| title == SettingsPage::Terminal.title())
+    );
 }
 
 #[test]
@@ -160,12 +198,18 @@ fn changed_settings_can_be_reset() {
         app.settings.changed,
         [Setting::EditorSize, Setting::WordWrap]
     );
+    // 「自动换行」不一定在测试窗口的可见范围内：先滚到它所在的一行。
+    let layout = app.settings_layout();
+    let row = layout.row(Setting::WordWrap).unwrap().row;
+    let top = row.y - layout.body.y + app.settings.scroll;
+    app.settings.scroll = top.clamp(0.0, layout.max_scroll());
     paint(&mut app);
     click_part(&mut app, SettingsPart::Reset(Setting::WordWrap));
     assert!(!app.switch_on(Setting::WordWrap) && app.config.word_wrap.is_none());
     // 其余各项不变。
     assert_eq!(app.config.editor_size, Some(17.0));
     assert_eq!(app.settings.changed, [Setting::EditorSize]);
+    app.settings.scroll = 0.0;
     paint(&mut app);
     assert_eq!(app.hits.reset_links.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
@@ -190,12 +234,27 @@ fn rows_of_a_group_are_all_described_or_none() {
     }
 }
 
+/// 一组固定列出的设置项不超过 `GROUP_MAX` 项：组太长时按用途拆开，一眼看得出每组管什么。
+/// 格式化工具等按语言列出、随用户添加增多的组不计。
+#[test]
+fn fixed_groups_stay_short() {
+    /// 一组最多的项数，取自调参：八项左右时整组仍在一屏内，用途一目了然。
+    const GROUP_MAX: usize = 8;
+    for page in SettingsPage::ALL {
+        for section in page.sections(&Default::default()) {
+            let len = section.items.len();
+            assert!(len <= GROUP_MAX, "{page:?} {:?} 有 {len} 项", section.title);
+        }
+    }
+}
+
 /// 每个开关在配置文件中的名字与它读写的是同一项：打开或关闭后，这个名字在配置里有值。
 #[test]
 fn every_switch_is_named_after_the_config_entry_it_writes() {
     let modules = crate::layout::Modules {
         git: true,
         terminal: true,
+        remote: true,
     };
     for setting in Setting::all(&Default::default(), modules) {
         let Some(key) = setting.key() else { continue };

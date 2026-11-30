@@ -2,8 +2,8 @@
 
 use std::f32::consts::FRAC_PI_2;
 
+use cpui_render::{Font, Frame, Rect};
 use winc_i18n::t;
-use winc_render::{Frame, Rect};
 
 use super::*;
 use crate::app::{Focus, OutlineTarget, ResultRow, SyncState};
@@ -13,6 +13,7 @@ use crate::layout::{
 };
 
 mod overflow;
+mod tree;
 
 use overflow::{actions_lag, draw_text, file_text, moved_back, sync_name, text_width};
 pub(in crate::view) use overflow::{
@@ -34,7 +35,7 @@ const COVER_FADE: f32 = 20.0;
 /// 名字和快捷键。有未提交的改动时「提交」那一段右上角是一个强调色的小圆点。
 /// 侧栏收起、动画途中超出侧栏的部分不绘制。
 pub(super) fn draw_view_tabs(app: &App, frame: &mut Frame<'_>) {
-    let p = app.palette;
+    let p = &*app.palette;
     let clip = app.layout.sidebar;
     let tabs = app.sidebar_tabs();
     let (Some(first), Some(last)) = (tabs.first(), tabs.last()) else {
@@ -46,7 +47,7 @@ pub(super) fn draw_view_tabs(app: &App, frame: &mut Frame<'_>) {
         last.0.right() - first.0.x + 4.0,
         first.0.h + 4.0,
     );
-    frame.rect_clipped(track, p.hover, RADIUS_TAB, clip);
+    frame.rect_clipped(track, RADIUS_TAB, p.hover, clip);
     let track_bg = over(p.sidebar_bg, p.hover);
     let (raised, edge) = segment_colors(p, track_bg);
 
@@ -63,8 +64,8 @@ pub(super) fn draw_view_tabs(app: &App, frame: &mut Frame<'_>) {
             Some((from, clock)) => Rect::new(clock.between(from.x, to.x), to.y, to.w, to.h),
             None => to,
         };
-        frame.rect_clipped(slot, edge, RADIUS_ROW, clip);
-        frame.rect_clipped(slot.inset(0.5, 0.5), raised, RADIUS_ROW - 0.5, clip);
+        frame.rect_clipped(slot, RADIUS_ROW, edge, clip);
+        frame.rect_clipped(slot.inset(0.5, 0.5), RADIUS_ROW - 0.5, raised, clip);
     }
 
     for &(rect, view) in &tabs {
@@ -74,7 +75,7 @@ pub(super) fn draw_view_tabs(app: &App, frame: &mut Frame<'_>) {
         let base = if on {
             raised
         } else if hovered {
-            frame.rect_clipped(rect, p.hover, RADIUS_ROW, clip);
+            frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
             over(track_bg, p.hover)
         } else {
             track_bg
@@ -130,13 +131,22 @@ fn draw_change_dot(frame: &mut Frame<'_>, p: &Palette, button: Rect, ring: Color
     // 段是横着的长方形：圆点放在图标右上、段里面，不伸到底槽外。
     let (x, y) = (cx + 11.5, cy - 6.5);
     let dot = Rect::new(x - r, y - r, 2.0 * r, 2.0 * r);
-    frame.rect_clipped(dot.inset(-1.5, -1.5), ring, r + 1.5, clip);
-    frame.rect_clipped(dot, p.accent, r, clip);
+    frame.rect_clipped(dot.inset(-1.5, -1.5), r + 1.5, ring, clip);
+    frame.rect_clipped(dot, r, p.accent, clip);
 }
 
 /// 绘制全局搜索面板，返回有焦点的输入框的光标矩形（供输入法候选框定位）。
 pub(super) fn draw_panel(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
-    app.panels.global.sync_rows();
+    if app.editor.workspace.is_none() {
+        let panel = app.panel_rect();
+        let top = app.layout.sidebar_header.bottom();
+        let area = Rect::new(panel.x, top, panel.w, (panel.bottom() - top).max(0.0));
+        let hovered = app.pointer.hover == Hover::Panel(PanelButton::OpenFolder);
+        app.hits.search_open_folder =
+            no_folder::draw_open_folder(app, frame, (area, sidebar_span(app)), hovered);
+        return None;
+    }
+    app.sync_result_rows();
     // 查找、替换输入框随内容长高：先按框的宽度折好行（宽度和高度无关），框的高度按行数定，
     // 绘制时继续使用折好的行。
     let wraps = {
@@ -180,16 +190,20 @@ pub(super) fn draw_panel(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
     caret
 }
 
-/// 绘制面板第一行右端的三个按钮（左边是共用的项目和分支）。
+/// 绘制面板第一行右端的工具按钮（左边是共用的项目和分支）。
 fn draw_panel_header(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
-    let p = app.palette;
+    let p = &*app.palette;
     let header = parts.header;
 
     let has_results = !app.panels.global.engine.results.is_empty();
 
     for (rect, tool) in parts.tools {
-        // 没有结果时「清除」「全部折叠」置灰。
-        let enabled = matches!(tool, PanelTool::Refresh | PanelTool::OpenDialog) || has_results;
+        // 没有结果时「清除」「全部折叠」置灰；显示方式随时可以切换，下次搜索沿用。
+        let always = matches!(
+            tool,
+            PanelTool::Refresh | PanelTool::OpenDialog | PanelTool::Layout
+        );
+        let enabled = always || has_results;
         let hovered = enabled && app.pointer.hover == Hover::Panel(PanelButton::Tool(tool));
         draw_button(frame, p, rect, header, hovered, false);
 
@@ -203,7 +217,10 @@ fn draw_panel_header(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
         match tool {
             PanelTool::Refresh => icons::refresh(frame, c, color, header),
             PanelTool::Clear => icons::clear_results(frame, c, color, header),
-            PanelTool::OpenDialog => icons::external(frame, c, color, header),
+            PanelTool::OpenDialog => icons::float_window(frame, c, color, header),
+            // 图标是点击后换成的显示方式，同日志里文件列表的开关。
+            PanelTool::Layout if app.search_tree() => icons::list_view(frame, c, color, header),
+            PanelTool::Layout => icons::tree_view(frame, c, color, header),
             PanelTool::CollapseAll if app.panels.global.all_collapsed() => {
                 icons::expand_all(frame, c, color, header);
             }
@@ -225,7 +242,7 @@ fn draw_panel_inputs(
     [query, replace, include, exclude]: &mut [TextField; 4],
     (query_wrap, replace_wrap): (AreaWrap, AreaWrap),
 ) -> Option<Rect> {
-    let p = app.palette;
+    let p = &*app.palette;
     let g = &app.panels.global;
     let panel = app.panel_rect();
     let hovered = |button| app.pointer.hover == Hover::Panel(button);
@@ -290,6 +307,7 @@ fn draw_panel_inputs(
     let button = parts.details;
     let active = g.details_open
         || g.include_ignored
+        || g.open_only
         || !g.include.text().is_empty()
         || !g.exclude.text().is_empty();
     draw_button(
@@ -372,11 +390,12 @@ fn draw_panel_inputs(
                     draw_field_box(app, frame, rect, focused, error);
                     let title_x = rect.x - 8.0 + PANEL_LEFT;
                     let end = ui_text_small(frame, app, title_x, rect, title, p.text_muted, rect);
-                    // 「排除」的右端让给「也搜索被忽略的文件」开关。
+                    // 两个输入框的右端各让给一个开关：「仅在打开的文件中搜索」「也搜索被忽略的
+                    // 文件」。
                     let right = if focus == Focus::GlobalExclude {
                         parts.ignored_toggle.x - 2.0
                     } else {
-                        rect.right() - 6.0
+                        parts.open_toggle.x - 2.0
                     };
                     let area = Rect::new(end + 8.0, rect.y, (right - end - 8.0).max(0.0), rect.h);
                     let c = draw_bar_field(app, frame, area, field, placeholder, focused);
@@ -387,6 +406,11 @@ fn draw_panel_inputs(
                 draw_button(frame, p, button, panel, hovered(PanelButton::Ignored), on);
                 let color = if on { p.accent } else { p.text_muted };
                 icons::ignored_files(frame, center(button), color, panel);
+                let button = parts.open_toggle;
+                let on = g.open_only;
+                draw_button(frame, p, button, panel, hovered(PanelButton::OpenOnly), on);
+                let color = if on { p.accent } else { p.text_muted };
+                icons::open_files(frame, center(button), color, panel);
                 caret
             })
         });
@@ -411,7 +435,7 @@ fn draw_summary(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
     if parts.summary.h <= 0.0 {
         return;
     }
-    let p = app.palette;
+    let p = &*app.palette;
     let g = &app.panels.global;
     let engine = &g.engine;
     let row = parts.summary;
@@ -426,8 +450,8 @@ fn draw_summary(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
     } else if searching && total == 0 {
         (t!("workspace-search-searching").to_owned(), p.text_dim)
     } else {
-        // 截断了、有行因正则回溯过多而放弃查找，或远端没能列出文件：计数是下限。
-        let more = if engine.is_truncated() || engine.gave_up() || engine.timed_out() {
+        // 截断了、有行因正则回溯过多而放弃查找，或远端没能搜完：计数是下限。
+        let more = if engine.is_truncated() || engine.gave_up() || engine.remote_failed() {
             "+"
         } else {
             ""
@@ -457,16 +481,17 @@ fn draw_summary(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
     ui_text_small(frame, app, x, row, &text, color, row);
 }
 
-/// 绘制结果列表：每个文件一行（箭头、图标、文件名、所在目录、匹配数），其下每处匹配一行。
+/// 绘制结果列表：每个文件一行（箭头、图标、文件名、所在目录、匹配数），其下每处匹配一行；以树形
+/// 显示时文件排在各级目录下面，不写所在目录。
 fn draw_results(app: &mut App, frame: &mut Frame<'_>, parts: &PanelParts) {
     let area = parts.results;
-    if app.no_search_results() && app.panels.global.engine.timed_out() {
+    if app.no_search_results() && app.panels.global.engine.remote_failed() {
         draw_empty_state(
             app,
             frame,
             (area, sidebar_span(app)),
-            t!("workspace-search-remote-timeout"),
-            Some(t!("workspace-search-remote-timeout-hint")),
+            t!("workspace-search-remote-failed"),
+            Some(t!("workspace-search-remote-failed-hint")),
         );
         return;
     }
@@ -476,10 +501,10 @@ fn draw_results(app: &mut App, frame: &mut Frame<'_>, parts: &PanelParts) {
             frame,
             (area, sidebar_span(app)),
             t!("workspace-search-no-results"),
-            Some(if app.panels.global.include_ignored {
-                t!("workspace-search-no-results-hint")
-            } else {
-                t!("workspace-search-no-results-hint-ignored")
+            Some(match &app.panels.global {
+                g if g.open_only => t!("workspace-search-no-results-hint-open"),
+                g if g.include_ignored => t!("workspace-search-no-results-hint"),
+                _ => t!("workspace-search-no-results-hint-ignored"),
             }),
         );
         return;
@@ -501,7 +526,7 @@ fn draw_results(app: &mut App, frame: &mut Frame<'_>, parts: &PanelParts) {
         .map(|m| m.line + 1)
         .max()
         .unwrap_or(1);
-    let digit = frame.measure(FontKind::Ui, app.fonts.ui_small, "0");
+    let digit = frame.measure(Font::ui(app.fonts.ui_small), "0");
     let cx = ResultContext {
         area,
         selected: app
@@ -577,7 +602,7 @@ fn draw_result_row(
     kind: ResultRow,
     row: Rect,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let area = cx.area;
     let is_selected = cx.selected == Some(kind);
     let hovered = index.is_some_and(
@@ -587,7 +612,7 @@ fn draw_result_row(
 
     let background = row_color(p, is_selected, cx.focused, hovered);
     if let Some(color) = background {
-        frame.rect_clipped(pill, color, RADIUS_ROW, area);
+        frame.rect_clipped(pill, RADIUS_ROW, color, area);
     }
 
     // 写全名的那一行：按钮跟在全名之后，随名字展开滑出；名字在按钮之前截断，不用遮盖。
@@ -604,10 +629,15 @@ fn draw_result_row(
         (Some(o), ResultRow::File(f)) => Some(moved_back(o.actions, actions_lag(app, frame, f))),
         _ => None,
     };
+    // 以树形显示时按所在的层缩进：箭头、图标和文字一起右移，右端的计数、按钮不动。
+    tree::draw_guides(app, frame, kind, row, area);
+    let shift = tree::shift(app, kind);
+    let content = Rect::new(row.x + shift, row.y, row.w - shift, row.h);
     match kind {
-        ResultRow::File(f) => draw_file_row(app, frame, row, area, f, (&end, moved)),
+        ResultRow::Dir(d) => tree::draw_dir_row(app, frame, content, area, d, &end),
+        ResultRow::File(f) => draw_file_row(app, frame, content, area, f, (&end, moved)),
         ResultRow::Match(f, m) => {
-            draw_match_row(app, frame, row, area, (f, m), &end, cx.replacement);
+            draw_match_row(app, frame, content, area, (f, m), &end, cx.replacement);
         }
     }
 
@@ -620,7 +650,7 @@ fn draw_result_row(
             let solid = over(p.sidebar_bg, background);
             let cover = Rect::new(left, pill.y, pill.right() - left, pill.h);
             let r = RADIUS_ROW;
-            frame.rect_corners(cover, solid, [0.0, r, r, 0.0], area);
+            frame.rect_corners(cover, [0.0, r, r, 0.0], solid, area);
             fade(
                 frame,
                 Rect::new(left - COVER_FADE, pill.y, COVER_FADE, pill.h),
@@ -674,7 +704,7 @@ fn draw_file_row(
     f: usize,
     (end, moved): (&RowEnd, Option<(Option<Rect>, Rect)>),
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let file = &app.panels.global.engine.results[f];
     let collapsed = app.panels.global.collapsed.contains(&file.path);
     let cy = icon_center_y(app, row, app.fonts.ui);
@@ -693,19 +723,8 @@ fn draw_file_row(
     draw_file_icon(frame, p, (row.x + PANEL_LEFT, cy), text.name, clip);
     let x = row.x + PANEL_TEXT;
 
-    // 右端的匹配数绘制为与按钮同高的胶囊，右边缘与按钮对齐；
-    // 文字的右边界按胶囊计算，悬停时保持不变。
-    let count = file.matches.len().to_string();
-    let size = app.fonts.ui_small;
-    let count_w = frame.measure(FontKind::Ui, size, &count);
-    let slot = end.slot;
-    let badge_w = (count_w + 2.0 * end.pad).max(slot.w);
-    let badge = Rect::new(slot.right() - badge_w, slot.y, badge_w, slot.h);
-    if !end.covered {
-        frame.rect_clipped(badge, p.hover, slot.h / 2.0, clip);
-        let x = badge.right() - end.pad - count_w;
-        caps_label(frame, app, size, (x, badge), &count, p.text_muted, clip);
-    }
+    // 右端的匹配数绘制为与按钮同高的胶囊；文字的右边界按胶囊计算，悬停时保持不变。
+    let badge_x = tree::draw_count(app, frame, file.matches.len(), end, clip);
 
     // 写全名：完整绘制，按展开到的宽度露出，在跟过来的按钮之前截断。
     if let Some((replace, dismiss)) = moved {
@@ -718,7 +737,7 @@ fn draw_file_row(
         return;
     }
 
-    let right = badge.x - end.pad;
+    let right = badge_x - end.pad;
     let name_max = (right - x).max(0.0);
     let name = ellipsize(frame, text.name, app.fonts.ui, name_max);
     let mut end_x = ui_text(frame, app, x, row, &name, p.text, clip);
@@ -747,7 +766,7 @@ fn draw_match_row(
     end: &RowEnd,
     replacing: bool,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let found = &app.panels.global.engine.results[f].matches[m];
     // 右端的行号（不用打开就知道在哪一行）在定宽的一栏里右对齐，末位和文件行匹配数的末位
     // 对齐；文本让出整栏，行号几位都不影响文本。
@@ -755,7 +774,7 @@ fn draw_match_row(
     if !end.covered {
         let number = (found.line + 1).to_string();
         let size = app.fonts.ui_small;
-        let x = numbers_right - frame.measure(FontKind::Ui, size, &number);
+        let x = numbers_right - frame.measure(Font::ui(size), &number);
         caps_label(frame, app, size, (x, end.slot), &number, p.text_muted, clip);
     }
     let right = numbers_right - end.numbers - end.pad;
@@ -778,12 +797,12 @@ fn draw_match_row(
 
     // 匹配位置离行首太远、整段放不下时，匹配之前的文本从左侧截去并换成「…」，使匹配的文本完整露出。
     let room = right - x0;
-    let before_w = frame.measure(FontKind::Ui, app.fonts.ui, before);
-    let matched_w = frame.measure(FontKind::Ui, app.fonts.ui, matched);
+    let before_w = frame.measure(Font::ui(app.fonts.ui), before);
+    let matched_w = frame.measure(Font::ui(app.fonts.ui), matched);
     // 展开替换时，替换后的文本也要露出来，因此计入宽度。
     let replaced_w = replaced
         .as_deref()
-        .map_or(0.0, |r| frame.measure(FontKind::Ui, app.fonts.ui, r) + 3.0);
+        .map_or(0.0, |r| frame.measure(Font::ui(app.fonts.ui), r) + 3.0);
     let overflow = before_w + matched_w + replaced_w + 8.0 - room;
     let mut x = x0;
     let mut before = before;
@@ -800,7 +819,7 @@ fn draw_match_row(
                 break;
             }
 
-            dropped += frame.measure(FontKind::Ui, app.fonts.ui, c.encode_utf8(&mut [0; 4]));
+            dropped += frame.measure(Font::ui(app.fonts.ui), c.encode_utf8(&mut [0; 4]));
 
             if i + c.len_utf8() == before.len() {
                 before = "";
@@ -817,16 +836,16 @@ fn draw_match_row(
     } else {
         p.search_match
     };
-    frame.rect_clipped(mark, mark_color, 3.0, clip);
+    frame.rect_clipped(mark, 3.0, mark_color, clip);
     let end = ui_text(frame, app, x, row, matched, p.text, clip);
 
     if let Some(new) = &replaced {
         // 被替换的文本划一道删除线，其后是替换后的文本，底色为绿色调。
         let strike = Rect::new(x, row.y + row.h / 2.0, end - x, 1.0);
-        frame.rect_clipped(strike, p.text_muted, 0.0, clip);
-        let new_w = frame.measure(FontKind::Ui, app.fonts.ui, new);
+        frame.rect_clipped(strike, 0.0, p.text_muted, clip);
+        let new_w = frame.measure(Font::ui(app.fonts.ui), new);
         let added = Rect::new(end + 1.0, row.y + 5.0, new_w + 2.0, row.h - 10.0);
-        frame.rect_clipped(added, p.syntax_string.alpha(0.20), 3.0, clip);
+        frame.rect_clipped(added, 3.0, p.syntax_string.alpha(0.20), clip);
         x = ui_text(frame, app, end + 2.0, row, new, p.text, clip) + 1.0;
     } else {
         x = end;
@@ -855,17 +874,17 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
     use crate::layout::with_key;
     match app.pointer.hover {
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::New) => {
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
+            let rect = app.terminal_hovered_hit(hit)?;
             Some((rect, t!("terminal-new").to_owned()))
         }
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::Tab(i))
             if app.terminal_tab_list().is_some() =>
         {
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
-            Some((rect, app.terminal.tabs.get(i)?.label().to_owned()))
+            let rect = app.terminal_hovered_hit(hit)?;
+            Some((rect, app.terminal_hovered_tab(i)?.label().to_owned()))
         }
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::ShellMenu) => {
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
+            let rect = app.terminal_hovered_hit(hit)?;
             Some((rect, t!("terminal-shell-select").to_owned()))
         }
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::Find(part)) => {
@@ -879,11 +898,28 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 FindPart::Word => t!("workspace-find-whole-word"),
                 FindPart::Regex => t!("workspace-find-use-regex"),
             };
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
+            let rect = app.terminal_hovered_hit(hit)?;
             Some((rect, label.to_owned()))
         }
+        Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::Editor) => {
+            let rect = app.terminal_hovered_hit(hit)?;
+            Some((
+                rect,
+                with_key(
+                    t!("terminal-move-to-editor"),
+                    Some(Action::MoveTerminalToEditor),
+                ),
+            ))
+        }
+        Hover::TerminalHeader(crate::app::terminal::HeaderHit::Panel) => Some((
+            app.layout.terminal_return,
+            with_key(
+                t!("terminal-move-to-panel"),
+                Some(Action::MoveTerminalToPanel),
+            ),
+        )),
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::Maximize) => {
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
+            let rect = app.terminal_hovered_hit(hit)?;
             let label = if app.terminal.maximized {
                 t!("terminal-restore-panel")
             } else {
@@ -891,8 +927,13 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             };
             Some((rect, with_key(label, Some(Action::MaximizeTerminal))))
         }
+        Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::Split) => {
+            let rect = app.terminal_hovered_hit(hit)?;
+            let label = t!("cmd-split-terminal");
+            Some((rect, with_key(label, Some(Action::SplitTerminal))))
+        }
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::Position) => {
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
+            let rect = app.terminal_hovered_hit(hit)?;
             let label = if app.terminal_right() {
                 t!("terminal-dock-bottom")
             } else {
@@ -901,12 +942,12 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             Some((rect, label.to_owned()))
         }
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::SearchDialog) => {
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
+            let rect = app.terminal_hovered_hit(hit)?;
             let name = t!("workspace-search-tool-open-dialog");
             Some((rect, with_key(name, Some(Action::OpenSearchDialog))))
         }
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::Hide) => {
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
+            let rect = app.terminal_hovered_hit(hit)?;
             Some((
                 rect,
                 with_key(t!("terminal-hide-panel"), Some(Action::ToggleTerminalPanel)),
@@ -914,7 +955,7 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         }
         Hover::TerminalHeader(hit @ crate::app::terminal::HeaderHit::Run(button)) => {
             use crate::app::terminal::run::RunButton;
-            let rect = app.hits.terminal.iter().find(|(_, h)| *h == hit)?.0;
+            let rect = app.terminal_hovered_hit(hit)?;
             let label = match button {
                 RunButton::Menu => t!("terminal-run-select").to_owned(),
                 RunButton::Start if app.run.list.is_empty() => t!("terminal-run-add").to_owned(),
@@ -931,6 +972,16 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             };
             Some((rect, label))
         }
+        Hover::Status(item @ crate::app::StatusItem::Notices) => {
+            let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
+            let label = with_key(
+                t!("workspace-tip-missed-notices"),
+                Some(Action::RecentNotices),
+            );
+            Some((rect, label))
+        }
+        // 状态栏中被截短的消息：提示全文。
+        Hover::StatusMessage => Some((app.hits.status_message?, app.status_text()?.into_owned())),
         Hover::Status(item @ crate::app::StatusItem::Terminal) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
             let label = if app.terminal.open {
@@ -939,6 +990,15 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 t!("terminal-show-panel")
             };
             Some((rect, with_key(label, Some(Action::ToggleTerminalPanel))))
+        }
+        Hover::Status(item @ crate::app::StatusItem::GitPanel) => {
+            let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
+            let label = if app.git_panel_shown() {
+                t!("git-panel-hide")
+            } else {
+                t!("git-panel-show")
+            };
+            Some((rect, with_key(label, Some(Action::GitShowLog))))
         }
         Hover::Status(item @ crate::app::StatusItem::Remote) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
@@ -957,6 +1017,14 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 None => t!("workspace-start-remote").to_owned(),
             };
             Some((rect, with_key(&label, Some(Action::RemoteConnect))))
+        }
+        Hover::Status(item @ crate::app::StatusItem::Position) => {
+            let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
+            let label = match app.hex_active() {
+                true => t!("menu-hex-go-to"),
+                false => t!("cmd-go-to-line"),
+            };
+            Some((rect, with_key(label, Some(Action::GoToLine))))
         }
         Hover::Status(item @ crate::app::StatusItem::ReadOnly) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
@@ -1021,16 +1089,30 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         }
         Hover::Commit(
             target @ (CommitTarget::OpenFile(_)
+            | CommitTarget::OtherOpen(..)
             | CommitTarget::RevertFile(_)
-            | CommitTarget::GroupRevert(_)),
+            | CommitTarget::OtherRevert(..)
+            | CommitTarget::DirRevert(_)
+            | CommitTarget::OtherDirRevert(_)
+            | CommitTarget::GroupRevert(_)
+            | CommitTarget::OtherGroupRevert(..)),
         ) => {
             let rect = app.hits.commit.iter().find(|(_, t)| *t == target)?.0;
             let label = match target {
-                CommitTarget::OpenFile(_) => t!("workspace-tip-open-file"),
-                CommitTarget::GroupRevert(_) if app.git.commit.staging() => {
+                CommitTarget::OpenFile(_) | CommitTarget::OtherOpen(..) => {
+                    t!("workspace-tip-open-file")
+                }
+                CommitTarget::DirRevert(_) | CommitTarget::OtherDirRevert(_) => {
+                    t!("git-commit-revert-folder")
+                }
+                CommitTarget::GroupRevert(_) | CommitTarget::OtherGroupRevert(..)
+                    if app.git.commit.staging() =>
+                {
                     t!("git-commit-revert-group")
                 }
-                CommitTarget::GroupRevert(_) => t!("menu-commit-roll-back"),
+                CommitTarget::GroupRevert(_) | CommitTarget::OtherGroupRevert(..) => {
+                    t!("git-commit-revert-all")
+                }
                 _ => t!("workspace-tip-revert-change"),
             };
             Some((rect, label.to_owned()))
@@ -1038,17 +1120,22 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         Hover::Commit(
             target @ (CommitTarget::StageFile(..)
             | CommitTarget::GroupStage(_)
-            | CommitTarget::DirStage(..)),
+            | CommitTarget::DirStage(..)
+            | CommitTarget::OtherStage(..)
+            | CommitTarget::OtherGroupStage(..)
+            | CommitTarget::OtherDirStage(..)),
         ) => {
             let rect = app.hits.commit.iter().find(|(_, t)| *t == target)?.0;
             let label = match target {
-                CommitTarget::GroupStage(crate::app::CommitGroup::Staged) => {
-                    t!("git-commit-unstage-group")
+                CommitTarget::GroupStage(crate::app::CommitGroup::Staged)
+                | CommitTarget::OtherGroupStage(_, false) => t!("git-commit-unstage-group"),
+                CommitTarget::GroupStage(_) | CommitTarget::OtherGroupStage(_, true) => {
+                    t!("git-commit-stage-group")
                 }
-                CommitTarget::GroupStage(_) => t!("git-commit-stage-group"),
-                CommitTarget::StageFile(_, false) | CommitTarget::DirStage(_, false) => {
-                    t!("menu-git-unstage")
-                }
+                CommitTarget::StageFile(_, false)
+                | CommitTarget::DirStage(_, false)
+                | CommitTarget::OtherStage(_, _, false)
+                | CommitTarget::OtherDirStage(_, false) => t!("menu-git-unstage"),
                 _ => t!("menu-git-stage"),
             };
             Some((rect, label.to_owned()))
@@ -1112,6 +1199,35 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             app.commit_parts().commit_menu,
             t!("workspace-tip-commit-menu").to_owned(),
         )),
+        Hover::Combined(hit) => {
+            use crate::app::git::combined::CombinedHit;
+            let rect = app.hits.combined.iter().find(|(_, h)| *h == hit)?.0;
+            let tip = match hit {
+                CombinedHit::OpenFile(_) => t!("git-combined-open-file").to_owned(),
+                CombinedHit::OpenDiff(_) => t!("git-combined-open-diff").to_owned(),
+                CombinedHit::Previous => with_key(
+                    t!("git-combined-previous"),
+                    Some(Action::PreviousDifference),
+                ),
+                CombinedHit::Next => {
+                    with_key(t!("git-combined-next"), Some(Action::NextDifference))
+                }
+                CombinedHit::Collapse if app.combined_collapses() => {
+                    t!("workspace-tip-expand-unchanged").to_owned()
+                }
+                CombinedHit::Collapse => t!("workspace-tip-collapse-unchanged").to_owned(),
+                CombinedHit::Layout if app.editor.diff_unified => {
+                    t!("workspace-tip-diff-side-by-side").to_owned()
+                }
+                CombinedHit::Layout => t!("workspace-tip-diff-inline").to_owned(),
+                CombinedHit::View => with_key(
+                    t!("settings-git-combined-diff"),
+                    Some(Action::GitToggleCombinedDiff),
+                ),
+                CombinedHit::Header(_) => return None,
+            };
+            Some((rect, tip))
+        }
         Hover::Commit(target) => {
             let rect = app
                 .commit_parts()
@@ -1182,7 +1298,11 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             Some((rect, label))
         }
         Hover::Diff(target) => {
-            let rect = app.hits.diff.iter().find(|(_, t)| *t == target)?.0;
+            // 「未提交的更改」中是鼠标下那一段的部件。
+            let rect = match app.combined_hovered_hit(target) {
+                Some(rect) => rect,
+                None => app.hits.diff.iter().find(|(_, t)| *t == target)?.0,
+            };
             let label = match target {
                 DiffTarget::Previous => with_key(
                     t!("workspace-tip-previous-change"),
@@ -1200,7 +1320,10 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                     with_key(t!("workspace-tip-next-file"), Some(Action::NextDiffFile))
                 }
                 DiffTarget::OpenFile => t!("workspace-tip-open-file").to_owned(),
-                DiffTarget::Blame(side, line) => app.diff_blame_tip(side, line)?,
+                DiffTarget::Blame(side, line) => match app.combined_tab().and_then(|t| t.hovered) {
+                    Some(i) if app.combined_active() => app.combined_blame_tip(i, side, line)?,
+                    _ => app.diff_blame_tip(side, line)?,
+                },
                 DiffTarget::Layout if app.editor.diff_unified => {
                     t!("workspace-tip-diff-side-by-side").to_owned()
                 }
@@ -1221,6 +1344,10 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 ),
                 DiffTarget::Include(_) => t!("workspace-tip-include-change").to_owned(),
                 DiffTarget::IncludeLine(..) => t!("workspace-tip-include-line").to_owned(),
+                DiffTarget::Combined => with_key(
+                    t!("settings-git-combined-diff"),
+                    Some(Action::GitToggleCombinedDiff),
+                ),
                 _ if app.editor.active()?.diff.as_deref()?.collapses() => {
                     t!("workspace-tip-expand-unchanged").to_owned()
                 }
@@ -1278,6 +1405,8 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                     let name = t!("workspace-search-tool-open-dialog");
                     return Some((rect, with_key(name, Some(Action::OpenSearchDialog))));
                 }
+                PanelTool::Layout if app.search_tree() => t!("workspace-tip-show-as-list"),
+                PanelTool::Layout => t!("workspace-tip-show-as-tree"),
                 PanelTool::CollapseAll if app.panels.global.all_collapsed() => {
                     t!("workspace-search-tool-expand-all")
                 }
@@ -1306,6 +1435,10 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         Hover::Panel(PanelButton::Ignored) => Some((
             app.panel_parts().ignored_toggle,
             t!("workspace-search-include-ignored").to_owned(),
+        )),
+        Hover::Panel(PanelButton::OpenOnly) => Some((
+            app.panel_parts().open_toggle,
+            t!("workspace-search-open-only").to_owned(),
         )),
         Hover::Panel(PanelButton::Details) => {
             let label = if app.panels.global.details_open {

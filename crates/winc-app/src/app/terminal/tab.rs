@@ -170,6 +170,8 @@ pub(crate) struct TermTab {
     pub ended: Option<TabEnd>,
     /// 从菜单选的 shell 的启动命令；`None` 是默认 shell。
     pub shell: Option<String>,
+    /// 启动此终端时连接的 SSH 主机；本机、WSL 和任务终端为 `None`。
+    pub(crate) remote_target: Option<winc_backend::Target>,
     /// 标签运行的配置；普通的 shell 标签为 `None`。
     pub run: Option<winc_config::RunConfig>,
     /// 程序退出后重新运行配置。
@@ -219,6 +221,9 @@ pub(crate) struct TermTab {
     /// 同时只发一个，拖着改大小时
     /// 不会积压一串重排。
     pub resizing: Option<Instant>,
+    /// 按面板算出的最新尺寸和它最近一次变化的时刻，发出后仍保留：据此判断大小是否还在变化
+    /// （见 `App::sync_terminal`）。
+    pub settling: Option<(Size, Instant)>,
     /// 正拖着分隔条：网格上面一屏的历史行也先取来，拖高时露出来的行已经在了，不会先出现空白。
     pub ahead: bool,
     /// 吸顶的命令那一行最近一次取到的内容（块的编号，行）。
@@ -241,6 +246,10 @@ pub(crate) struct TermTab {
     pub settle: Option<Instant>,
     /// 这个标签拆分出的其余终端；没有拆分时为 `None`。
     pub split: Option<Box<TermSplit>>,
+    /// 在拆分的标签中所占的份额：各终端按份额分宽度（上下排时分高度），默认为 1。
+    ///
+    /// 记在终端自己身上，换前台终端（`take_group`、`put_group`）时随之移动。
+    pub share: f32,
     /// 不在前台时保存的回滚缓冲滚动条状态（拆分时每个终端一份）。
     pub scrollbars: crate::app::Scrollbars,
 }
@@ -272,6 +281,11 @@ impl TermTab {
         all
     }
 
+    /// 标签里各终端的份额（见 [`TermTab::share`]），按排列顺序。
+    pub(crate) fn pane_shares(&self) -> Vec<f32> {
+        self.split_order().iter().map(|t| t.share).collect()
+    }
+
     /// 标签拆分成的终端个数。
     pub(crate) fn pane_count(&self) -> usize {
         self.split.as_ref().map_or(1, |s| s.others.len() + 1)
@@ -298,6 +312,7 @@ impl TermTab {
             process: String::new(),
             ended: None,
             shell: None,
+            remote_target: None,
             run: None,
             rerun: false,
             stopped: false,
@@ -319,6 +334,7 @@ impl TermTab {
             unseen: None,
             shown: 0,
             resizing: None,
+            settling: None,
             ahead: false,
             kept: None,
             jump: None,
@@ -326,6 +342,7 @@ impl TermTab {
             cwd: Vec::new(),
             settle: None,
             split: None,
+            share: 1.0,
             scrollbars: Default::default(),
         }
     }
@@ -938,10 +955,20 @@ impl TermTab {
         let range = match s.unit {
             Unit::Char => (from, to),
             Unit::Word => {
-                let start = self.word_at(from).map_or(from, |(start, _)| start);
-                let end = self.word_at(to).map_or(
-                    Point {
-                        col: to.col + 1,
+                let start = self.word_at(from).map_or_else(
+                    || Point {
+                        col: self
+                            .char_span(from.line, from.col)
+                            .map_or(from.col, |(s, _)| s),
+                        ..from
+                    },
+                    |(start, _)| start,
+                );
+                let end = self.word_at(to).map_or_else(
+                    || Point {
+                        col: self
+                            .char_span(to.line, to.col)
+                            .map_or_else(|| to.col.saturating_add(1), |(_, e)| e),
                         ..to
                     },
                     |(_, end)| end,
@@ -972,6 +999,31 @@ impl TermTab {
         let start = if line == from.line { from.col } else { 0 };
         let end = if line == to.line { to.col } else { usize::MAX };
         (start < end).then_some((start, end))
+    }
+
+    /// 鼠标所在位置 `at`（以格为单位，带小数）对应的整字边界。
+    ///
+    /// 落在字符的左半边取起点、右半边取终点：窄字符在半格处切换，宽字符在两格
+    /// 之间切换，不会停在宽字符中间；行还没取回来或超出内容末尾时按单格四舍五入。
+    pub(super) fn char_boundary(&self, line: u64, at: f32) -> usize {
+        if at <= 0.0 {
+            return 0;
+        }
+        match self.char_span(line, at.floor() as usize) {
+            Some((start, end)) if at < (start + end) as f32 * 0.5 => start,
+            Some((_, end)) => end,
+            None => at.round() as usize,
+        }
+    }
+
+    /// 第 `line` 行第 `col` 格所在字符的格范围（起点，终点），终点不含。
+    ///
+    /// 行还没取回来或 `col` 超出内容末尾时返回 `None`。
+    fn char_span(&self, line: u64, col: usize) -> Option<(usize, usize)> {
+        let row = self.line(line)?;
+        let cells = cell_chars(&row.text);
+        let &(start, width, _) = cells.iter().find(|&&(start, w, _)| col < start + w)?;
+        Some((start, start + width))
     }
 
     /// 选中的文字：软换行的行接起来不加换行，其余行去掉行尾空格、用换行分开。

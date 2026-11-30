@@ -92,7 +92,7 @@ fn menus_depend_on_what_was_clicked() {
     };
 
     // 根目录不能复制、改名、删除，没有相对路径，但可以粘贴；文件没有「在目录中查找」。
-    let root: Vec<_> = commands(tree_menu(None, true, false))
+    let root: Vec<_> = commands(tree_menu(None, true, false, false))
         .into_iter()
         .map(|(c, _)| c)
         .collect();
@@ -108,13 +108,25 @@ fn menus_depend_on_what_was_clicked() {
             CopyPath
         ]
     );
-    let file: Vec<_> = commands(tree_menu(Some(EntryKind::File), false, false))
+    let file: Vec<_> = commands(tree_menu(Some(EntryKind::File), false, false, false))
         .into_iter()
         .map(|(c, _)| c)
         .collect();
     assert!(!file.contains(&FindInFolder) && file.contains(&Delete) && file.contains(&Copy));
-    assert!(file.contains(&Cut));
-    assert!(commands(tree_menu(Some(EntryKind::Dir), true, false)).contains(&(FindInFolder, true)));
+    assert!(file.contains(&Cut) && !file.contains(&CopyImage));
+    // 图片文件在「复制」之后有「复制图片」；目录即使名字像图片也没有。
+    let image: Vec<_> = commands(tree_menu(Some(EntryKind::File), false, true, true))
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    let at = image.iter().position(|c| *c == Copy).unwrap();
+    assert_eq!(image.get(at + 1), Some(&CopyImage));
+    let dir = commands(tree_menu(Some(EntryKind::Dir), false, false, true));
+    assert!(!dir.iter().any(|(c, _)| *c == CopyImage));
+    assert!(
+        commands(tree_menu(Some(EntryKind::Dir), true, false, false))
+            .contains(&(FindInFolder, true))
+    );
     // 多选：正好两个文件时才能比较，没有文件时「打开」灰显。
     assert!(commands(tree_selection_menu(2, false)).contains(&(CompareFiles, true)));
     assert!(
@@ -124,14 +136,31 @@ fn menus_depend_on_what_was_clicked() {
     );
     assert!(commands(tree_selection_menu(0, false)).contains(&(OpenFiles, false)));
     // 剪贴板中没有文件或图片时「粘贴」灰显。
-    assert!(commands(tree_menu(Some(EntryKind::File), false, false)).contains(&(Paste, false)));
+    assert!(
+        commands(tree_menu(Some(EntryKind::File), false, false, false)).contains(&(Paste, false))
+    );
     // 「下载…」只在远端的文件、目录和多选上出现，本机的项和根目录没有。
     let download = |menu: Vec<MenuEntry>| commands(menu).contains(&(Download, true));
-    assert!(download(tree_menu(Some(EntryKind::File), false, true)));
-    assert!(download(tree_menu(Some(EntryKind::Dir), false, true)));
+    assert!(download(tree_menu(
+        Some(EntryKind::File),
+        false,
+        true,
+        false
+    )));
+    assert!(download(tree_menu(
+        Some(EntryKind::Dir),
+        false,
+        true,
+        false
+    )));
     assert!(download(tree_selection_menu(2, true)));
-    assert!(!download(tree_menu(Some(EntryKind::File), false, false)));
-    assert!(!download(tree_menu(None, false, true)));
+    assert!(!download(tree_menu(
+        Some(EntryKind::File),
+        false,
+        false,
+        false
+    )));
+    assert!(!download(tree_menu(None, false, true, false)));
     assert!(!download(tree_selection_menu(2, false)));
 
     // 只有一个未命名的标签：关闭其他、关闭右侧、路径相关的命令都灰显。
@@ -159,7 +188,7 @@ fn menus_depend_on_what_was_clicked() {
 
     // 可编辑的文件菜单项全部可用；只读的文件只能复制、复制代码引用，以及转到定义、查找引用。
     assert_eq!(
-        commands(editor_menu(true, false, false)),
+        commands(editor_menu(true, false, false, false, true)),
         [
             (GoToDefinition, true),
             (FindReferences, true),
@@ -175,7 +204,7 @@ fn menus_depend_on_what_was_clicked() {
         ]
     );
     assert_eq!(
-        commands(editor_menu(false, false, false)),
+        commands(editor_menu(false, false, false, false, false)),
         [
             (GoToDefinition, true),
             (FindReferences, true),
@@ -192,11 +221,30 @@ fn menus_depend_on_what_was_clicked() {
     );
     // 有选区时多一项「格式化选中部分」。
     assert_eq!(
-        commands(editor_menu(true, true, true))[6],
+        commands(editor_menu(true, true, true, false, true))[6],
         (FormatSelection, true)
     );
+    // 「比较」子菜单：有选区时比较选中部分；没有存到磁盘上的文件不能与已保存的版本比较。
+    let compare = |menu: Vec<MenuEntry>| {
+        let found = menu.into_iter().find_map(|e| match e {
+            MenuEntry::Submenu(_, entries) => Some(entries),
+            _ => None,
+        });
+        commands(found.unwrap())
+    };
+    assert_eq!(
+        compare(editor_menu(true, false, false, false, true)),
+        [(CompareWithClipboard, true), (CompareWithSaved, true)]
+    );
+    assert_eq!(
+        compare(editor_menu(false, true, false, false, false)),
+        [
+            (CompareSelectionWithClipboard, true),
+            (CompareWithSaved, false)
+        ]
+    );
     // 光标所在行已有书签时只能删除，不能重复添加。
-    let marked = commands(editor_menu(true, false, true));
+    let marked = commands(editor_menu(true, false, true, false, true));
     assert!(marked.contains(&(AddBookmark, false)));
     assert!(marked.contains(&(RemoveBookmark, true)));
 }
@@ -224,9 +272,9 @@ fn local_only_items_are_left_out_for_remote_files() {
                 .any(|pair| separator(&pair[0]) && separator(&pair[1]))
     };
     let menus = [
-        tree_menu(Some(EntryKind::File), true, true),
+        tree_menu(Some(EntryKind::File), true, true, false),
         tree_selection_menu(2, true),
-        tree_menu(None, true, false),
+        tree_menu(None, true, false, false),
         tab_menu((0, 0), 1, 3, true, true, true),
         commit_file_menu(true, true, &[]),
         log_file_menu(true, true),
@@ -256,4 +304,36 @@ fn local_only_items_are_left_out_for_remote_files() {
             assert!(items(&without_local_only(menu, false, false)).contains(&RevealInTree));
         }
     }
+}
+
+#[test]
+fn a_tag_on_a_commit_can_still_copy_its_name_while_git_is_busy() {
+    use crate::app::git::branch::TagOp;
+    let actions = CommitActions {
+        enabled: false,
+        undo: false,
+        push: false,
+        on_head: None,
+        child: false,
+        parent: false,
+        changes: false,
+        in_log: true,
+    };
+    let menu = log_commit_menu(actions, "main", Vec::new(), &["v1"]);
+    let tag = menu.iter().find_map(|entry| match entry {
+        MenuEntry::Submenu(_, items)
+            if matches!(
+                items.first(),
+                Some(MenuEntry::Item(MenuCommand::LogTag(..), _))
+            ) =>
+        {
+            Some(items)
+        }
+        _ => None,
+    });
+    let enabled: Vec<_> = (tag.unwrap().iter())
+        .filter(|entry| matches!(entry, MenuEntry::Item(_, true)))
+        .collect();
+    let copy = MenuEntry::Item(MenuCommand::LogTag(TagOp::CopyName, 0), true);
+    assert_eq!(enabled, [&copy]);
 }

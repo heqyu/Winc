@@ -28,7 +28,7 @@ impl App {
             return;
         }
         // 只读的差异快照不能替换，按只查找打开。
-        let snapshot = self.readonly_diff().is_some();
+        let snapshot = self.readonly_diff().is_some() || self.combined_active();
         let replace = replace && !snapshot;
         let preview = self.markdown_focused();
         if !snapshot && !preview && !self.editor.active().is_some_and(|d| d.edits_text()) {
@@ -47,6 +47,7 @@ impl App {
         }
 
         self.bars.find.open = true;
+        self.bars.search.set_include_empty_matches(true);
         // 预览只读，不能替换。
         self.bars.find.replace_open = replace && !preview;
         self.focus = if replace && !self.bars.search.query.is_empty() {
@@ -57,6 +58,15 @@ impl App {
         self.relayout();
         self.search_changed();
         self.reset_blink();
+    }
+
+    /// 返回在文件中查找（侧栏或对话框）时预填的内容：焦点在编辑区或它的查找条上时同
+    /// [`Self::search_seed`]；焦点在文件树、终端等别处时为 `None`，编辑区里的光标与这次查找
+    /// 无关，查询沿用上一次的。
+    pub(in crate::app) fn files_search_seed(&self) -> Option<String> {
+        matches!(self.focus, Focus::Editor | Focus::Search | Focus::Replace)
+            .then(|| self.search_seed())
+            .flatten()
     }
 
     /// 返回打开查找时预填的内容：选区的文字，没有选区时取光标所在的词；不适合预填时返回 `None`。
@@ -156,6 +166,8 @@ impl App {
         self.remember_search();
         self.stop_line_filter();
         self.bars.find.open = false;
+        let vim_highlights = self.vim_highlights();
+        self.bars.search.set_include_empty_matches(!vim_highlights);
         self.bars.find.pending_jump = None;
         self.ime.field_preedit.clear();
         self.focus = Focus::Editor;
@@ -327,7 +339,13 @@ impl App {
             return;
         };
 
+        let empty = doc.selection.is_empty();
         match self.bars.search.replace_current(doc) {
+            Ok(true) if empty => {
+                let pos = doc.selection.to() + 1;
+                self.bars.search.update(doc);
+                self.jump_to_match(pos, false);
+            }
             Ok(true) => self.search_changed(),
             Ok(false) => self.find_next(false),
             Err(reason) => self.flash(reason),
@@ -400,9 +418,29 @@ impl App {
         self.request_redraw();
     }
 
+    /// 处理等待中的跳转，切换查找文档后丢弃旧请求。
+    pub(in crate::app) fn advance_find_jump(&mut self, doc: DocumentId) {
+        match self.bars.find.pending_jump {
+            Some((id, pos, backwards)) if id == doc => self.jump_to_match(pos, backwards),
+            Some(_) => self.bars.find.pending_jump = None,
+            None => {}
+        }
+    }
+
+    /// 让匹配窗口覆盖上一帧绘制过的文字，等待中的跳转优先。
+    pub(in crate::app) fn follow_find_viewport(&mut self) {
+        // 每帧取出一次，使范围只来自上一帧的绘制。
+        let Some((from, to)) = self.bars.search.take_queried_range() else {
+            return;
+        };
+        if self.bars.find.pending_jump.is_none() {
+            self.bars.search.follow_visible_range(from, to);
+        }
+    }
+
     /// 选中从 `pos`（字符偏移）起的下一个匹配，`backwards` 为 `true` 时反向查找。
     ///
-    /// 大文件尚未搜索到匹配时，把请求记入 `FindBar::pending_jump`，搜索到后再跳转。
+    /// 计数或填充窗口尚未得到匹配时，记录请求并在下一帧重试。
     pub(in crate::app) fn jump_to_match(&mut self, pos: usize, backwards: bool) {
         self.bars.find.pending_jump = None;
 
@@ -411,7 +449,12 @@ impl App {
             .editor
             .active()
             .and_then(|doc| self.bars.search.snapshot_side(doc));
-        match self.bars.search.next_from(pos, backwards) {
+        let found = self.bars.search.next_from(pos, backwards);
+        if found.is_some() {
+            // 跳转会移动视图，丢弃跳转前绘制过的范围，避免匹配窗口随即移回原来的位置。
+            self.bars.search.take_queried_range();
+        }
+        match found {
             Some((start, end)) if preview => self.select_in_markdown(start, end),
             Some((start, end)) if let Some(side) = side => self.reveal_diff_match(side, start, end),
             Some((start, end)) => self.reveal_match(start, end),
@@ -454,14 +497,15 @@ impl App {
         let visible = self.visible_lines() as f64;
         let (bar, text, lh) = (self.layout.search, self.layout.text, self.fonts.line_height);
         let (tab_width, cell) = (self.editor.active_tab_width(), self.metrics.cell);
+        let origin = text.x + self.text_pad();
         let Some(doc) = self.editor.active_mut() else {
             return;
         };
         let line = doc.text().line_of(start);
         let (end_line, end_col) = doc.text().pos_to_line_col(end);
         let end_col = end_col.min(doc.line_limit(end_line));
-        let right = text.x + TEXT_PAD + doc.col_to_cell(end_line, end_col, tab_width) as f32 * cell
-            - doc.scroll_x;
+        let right =
+            origin + doc.col_to_cell(end_line, end_col, tab_width) as f32 * cell - doc.scroll_x;
         let row = doc.row_at(start) as f64;
         // 匹配横向位于查找条下方时，查找条遮挡的行同样视为不可见。
         let covered = if bar.h > 0.0 && right > bar.x {
@@ -496,11 +540,7 @@ impl App {
             return;
         }
         if let Some((_, selection)) = self.update_diff_find() {
-            let pos = if backwards {
-                selection.from()
-            } else {
-                selection.to()
-            };
+            let pos = self.bars.search.navigation_start(selection, backwards);
             self.jump_to_match(pos, backwards);
             return;
         }
@@ -514,21 +554,18 @@ impl App {
             {
                 self.bars.search.update(doc);
             }
-            let (from, to) = self
+            let selection = self
                 .preview
                 .markdown
                 .selection
-                .map_or((0, 0), |(a, b)| (a.min(b), a.max(b)));
-            self.jump_to_match(if backwards { from } else { to }, backwards);
+                .map_or_else(Selection::default, |(a, b)| Selection::new(a, b));
+            let pos = self.bars.search.navigation_start(selection, backwards);
+            self.jump_to_match(pos, backwards);
             return;
         }
 
         self.bars.search.update(doc);
-        let pos = if backwards {
-            doc.selection.from()
-        } else {
-            doc.selection.to()
-        };
+        let pos = self.bars.search.navigation_start(doc.selection, backwards);
         self.jump_to_match(pos, backwards);
     }
 

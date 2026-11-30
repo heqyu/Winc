@@ -1,6 +1,10 @@
 //! 暂存区视图的测试：各项的状态取自暂存区，提交取暂存区的内容。
+//!
+//! 按段、按行暂存的测试打开整体的差异（上次提交 ↔ 工作区，编辑区中「显示当前文件的改动」
+//! 打开的就是它），勾选框显示各段在暂存区中的状态；从两组打开的分开显示的差异见 `split`。
 
 use super::*;
+use crate::app::git::Target;
 
 /// 返回 `root` 中 `HEAD` 里的 `src/main.rs`。
 fn head_main(root: &Path) -> String {
@@ -35,7 +39,9 @@ fn file_state(app: &App, path: &Path) -> Option<bool> {
 fn picks(app: &App) -> Vec<winc_core::diff::Pick> {
     let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     let entry = app.diff_entry(view).unwrap();
-    app.git.commit.hunk_inclusions(entry, view)
+    app.git
+        .commit
+        .hunk_inclusions(entry, view, app.active_diff_kind())
 }
 
 #[test]
@@ -53,7 +59,7 @@ fn only_the_staged_hunks_are_committed() {
     }
     let root = app.git.root.clone().unwrap();
     let file = root.join("src/main.rs");
-    app.git_preview_changes(&file);
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
     // 两处改动各有一个勾选框，都没有暂存；勾上第一处（`value_5` 改成 500），文件变成「部分」。
     assert!(
@@ -262,7 +268,7 @@ fn only_the_staged_lines_are_committed() {
     )
     .unwrap();
     app.git_refresh();
-    app.git_preview_changes(&file);
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
 
     // 暂存 `added_b` 所在的那处改动，再把 `added_b` 这一行取消暂存；另一处改动不暂存。
@@ -299,7 +305,7 @@ fn only_the_staged_lines_are_committed() {
     assert!(std::fs::read_to_string(&file).unwrap().contains("added_b"));
 
     // 再暂存这一行：这处改动全部暂存。
-    app.git_preview_changes(&file);
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
     let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
@@ -338,7 +344,7 @@ fn a_file_edited_after_staging_is_partly_staged() {
     assert_eq!(file_state(&app, &file), Some(false));
 
     // 三处改动：`value_5` 暂存后又改过，`value_30` 是新的改动，删掉的 `value_50` 已暂存。
-    app.git_preview_changes(&file);
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
     let now = picks(&app);
     assert!(matches!(now[0], Pick::Lines(_)), "{now:?}");
@@ -382,7 +388,7 @@ fn identical_changes_are_staged_one_by_one() {
         );
     std::fs::write(&file, &disk).unwrap();
     app.git_refresh();
-    app.git_preview_changes(&file);
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
     let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     let same: Vec<usize> = (0..view.hunks.len())
@@ -412,6 +418,9 @@ fn identical_changes_are_staged_one_by_one() {
 }
 
 /// 文件树和标签的右键菜单对有更改的文件提供暂存、取消暂存与回滚；没有更改的文件没有这几项。
+/// 暂存区视图中回滚只放弃未暂存的更改，与提交视图相同；勾选式下回滚到上次提交。
+///
+/// 回归：暂存区视图中从文件树、标签回滚，已暂存的更改也被放弃。
 #[test]
 fn the_tree_and_tab_menus_stage_and_roll_back_a_changed_file() {
     use crate::app::input::context_menu::MenuCommand::{CommitCheck, FileHistory, GitRollbackFile};
@@ -422,11 +431,20 @@ fn the_tree_and_tab_menus_stage_and_roll_back_a_changed_file() {
     app.git.commit.set_staging(true);
     let file = root.join("Cargo.toml");
     let before = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, format!("{before}# changed\n")).unwrap();
+    let staged = format!("{before}# staged\n");
+    std::fs::write(&file, &staged).unwrap();
     app.git_refresh();
     let commands = |app: &mut App, target: MenuTarget| -> Vec<_> {
         app.open_context_menu(target, (0.0, 0.0));
         menu_commands(app).into_iter().map(|(c, _)| c).collect()
+    };
+    let index = |root: &Path| {
+        let out = std::process::Command::new("git")
+            .args(["show", ":Cargo.toml"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
     };
 
     let listed = commands(&mut app, MenuTarget::Tree(Some(file.clone())));
@@ -437,21 +455,40 @@ fn the_tree_and_tab_menus_stage_and_roll_back_a_changed_file() {
     app.run_menu_command(CommitCheck(true));
     assert_eq!(file_state(&app, &file), Some(true));
 
-    // 已全部暂存的文件只有「取消暂存」；标签的菜单相同。
+    // 已全部暂存的文件只有「取消暂存」，没有可回滚的未暂存更改；标签的菜单相同。
     app.open_path(&file);
     let id = app.editor.active().unwrap().id;
     let listed = commands(&mut app, MenuTarget::Tab(id));
     assert!(
-        listed.ends_with(&[FileHistory, CommitCheck(false), GitRollbackFile]),
+        listed.ends_with(&[FileHistory, CommitCheck(false)]),
         "{listed:?}"
     );
-    app.run_menu_command(CommitCheck(false));
-    assert_eq!(file_state(&app, &file), None);
 
-    // 回滚恢复为上次提交的内容，之后该文件没有更改，菜单里也没有这几项。
+    // 暂存后又修改：回滚只放弃未暂存的更改，工作区恢复为暂存区的内容，暂存区不变。
+    std::fs::write(&file, format!("{staged}# unstaged\n")).unwrap();
+    app.git_refresh();
+    let listed = commands(&mut app, MenuTarget::Tab(id));
+    assert!(
+        listed.ends_with(&[
+            FileHistory,
+            CommitCheck(true),
+            CommitCheck(false),
+            GitRollbackFile
+        ]),
+        "{listed:?}"
+    );
+    app.run_menu_command(GitRollbackFile);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), staged);
+    assert_eq!(index(&root), staged);
+
+    // 勾选式下回滚到上次提交，暂存区一起恢复；之后该文件没有更改，菜单里也没有这几项。
+    app.git.commit.set_staging(false);
+    std::fs::write(&file, format!("{staged}# unstaged\n")).unwrap();
+    app.git_refresh();
     let _ = commands(&mut app, MenuTarget::Tree(Some(file.clone())));
     app.run_menu_command(GitRollbackFile);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert_eq!(index(&root), before);
     let listed = commands(&mut app, MenuTarget::Tree(Some(file)));
     assert!(listed.ends_with(&[FileHistory]), "{listed:?}");
     let _ = std::fs::remove_dir_all(&root);
@@ -729,4 +766,159 @@ fn rolling_back_changes_keeps_what_is_staged() {
     let status = app.git.status.as_ref().unwrap();
     assert!(status.entries.iter().all(|e| e.unstaged.is_none()));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+mod split;
+
+/// 部分暂存的文件只在鼠标所在的一组展开，只在选中的一组显示选中底色。
+#[test]
+fn a_partly_staged_files_changes_row_keeps_its_own_hover_and_selection() {
+    use crate::app::git::commit::CommitSort;
+
+    let Some((mut app, root)) = git_app("git-staging-distinct-rows", false) else {
+        return;
+    };
+    let file = root.join("a-very-long-file-name-that-does-not-fit-in-the-sidebar.txt");
+    let other = root.join("src/main.rs");
+    std::fs::write(&file, "staged\n").unwrap();
+    app.git_refresh();
+    app.stage_paths(std::slice::from_ref(&file), true);
+    std::fs::write(&file, "staged\nunstaged\n").unwrap();
+    app.git_refresh();
+    app.git.commit.set_staging(true);
+    app.git.commit.set_flat(true);
+    app.git.commit.set_sort(CommitSort::Path);
+    app.run_action(Action::ShowCommit);
+    paint(&mut app);
+    let entry = |app: &App, path: &Path| {
+        let status = app.git.status.as_ref().unwrap();
+        status.entries.iter().position(|e| e.path == path).unwrap()
+    };
+    let row_hits = |app: &App, path: &Path| {
+        let index = entry(app, path);
+        let mut hits: Vec<_> = app
+            .hits
+            .commit
+            .iter()
+            .filter_map(|&(r, t)| (t == CommitTarget::File(index)).then_some(r))
+            .collect();
+        hits.sort_by(|a, b| a.y.total_cmp(&b.y));
+        hits.dedup_by(|a, b| a.y == b.y);
+        hits
+    };
+    let at = |r: Rect| (r.x + 12.0, r.y + r.h / 2.0);
+    let rows = row_hits(&app, &file);
+    let [staged, changes] = rows[..] else {
+        panic!("expected two file rows: {rows:?}");
+    };
+    let staged_background = pixel(&app, at(staged));
+    let staged_name = CommitName::File(Some(CommitGroup::Staged), file.clone());
+    let changes_name = CommitName::File(Some(CommitGroup::Changes), file.clone());
+    let name_width = |app: &App, name| app.git.commit.names.peek(name).unwrap().width;
+    let staged_width = name_width(&app, &staged_name);
+    let changes_width = name_width(&app, &changes_name);
+    let (x, y) = at(changes);
+    app.on_mouse_move(x, y);
+    paint(&mut app);
+    let overflow = app.git.commit.overflow.unwrap();
+    assert_eq!(overflow.y, changes.y);
+    assert_eq!(pixel(&app, at(staged)), staged_background);
+    assert_eq!(name_width(&app, &staged_name), staged_width);
+    assert!(name_width(&app, &changes_name) > changes_width);
+    assert!(
+        !app.hits
+            .commit
+            .iter()
+            .any(|&(_, target)| { target == CommitTarget::StageFile(entry(&app, &file), false) })
+    );
+
+    click(&mut app, (x, y));
+    paint(&mut app);
+    assert!(near(pixel(&app, at(changes)), app.palette.selected));
+    assert_eq!(pixel(&app, at(staged)), staged_background);
+
+    app.commit_list_key(&Key::Named(NamedKey::Home));
+    paint(&mut app);
+    assert!(near(pixel(&app, at(staged)), app.palette.selected));
+    app.commit_list_key(&Key::Named(NamedKey::ArrowDown));
+    paint(&mut app);
+    assert!(near(pixel(&app, at(changes)), app.palette.selected));
+    assert_eq!(pixel(&app, at(staged)), staged_background);
+
+    let other_row = row_hits(&app, &other)[0];
+    app.pointer.modifiers = command_modifiers();
+    click(&mut app, at(other_row));
+    app.pointer.modifiers = Default::default();
+    paint(&mut app);
+    assert_eq!(app.commit_selection(), [file.clone(), other.clone()]);
+    assert!(near(pixel(&app, at(changes)), app.palette.selected));
+    assert!(near(pixel(&app, at(other_row)), app.palette.selected));
+    assert_eq!(pixel(&app, at(staged)), staged_background);
+
+    app.pointer.last_click = None;
+    click(&mut app, at(changes));
+    app.stage_paths(&[other], true);
+    app.git_refresh();
+    app.on_mouse_move(app.layout.editor.x + 20.0, y);
+    paint(&mut app);
+    let rows = row_hits(&app, &file);
+    assert_ne!(rows[1].y, changes.y);
+    assert!(near(pixel(&app, at(rows[1])), app.palette.selected));
+    assert_eq!(pixel(&app, at(rows[0])), staged_background);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn command_clicking_the_other_row_of_a_partly_staged_file_moves_the_selection() {
+    let Some((mut app, root)) = git_app("git-staging-command-click", false) else {
+        return;
+    };
+    let file = root.join("notes.txt");
+    let other = root.join("src/main.rs");
+    std::fs::write(&file, "staged\n").unwrap();
+    std::fs::write(&other, "fn main() {}\n// changed\n").unwrap();
+    app.git_refresh();
+    app.stage_paths(std::slice::from_ref(&file), true);
+    std::fs::write(&file, "staged\nunstaged\n").unwrap();
+    app.git_refresh();
+    app.git.commit.set_staging(true);
+    app.git.commit.set_flat(true);
+    app.run_action(Action::ShowCommit);
+    paint(&mut app);
+    let index = (app.git.status.as_ref().unwrap().entries.iter())
+        .position(|e| e.path == file)
+        .unwrap();
+    let mut rows: Vec<_> = (app.hits.commit.iter())
+        .filter_map(|&(r, t)| (t == CommitTarget::File(index)).then_some(r))
+        .collect();
+    rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+    rows.dedup_by(|a, b| a.y == b.y);
+    let [staged, changes] = rows[..] else {
+        panic!("expected two file rows: {rows:?}");
+    };
+    let at = |r: Rect| (r.x + 12.0, r.y + r.h / 2.0);
+    let selected = |app: &App, r: Rect| near(pixel(app, at(r)), app.palette.selected);
+    let command_click = |app: &mut App, r: Rect| {
+        app.pointer.modifiers = command_modifiers();
+        app.pointer.last_click = None;
+        click(app, at(r));
+        app.pointer.modifiers = Default::default();
+        paint(app);
+    };
+
+    // 选中暂存的那一行后 ⌘ 单击更改的那一行：文件仍在选区里，选中移到更改的那一行。
+    click(&mut app, at(staged));
+    paint(&mut app);
+    assert!(selected(&app, staged));
+    command_click(&mut app, changes);
+    assert!(app.commit_is_selected(&file));
+    assert!(selected(&app, changes));
+    assert!(!selected(&app, staged));
+
+    // 再次 ⌘ 单击显示为选中的那一行：移出选区。
+    command_click(&mut app, changes);
+    assert!(!app.commit_is_selected(&file));
+    assert!(!selected(&app, changes));
+    assert!(!selected(&app, staged));
+    let _ = std::fs::remove_dir_all(root);
 }

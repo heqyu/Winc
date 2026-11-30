@@ -27,7 +27,7 @@ fn runs(stroke: Stroke) -> Option<Action> {
 }
 
 /// 把「快捷键」页中命令 `action` 的一行滚进列表中间，并把鼠标移到这一行上。
-fn show_row(app: &mut App, action: Action) {
+pub(super) fn show_row(app: &mut App, action: Action) {
     let keys = app.keys_layout();
     let (rect, _) = keys.rows().find(|(_, row)| row.action == action).unwrap();
     let to = app.settings.scroll + rect.y - keys.list.y - keys.list.h / 2.0;
@@ -158,6 +158,69 @@ fn shortcuts_are_edited_in_place() {
         app.config.shortcuts.get("quickOpen"),
         Some(&vec![crate::keymap::binding_spec(e, None, Os::CURRENT)])
     );
+}
+
+#[test]
+fn copy_as_prompt_shortcut_stays_in_the_file_tree() {
+    let dir = sample_folder("keys-copy-as-prompt");
+    let mut app = app_with(&dir, false);
+    app.open_settings();
+    click_part(&mut app, SettingsPart::Page(SettingsPage::Keys));
+    paint(&mut app);
+
+    let action = Action::CopyAsPrompt;
+    let stroke = key(KeyCode::Char('9'), command() | Mods::ALT | Mods::SHIFT);
+    let rows = crate::keymap::current_rows();
+    let row = rows
+        .iter()
+        .flat_map(|(_, rows)| rows)
+        .find(|row| row.action == action)
+        .unwrap();
+    assert!(row.keys.is_empty(), "Copy as Prompt is unbound by default");
+    assert_eq!(row.when, crate::keymap::When::Tree);
+
+    show_row(&mut app, action);
+    click_part(&mut app, SettingsPart::KeyRow(action));
+    app.key_edit_stroke(stroke);
+    assert!(!app.key_edit_takes_typing());
+    app.key_edit_stroke(key(KeyCode::Enter, Mods::NONE));
+    assert_eq!(
+        app.config.shortcuts.get("copyAsPrompt"),
+        Some(&vec![crate::keymap::binding_spec(
+            stroke,
+            None,
+            Os::CURRENT
+        )])
+    );
+    assert_eq!(
+        MenuCommand::CopyAsPrompt.shortcut(Context::Tree),
+        Some(stroke)
+    );
+    assert_eq!(MenuCommand::CopyAsPrompt.shortcut(Context::Editor), None);
+
+    app.close_settings();
+    let file = row_of(&app, "short.rs");
+    let folder = row_of(&app, "src");
+    let ws = app.editor.workspace.as_mut().unwrap();
+    ws.select(Some(file));
+    ws.toggle_selected(folder);
+
+    // 编辑区和输入框不应消耗快捷键或覆盖剪贴板。
+    for focus in [Focus::Editor, Focus::Prompt, Focus::Terminal] {
+        app.focus = focus;
+        assert!(!app.run_action(action));
+        assert!(!app.on_shortcut(stroke));
+        assert!(app.clipboard.copied.is_none());
+    }
+
+    app.focus = Focus::Tree;
+    assert!(app.on_shortcut(stroke));
+    let copied = app.clipboard.copied.as_deref().unwrap();
+    assert!(copied.contains("File: short.rs"));
+    assert!(copied.contains("File: src/main.rs"));
+    app.editor.workspace.as_mut().unwrap().select(None);
+    assert!(!app.on_shortcut(stroke));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 保存时与新键冲突的改过的命令在配置中让出该键；不带修饰键的新键提醒会取代文字输入；展开

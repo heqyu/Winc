@@ -43,6 +43,28 @@ fn only_the_touched_element_shows_its_markers() {
 }
 
 #[test]
+fn cjk_emphasis_markers_show_when_touched() {
+    assert_eq!(shown("前|字**“引号”**后"), "前字“引号”后");
+    assert_eq!(shown("前字**“引|号”**后"), "前字‹**›“引号”‹**›后");
+}
+
+#[test]
+fn cjk_emphasis_repairs_pairs_before_revealing_markers() {
+    assert_eq!(
+        shown("|他说**“好”**，我说**“不”**。"),
+        "他说“好”，我说“不”。"
+    );
+    assert_eq!(
+        shown("他说**“好|”**，我说**“不”**。"),
+        "他说‹**›“好”‹**›，我说“不”。"
+    );
+    assert_eq!(
+        shown("他说**“好”**，我说**“不|”**。"),
+        "他说“好”，我说‹**›“不”‹**›。"
+    );
+}
+
+#[test]
 fn continuation_lines_drop_container_markers() {
     // 续行的 `>` 和缩进不显示，软换行照原文换行；文字与原文逐字对照。
     let text = "一 **二**\n> 三";
@@ -59,6 +81,9 @@ fn continuation_lines_drop_container_markers() {
         panic!();
     };
     assert_eq!(inline.text, "甲丙乙");
+    // 组字的字都对应光标的原文位置，其后的文字仍按原文对照。
+    assert_eq!(inline.char_source_of("甲".len()), Some(3));
+    assert_eq!(inline.char_source_of("甲丙".len()), Some(3));
     // 已输入为其他种类的块（尚未重新解析）时逐字显示。
     let Block::Paragraph(inline) = reveal("- 一\n- 二", Some(0), None) else {
         panic!();
@@ -87,4 +112,9 @@ fn trailing_spaces_show_at_the_caret() {
     assert_eq!(shown("|风格 "), "风格");
     assert_eq!(shown("甲 |\n乙"), "甲‹ ›\n乙");
     assert_eq!(shown("|甲 \n乙"), "甲\n乙");
+    // 段首的空格和紧贴行内标记的行尾空格在光标接触时同样显示；续行的缩进不显示。
+    assert_eq!(shown(" |风格"), "‹ ›风格");
+    assert_eq!(shown("风格 **粗**| "), "风格 ‹**›粗‹** ›");
+    assert_eq!(shown("风格 **粗|** "), "风格 ‹**›粗‹**›");
+    assert_eq!(shown("甲\n  |乙"), "甲\n乙");
 }

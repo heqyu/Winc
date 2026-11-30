@@ -16,6 +16,8 @@ use crate::app::workspace::watch::DiskBack;
 /// 状态栏右侧可点击的项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusItem {
+    /// 光标位置（十六进制视图中是偏移）：点击打开转到行（偏移）的输入条。
+    Position,
     /// 缩进：空格还是制表符，以及缩进宽度。
     Indent,
     /// 换行符：`LF` 或 `CRLF`。
@@ -30,6 +32,8 @@ pub enum StatusItem {
     Branch,
     /// 终端面板的开关（终端模块开着时在设置按钮左边）。
     Terminal,
+    /// Git 面板的开关（日志在 Git 面板中时在终端开关左边）。
+    GitPanel,
     /// 连接远端主机的按钮（远程模块开着时在终端开关左边）：点击打开主机面板。
     Remote,
     /// 设置按钮（始终在最右边）：点击打开设置。
@@ -38,6 +42,8 @@ pub enum StatusItem {
     Update,
     /// 只读开关：菜单中可把当前文件或全部文件设为只读，或恢复为可以编辑。
     ReadOnly,
+    /// 有未经查看即收起的警告或出错时的提醒：点击列出最近的提示。
+    Notices,
 }
 
 /// 返回状态栏上显示的缩进文案，例如「空格: 4」「制表符长度: 4」。
@@ -59,8 +65,14 @@ impl App {
         if item == StatusItem::Terminal {
             return self.click_terminal_button();
         }
+        if item == StatusItem::GitPanel {
+            return self.click_git_panel_button();
+        }
         if item == StatusItem::Remote {
             return self.open_remote_picker();
+        }
+        if item == StatusItem::Notices {
+            return self.open_notice_history();
         }
         // 面板开着时点在面板外先关掉它（`click_picker`），再点击一次才展开：点分支名就是开和关。
         if item == StatusItem::Branch {
@@ -68,6 +80,9 @@ impl App {
         }
         if item == StatusItem::Settings {
             return self.open_settings();
+        }
+        if item == StatusItem::Position {
+            return self.open_goto();
         }
         if item == StatusItem::Update {
             #[cfg(target_os = "macos")]
@@ -89,9 +104,12 @@ impl App {
             (StatusItem::Language, Some(id)) => MenuTarget::Language(id),
             (StatusItem::ReadOnly, Some(id)) => MenuTarget::ReadOnly(id),
             (
-                StatusItem::Branch
+                StatusItem::Position
+                | StatusItem::Branch
                 | StatusItem::Terminal
+                | StatusItem::GitPanel
                 | StatusItem::Remote
+                | StatusItem::Notices
                 | StatusItem::Settings
                 | StatusItem::Update,
                 _,
@@ -147,8 +165,12 @@ impl App {
                     .editor
                     .active()
                     .and_then(|d| d.path.as_deref()?.file_name());
-                if let Some(name) = name.and_then(|n| n.to_str()) {
-                    self.use_language(winc_syntax::detect(name));
+                if let Some(name) = name.and_then(|n| n.to_str()).map(str::to_owned) {
+                    self.use_language(winc_syntax::detect(&name));
+                    // 回到按文件名识别（含首行的 `#!`），现场与备份不再记下语言。
+                    if let Some(doc) = self.editor.active_mut() {
+                        doc.set_language(&name);
+                    }
                 }
             }
             _ => {}
@@ -228,7 +250,10 @@ impl App {
                     self.ensure_caret_visible();
                 }
                 if damaged {
-                    self.flash(t!("workspace-reopen-lossy", encoding = encoding.label()));
+                    self.flash(t!(
+                        "workspace-reopen-lossy",
+                        encoding = winc_editor::encoding::label(encoding)
+                    ));
                 }
             }
             Ok(false) => {}
@@ -345,10 +370,10 @@ impl App {
                 Some(Delivery::Download) => {
                     let page = crate::release_notes::downloads(winc_i18n::locale());
                     if let Err(e) = crate::system::open_url(page) {
-                        self.flash(t!(
-                            "preview-markdown-link-open-failed",
-                            error = e.to_string()
-                        ));
+                        self.notify(
+                            NoticeKind::Error,
+                            t!("preview-markdown-link-open-failed", error = e.to_string()),
+                        );
                     }
                 }
                 Some(Delivery::Pacman) => self.flash(t!("workspace-status-update-pacman")),

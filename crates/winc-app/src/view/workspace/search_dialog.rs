@@ -1,12 +1,15 @@
 //! 绘制在文件中查找的对话框（标题行、查询、各处匹配和选中处的上下文）和底部面板的「搜索」标签。
 
 use winc_i18n::t;
+use winc_syntax::LineState;
 
 use super::*;
 use crate::app::editor::definition::Place;
-use crate::app::workspace::search_dialog::{DialogPart, DialogParts, PREVIEW_PAD};
+use crate::app::workspace::search_dialog::{
+    CLOSE_MARK, DialogPart, DialogParts, PREVIEW_PAD, SIDE,
+};
 use crate::app::{Focus, Hover, PICKER_ICON_X, PICKER_TEXT_X};
-use crate::view::editor::places::{PlacesView, draw_code_with, draw_rows};
+use crate::view::editor::places::{PlacesView, draw_code_from, draw_rows};
 
 /// 新的搜索还没有结果时，上一次的结果的不透明度。
 const STALE_ALPHA: f32 = 0.45;
@@ -29,15 +32,15 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
     let context = app.search_dialog_context();
     let parts = app.search_dialog_parts();
-    let p = app.palette;
+    let p = &*app.palette;
     let card = parts.card;
     draw_card(frame, p, card, RADIUS_CARD, p.editor_bg);
     let hovered = |app: &App, part| app.pointer.hover == Hover::SearchDialog(part);
     let line = |y: f32| Rect::new(card.x + 1.0, y, card.w - 2.0, 1.0);
 
-    // 标题行：标题、结果统计，右端是范围、「在底部显示」和关闭按钮。
-    let header = parts.header;
-    let x = card.x + SETTINGS_PAD;
+    // 标题行：标题、结果统计，右端是范围、「在底部显示」和关闭按钮；标题与输入框的边框左对齐。
+    let header = parts.bar;
+    let x = card.x + SIDE;
     let end = ui_text(frame, app, x, header, t!("cmd-find-in-files"), p.text, card);
     let (count, count_color) = summary(app);
     let room = (parts.track.x - 12.0 - end - 10.0).max(0.0);
@@ -56,7 +59,7 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
         hovered(app, DialogPart::Close),
         false,
     );
-    icons::close(frame, center(close), 7.0, p.text_muted, close);
+    icons::close(frame, center(close), CLOSE_MARK, p.text_muted, close);
 
     // 查询框：右端是三个开关和「过滤」；过滤打开时下面是文件掩码。
     let focused = app.focus == Focus::SearchDialog;
@@ -128,7 +131,7 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
 
     // 各处匹配：与跳转到定义的列表相同；没有结果时在列表和预览的位置居中显示提示。
     let top = parts.list.bar.y;
-    frame.rect_clipped(line(top), p.separator, 0.0, card);
+    frame.rect_clipped(line(top), 0.0, p.separator, card);
     let Some(places) = d.places.as_ref().filter(|_| !d.hits.is_empty()) else {
         let body = Rect::new(card.x, top, card.w, parts.preview.bottom() - top);
         return draw_empty(app, frame, body, true);
@@ -145,7 +148,7 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
 
         // 预览：标题行与列表的行对齐，是文件图标、文件名和所在目录；下面是选中处周围的代码。
         let head = parts.preview_head;
-        frame.rect_clipped(line(head.y), p.separator, 0.0, card);
+        frame.rect_clipped(line(head.y), 0.0, p.separator, card);
         let Some(place) = places.items.get(d.selected) else {
             return;
         };
@@ -154,18 +157,26 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
             None => ("", place.relative.as_str()),
         };
         let icon = (
-            card.x + PICKER_ICON_X,
+            head.x + PICKER_ICON_X,
             icon_center_y(app, head, app.fonts.ui),
         );
         draw_file_icon(frame, p, icon, name, card);
-        let x = card.x + PICKER_TEXT_X;
+        let x = head.x + PICKER_TEXT_X;
         let end = ui_text(frame, app, x, head, name, p.text, card);
-        let room = (card.right() - SETTINGS_PAD - end - 8.0).max(0.0);
+        let room = (head.right() - PICKER_ICON_X - end - 8.0).max(0.0);
         let dir = ellipsize(frame, dir, app.fonts.ui_small, room);
         ui_text_small(frame, app, end + 8.0, head, &dir, p.text_dim, card);
-        if let Some((at, first, lines)) = &context {
+        if let Some((at, first, lines, state)) = &context {
             frame.within(parts.preview, |frame| {
-                draw_context(app, frame, parts.preview, (*at, *first), lines, place);
+                let len = d.lens.get(d.selected).copied();
+                draw_context(
+                    app,
+                    frame,
+                    parts.preview,
+                    (*at, *first),
+                    (lines, *state),
+                    (place, len),
+                );
             });
         }
     });
@@ -173,7 +184,7 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
 
 /// 在标题行绘制范围的分段控件，样式与设置中的分段控件相同。
 fn draw_scopes(app: &App, frame: &mut Frame<'_>, parts: &DialogParts) {
-    let p = app.palette;
+    let p = &*app.palette;
     let (card, d) = (parts.card, &app.search_dialog);
     let selected = usize::from(d.in_dir);
     let slot = Some(parts.scopes[selected]);
@@ -186,14 +197,14 @@ fn draw_scopes(app: &App, frame: &mut Frame<'_>, parts: &DialogParts) {
         let enabled = i == 0 || d.dir.is_some();
         let hover = enabled && app.pointer.hover == Hover::SearchDialog(DialogPart::Scope(i));
         if hover && i != selected {
-            frame.rect_clipped(*rect, p.hover, RADIUS_ROW, card);
+            frame.rect_clipped(*rect, RADIUS_ROW, p.hover, card);
         }
         let color = match (enabled, i == selected || hover) {
             (false, _) => p.text_dim,
             (true, true) => p.text,
             (true, false) => p.text_muted,
         };
-        let w = frame.measure(FontKind::Ui, app.fonts.ui_small, label);
+        let w = frame.measure(Font::ui(app.fonts.ui_small), label);
         let at = (rect.x + (rect.w - w) / 2.0).round();
         ui_text_small(frame, app, at, *rect, label, color, card);
     }
@@ -261,7 +272,7 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
         return;
     };
     let context = app.search_dialog_context();
-    let p = app.palette;
+    let p = &*app.palette;
     let card = app.layout.terminal;
 
     // 顶部一行与快速打开的输入行相同：放大镜、查询，右端是结果统计和搜索选项，下面一条分隔线。
@@ -272,7 +283,7 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
     );
     icons::magnifier(frame, glass, p.text_dim, card);
     let (summary, color) = summary(app);
-    let summary_w = frame.measure(FontKind::Ui, app.fonts.ui_small, &summary);
+    let summary_w = frame.measure(Font::ui(app.fonts.ui_small), &summary);
     let room = (dock.query.w - summary_w - 16.0).max(0.0);
     let area = Rect::new(dock.query.x, row.y, room, row.h);
     let focused = app.docked_query_focused();
@@ -292,7 +303,7 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
     let toggles = [0, 1, 2].map(|i| (dock.options[i], on[i], hovered(i)));
     draw_search_options(app, frame, toggles, card);
     let line = Rect::new(card.x, row.bottom(), card.w, 1.0);
-    frame.rect_clipped(line, p.separator, 0.0, card);
+    frame.rect_clipped(line, 0.0, p.separator, card);
 
     // 没有结果时在列表和预览的位置居中显示提示。
     let top = dock.summary.bottom();
@@ -310,8 +321,9 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
         let list = dock.list.list;
         frame.within(list, |frame| draw_rows(app, frame, &dock.list, &view));
         let divider = Rect::new(dock.preview.x, dock.preview.y, 1.0, dock.preview.h);
-        frame.rect_clipped(divider, p.separator, 0.0, card);
-        let (Some(place), Some((at, first, lines))) = (places.items.get(d.selected), &context)
+        frame.rect_clipped(divider, 0.0, p.separator, card);
+        let (Some(place), Some((at, first, lines, state))) =
+            (places.items.get(d.selected), &context)
         else {
             return;
         };
@@ -324,7 +336,15 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
             (dock.preview.h - lead).max(0.0),
         );
         frame.within(dock.preview, |frame| {
-            draw_context(app, frame, area, (*at, *first), lines, place);
+            let len = d.lens.get(d.selected).copied();
+            draw_context(
+                app,
+                frame,
+                area,
+                (*at, *first),
+                (lines, *state),
+                (place, len),
+            );
         });
     });
 }
@@ -333,15 +353,15 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
 /// 「没有匹配」，搜索途中和查询有误时不绘制。`dialog` 为真时按键中有「在底部显示」。
 fn draw_empty(app: &App, frame: &mut Frame<'_>, area: Rect, dialog: bool) {
     use crate::keymap::{KeyCode, Mods, Os, Stroke};
-    let p = app.palette;
+    let p = &*app.palette;
     let d = &app.search_dialog;
     let searching = d.engine.is_running() || d.due.is_some();
     // 查询有误时标题行已经显示错误，这里不再说「没有匹配」。
     let failed = d.engine.error().is_some();
     let message = if d.query.text().is_empty() {
         t!("workspace-search-empty")
-    } else if !searching && !failed && d.engine.timed_out() {
-        t!("workspace-search-remote-timeout")
+    } else if !searching && !failed && d.engine.remote_failed() {
+        t!("workspace-search-remote-failed")
     } else if !searching && !failed {
         t!("editor-places-no-match")
     } else {
@@ -352,7 +372,7 @@ fn draw_empty(app: &App, frame: &mut Frame<'_>, area: Rect, dialog: bool) {
     let block_h = if hints { line_h * 2.0 + 8.0 } else { line_h };
     let top = (area.y + (area.h - block_h) / 2.0).round();
     let row = Rect::new(area.x, top, area.w, line_h);
-    let w = frame.measure(FontKind::Ui, app.fonts.ui, message);
+    let w = frame.measure(Font::ui(app.fonts.ui), message);
     ui_text(
         frame,
         app,
@@ -395,8 +415,8 @@ fn draw_empty(app: &App, frame: &mut Frame<'_>, area: Rect, dialog: bool) {
     let widths: Vec<(f32, f32)> = (items.iter())
         .map(|(k, label)| {
             (
-                frame.measure(FontKind::Ui, size, k) + 12.0,
-                frame.measure(FontKind::Ui, size, label),
+                frame.measure(Font::ui(size), k) + 12.0,
+                frame.measure(Font::ui(size), label),
             )
         })
         .collect();
@@ -406,7 +426,7 @@ fn draw_empty(app: &App, frame: &mut Frame<'_>, area: Rect, dialog: bool) {
     let mut x = (area.x + (area.w - total) / 2.0).round();
     for ((k, label), (key_w, label_w)) in items.iter().zip(widths) {
         let chip = Rect::new(x, (row.y + (row.h - 20.0) / 2.0).round(), key_w, 20.0);
-        frame.rect_clipped(chip, p.selected_inactive, RADIUS_ROW, area);
+        frame.rect_clipped(chip, RADIUS_ROW, p.selected_inactive, area);
         caps_label(
             frame,
             app,
@@ -424,7 +444,7 @@ fn draw_empty(app: &App, frame: &mut Frame<'_>, area: Rect, dialog: bool) {
 
 /// 返回底栏的结果统计和颜色：「3 个文件中有 12 个结果」，或搜索中、出错的状态。
 fn summary(app: &App) -> (String, Color) {
-    let p = app.palette;
+    let p = &*app.palette;
     let d = &app.search_dialog;
     let engine = &d.engine;
     let pending = d.due.is_some();
@@ -438,7 +458,7 @@ fn summary(app: &App) -> (String, Color) {
     if searching && engine.total() == 0 {
         return (t!("workspace-search-searching").to_owned(), p.text_dim);
     }
-    let more = if engine.is_truncated() || engine.gave_up() || engine.timed_out() {
+    let more = if engine.is_truncated() || engine.gave_up() || engine.remote_failed() {
         "+"
     } else {
         ""
@@ -464,23 +484,40 @@ fn summary(app: &App) -> (String, Color) {
 
 /// 在预览区 `area` 中绘制选中处周围的几行：左侧是行号，选中的一行铺底色、匹配铺琥珀色底。
 ///
-/// `at` 是（选中的行号，首行的行号），均从 0 起。
+/// `at` 是（选中的行号，首行的行号），均从 0 起；`state` 是首行行首的高亮状态，各行依次传下去
+/// 着色。`len` 是匹配的长度（字符数），与 `place.col` 一起给出匹配在整行里的位置。
 fn draw_context(
     app: &App,
     frame: &mut Frame<'_>,
     area: Rect,
     (at, first): (usize, usize),
-    lines: &[String],
-    place: &Place,
+    (lines, state): (&[String], LineState),
+    (place, len): (&Place, Option<usize>),
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let line_h = app.fonts.line_height;
     let top = area.y + PREVIEW_PAD;
-    // 取来的行可能多于这里放得下的行数：从中取一段，让选中的一行居中。
-    let fit = (((area.h - 2.0 * PREVIEW_PAD) / line_h).floor().max(1.0)) as usize;
+    // 取来的行可能多于这里放得下的行数：从中取一段，让选中的一行在完整露出的几行里居中；同
+    // 编辑区一样，最后一行放不下时露出一部分（由调用方裁掉），底下不留成段的空白。
+    let room = (area.h - 2.0 * PREVIEW_PAD) / line_h;
+    let (whole, fit) = (
+        room.floor().max(1.0) as usize,
+        room.ceil().max(1.0) as usize,
+    );
     let skip = (at.saturating_sub(first))
-        .saturating_sub(fit / 2)
-        .min(lines.len().saturating_sub(fit));
+        .saturating_sub(whole / 2)
+        .min(lines.len().saturating_sub(whole));
+    let lines = &lines[..lines.len().min(skip + fit)];
+    // 跳过的几行也要着色一遍，得到第一行显示的行首状态。
+    let (language, _) = app.place_highlight(&place.path, place.line);
+    let mut state = (lines[..skip].iter()).fold(state, |state, text| {
+        winc_syntax::highlight_text(
+            language,
+            &text.replace('\t', "    "),
+            state,
+            &mut Vec::new(),
+        )
+    });
     let (first, lines) = (first + skip, &lines[skip..]);
     let (size, cell) = (app.fonts.code, app.metrics.cell);
     let digits = (first + lines.len()).max(1).to_string().len();
@@ -493,18 +530,15 @@ fn draw_context(
         let row = Rect::new(area.x, top + k as f32 * line_h, area.w, line_h);
         let current = n == at;
         if current {
-            frame.rect_clipped(row.inset(6.0, 0.0), p.selected_inactive, RADIUS_ROW, area);
+            frame.rect_clipped(row.inset(6.0, 0.0), RADIUS_ROW, p.selected_inactive, area);
         }
         let number = (n + 1).to_string();
         let x = gutter - number.len() as f32 * cell;
         let baseline = (row.y + (row.h - (ascent + descent)) / 2.0 + ascent).round();
         let color = if current { p.text_muted } else { p.text_dim };
-        frame.text(FontKind::Mono, size, x, baseline, &number, color, area);
-        // 列表中的文字去掉了行首空白，这里按缩进移动匹配的范围。
+        frame.text(Font::mono(size), (x, baseline), &number, color, area);
         let marks = if current {
-            let indent = text.chars().take_while(|c| c.is_whitespace()).count();
-            let shift = |r: &std::ops::Range<usize>| r.start + indent..r.end + indent;
-            place.marks.iter().map(shift).collect()
+            line_marks(text, place, len)
         } else {
             Vec::new()
         };
@@ -517,6 +551,48 @@ fn draw_context(
             marks,
         };
         let code = Rect::new(code_x, row.y, row.right() - 12.0 - code_x, row.h);
-        frame.within(area, |frame| draw_code_with(app, frame, &line, code, 1.0));
+        frame.within(area, |frame| {
+            state = draw_code_from(app, frame, &line, code, 1.0, (language, state));
+        });
+    }
+}
+
+/// 选中处的匹配在预览的一行 `text`（整行原文）里的范围（字符偏移，制表符按换成的四个空格算）。
+///
+/// 知道匹配在整行里的列（`place.col`）和长度时按它算：列表里的文字去掉了行首空白、过长时截去
+/// 了两端，其中的范围不能直接用。不知道时按列表里的范围加上缩进。
+fn line_marks(text: &str, place: &Place, len: Option<usize>) -> Vec<std::ops::Range<usize>> {
+    // 第 `col` 个字符之前的制表符各多占三格。
+    let shown = |col: usize| col + 3 * text.chars().take(col).filter(|&c| c == '\t').count();
+    if let (Some(col), Some(len)) = (place.col, len) {
+        return std::iter::once(shown(col)..shown(col + len)).collect();
+    }
+    let indent = text.chars().take_while(|c| c.is_whitespace()).count();
+    let shift = |r: &std::ops::Range<usize>| r.start + indent..r.end + indent;
+    place.marks.iter().map(shift).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归：长行在列表里截去了开头（「…」之后才是匹配），预览按整行里的列标出匹配，不按列表
+    /// 里截过的位置；匹配之前的制表符各多占三格。
+    #[test]
+    fn the_preview_marks_the_match_in_the_whole_line() {
+        let text = "\t<!-- What does this change, and why? Link the issue, for example \"Fixes #123\". -->";
+        let col = text.find("123").unwrap();
+        let place = Place {
+            path: "a.md".into(),
+            relative: "a.md".into(),
+            line: 5,
+            col: Some(col),
+            preview: "…ue, for example \"Fixes #123\". -->".into(),
+            marks: std::iter::once(25..28).collect(),
+        };
+        let marks = line_marks(text, &place, Some(3));
+        let shown = text.replace('\t', "    ");
+        let found: String = shown.chars().skip(marks[0].start).take(3).collect();
+        assert_eq!(found, "123");
     }
 }

@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use winc_render::Color;
+use cpui_render::{Color, Font};
 
 use super::*;
 use crate::app::{LabelCause, LabelView, ResultOverflow};
@@ -16,13 +16,18 @@ pub(super) struct FileText<'a> {
     pub(super) color: Color,
 }
 
-/// 返回第 `f` 个文件的结果行显示的文字。
+/// 返回第 `f` 个文件的结果行显示的文字；以树形显示时目录在上面几行，不再写。
 pub(super) fn file_text(app: &App, f: usize) -> Option<FileText<'_>> {
     let file = app.panels.global.engine.results.get(f)?;
     let (dir, name) = file
         .relative
         .rsplit_once('/')
         .unwrap_or(("", file.relative.as_str()));
+    let dir = if app.panels.global.tree.is_some() {
+        ""
+    } else {
+        dir
+    };
     let (note, color) = if file.lossy {
         (t!("workspace-search-not-utf8"), app.palette.error)
     } else {
@@ -33,11 +38,11 @@ pub(super) fn file_text(app: &App, f: usize) -> Option<FileText<'_>> {
 
 /// 返回文件名连同其后的目录完整绘制时的宽度（逻辑像素）。
 pub(super) fn text_width(app: &App, frame: &mut Frame<'_>, text: &FileText<'_>) -> f32 {
-    let name = frame.measure(FontKind::Ui, app.fonts.ui, text.name);
+    let name = frame.measure(Font::ui(app.fonts.ui), text.name);
     if text.note.is_empty() {
         return name;
     }
-    name + 8.0 + frame.measure(FontKind::Ui, app.fonts.ui_small, text.note)
+    name + 8.0 + frame.measure(Font::ui(app.fonts.ui_small), text.note)
 }
 
 /// 从 `x` 起完整绘制文件名和其后的目录，裁剪在 `clip` 内。
@@ -123,7 +128,8 @@ pub(in crate::view) fn result_overflow(app: &App, frame: &mut Frame<'_>) -> Opti
     if row.bottom() <= area.y || row.y >= area.bottom() {
         return None;
     }
-    let end = row.x + PANEL_TEXT + text_width(app, frame, &file_text(app, f)?);
+    let x = row.x + PANEL_TEXT + tree::shift(app, ResultRow::File(f));
+    let end = x + text_width(app, frame, &file_text(app, f)?);
     let (replace, dismiss) = row_actions(row, app.panels.global.replace_open);
     let first = replace.unwrap_or(dismiss);
     if end <= first.x - 4.0 - COVER_FADE {
@@ -160,7 +166,7 @@ pub(in crate::view) fn draw_result_overflow(app: &App, frame: &mut Frame<'_>) {
     let Some(text) = file_text(app, f) else {
         return;
     };
-    let p = app.palette;
+    let p = &*app.palette;
     let row = app.result_row_rect(index);
     let area = app.panel_parts().results;
     let (replace, dismiss) = moved_back(actions, actions_lag(app, frame, f));
@@ -176,14 +182,15 @@ pub(in crate::view) fn draw_result_overflow(app: &App, frame: &mut Frame<'_>) {
     let selected = app.panels.global.selected_row().map(|i| rows[i]) == Some(ResultRow::File(f));
     let focused = app.focus == Focus::Results;
     // 先垫一层侧栏底色，再叠半透明的悬停色，与列表里那一行的底色相同。
-    frame.rect_corners(band, p.sidebar_bg, radii, band);
+    frame.rect_corners(band, radii, p.sidebar_bg, band);
     if let Some(color) = row_color(p, selected, focused, true) {
-        frame.rect_corners(band, color, radii, band);
+        frame.rect_corners(band, radii, color, band);
     }
     let clip = Rect::new(band.x, row.y, band.w, row.h);
     let first = replace.unwrap_or(dismiss);
     let text_clip = Rect::new(clip.x, clip.y, (first.x - 4.0 - clip.x).max(0.0), clip.h);
-    draw_text(app, frame, (row.x + PANEL_TEXT, row), &text, text_clip);
+    let x = row.x + PANEL_TEXT + tree::shift(app, ResultRow::File(f));
+    draw_text(app, frame, (x, row), &text, text_clip);
     let hover_on = |action| app.pointer.hover == Hover::RowAction(index, action);
     if let Some(rect) = replace {
         draw_button(frame, p, rect, clip, hover_on(RowAction::Replace), false);
@@ -201,7 +208,7 @@ pub(in crate::view) fn draw_result_overflow_closing(app: &App, frame: &mut Frame
     if !app.panel_shown() || global.motion.is_some() || !global.names.moving() {
         return;
     }
-    let p = app.palette;
+    let p = &*app.palette;
     let rows = global.rows();
     let area = app.panel_parts().results;
     let open = global.overflow.map(|o| o.index);
@@ -222,7 +229,7 @@ pub(in crate::view) fn draw_result_overflow_closing(app: &App, frame: &mut Frame
             continue;
         };
         let row = app.result_row_rect(index);
-        let x = row.x + PANEL_TEXT;
+        let x = row.x + PANEL_TEXT + tree::shift(app, ResultRow::File(f));
         let right = (x + view.width + 8.0).min(window);
         if right <= area.right() || row.bottom() <= area.y || row.y >= area.bottom() {
             continue;
@@ -230,10 +237,10 @@ pub(in crate::view) fn draw_result_overflow_closing(app: &App, frame: &mut Frame
         let left = area.right() - SCROLLBAR_HIT;
         let rect = Rect::new(left, row.y + 1.0, right - left, row.h - 2.0);
         let radii = [0.0, RADIUS_ROW, RADIUS_ROW, 0.0];
-        frame.rect_corners(rect, p.sidebar_bg, radii, rect);
+        frame.rect_corners(rect, radii, p.sidebar_bg, rect);
         let chosen = selected == Some(ResultRow::File(f));
         if let Some(color) = retracting_color(p, chosen, focused, view.progress) {
-            frame.rect_corners(rect, color, radii, rect);
+            frame.rect_corners(rect, radii, color, rect);
         }
         let clip = Rect::new(rect.x, row.y, rect.w, row.h);
         draw_text(app, frame, (x, row), &text, clip);

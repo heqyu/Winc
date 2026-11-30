@@ -1,7 +1,7 @@
 //! Git 文件名悬停展开与侧栏宽度拖拽的跨平台回归测试。
 
 use super::*;
-use crate::app::{CommitName, CommitTarget, Drag};
+use crate::app::{CommitGroup, CommitName, CommitTarget, Drag};
 use winc_editor::git::{Change, Entry, Head, Status};
 
 fn long_change_app(name: &str, flat: bool, dark: bool) -> (App, PathBuf, CommitName, Rect) {
@@ -33,11 +33,16 @@ fn long_change_app(name: &str, flat: bool, dark: bool) -> (App, PathBuf, CommitN
         .find(|(_, t)| *t == CommitTarget::File(0))
         .unwrap()
         .0;
-    (app, dir, CommitName::File(path), row)
+    (
+        app,
+        dir,
+        CommitName::File(Some(CommitGroup::Changes), path),
+        row,
+    )
 }
 
 fn pixels_beside_row(app: &App, row: Rect) -> Vec<u32> {
-    let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let left = ((app.layout.sidebar.right() + 12.0) * SCALE) as usize;
     let right = (left + 600).min(image.width as usize - 12);
     let top = (row.y * SCALE) as usize;
@@ -50,8 +55,10 @@ fn pixels_beside_row(app: &App, row: Rect) -> Vec<u32> {
         .collect()
 }
 
+/// 写全名的改动行画在分隔条上：在这一行的高度内按下选中这一行，不拖动分隔条；从编辑区一侧
+/// 移来时这一行没有展开，分隔条可以拖动。
 #[test]
-fn git_overflow_keeps_the_splitter_draggable_on_a_hovered_file_row() {
+fn git_overflow_row_covers_the_splitter_on_a_hovered_file_row() {
     for flat in [false, true] {
         let (mut app, dir, _, row) =
             long_change_app(&format!("git-overflow-splitter-{flat}"), flat, false);
@@ -59,15 +66,13 @@ fn git_overflow_keeps_the_splitter_draggable_on_a_hovered_file_row() {
         app.on_mouse_move(row.x + 120.0, y);
         paint(&mut app);
         app.git.commit.names.finish();
-        app.git.commit.actions_slide = None;
         paint(&mut app);
         let spill = app.git.commit.overflow.and_then(|o| o.spill).unwrap();
         let splitter = app.layout.splitter;
         let x = splitter.x + splitter.w / 2.0;
         app.on_mouse_move(x, y);
         paint(&mut app);
-        assert_eq!(app.pointer.hover, Hover::Splitter);
-        // 经过分隔条仍能看到全名，但在边界按下时应开始调整宽度。
+        assert!(matches!(app.pointer.hover, Hover::Commit(_)));
         assert!(app.git.commit.overflow.is_some());
         app.on_mouse_move(spill.x + 40.0, y);
         paint(&mut app);
@@ -75,8 +80,20 @@ fn git_overflow_keeps_the_splitter_draggable_on_a_hovered_file_row() {
         app.on_mouse_move(x, y);
         paint(&mut app);
         app.on_mouse_down(MouseButton::Left);
+        app.on_mouse_up(MouseButton::Left);
+        assert!(!matches!(app.pointer.drag, Drag::Splitter { .. }));
+        assert!(app.git.commit.selected.is_some());
+
+        // 从编辑区一侧移来：分隔条可以拖动。
+        app.on_mouse_move(spill.right() + 40.0, y);
+        paint(&mut app);
+        app.on_mouse_move(x, y);
+        paint(&mut app);
+        assert_eq!(app.pointer.hover, Hover::Splitter);
+        // 与上一次按下隔得近会算作双击分隔条（恢复默认宽度）：当作一次新的按下。
+        app.pointer.last_click = None;
+        app.on_mouse_down(MouseButton::Left);
         assert!(matches!(app.pointer.drag, Drag::Splitter { .. }));
-        assert!(app.git.commit.selected.is_none());
         let before = app.layout.sidebar.w;
         app.on_mouse_move(x + 64.0, y);
         assert!(app.layout.sidebar.w > before + 40.0);
@@ -96,7 +113,6 @@ fn git_overflow_retraction_leaves_no_filename_over_the_editor_during_resize() {
             app.on_mouse_move(row.x + 120.0, y);
             paint(&mut app);
             app.git.commit.names.finish();
-            app.git.commit.actions_slide = None;
             paint(&mut app);
             assert!(
                 pixels_beside_row(&app, row) != baseline,

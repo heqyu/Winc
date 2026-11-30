@@ -165,6 +165,7 @@ fn a_commit_menu_lists_its_branches_and_tags() {
         child: false,
         parent: true,
         changes: true,
+        in_log: true,
     };
     let titles = |menu: &[MenuEntry]| -> Vec<String> {
         (menu.iter())
@@ -471,13 +472,19 @@ fn the_branch_picker_lists_tags_and_checks_one_out() {
     let row = (rows(&app).iter()).position(|row| *row == BranchRow::Tag(v1));
     let row = row.unwrap();
 
-    // 行尾的菜单：签出，推送、删除、从远程删除。
+    // 行尾的菜单：签出，新建分支、合并、推送、复制名字、删除、从远程删除。
     app.overlays.picker.selected = row;
     app.open_branch_row_menu(MenuTarget::TagOps(v1));
     let commands: Vec<MenuCommand> = menu_commands(&app).into_iter().map(|(c, _)| c).collect();
     let ops = TagOp::ALL.map(|op| MenuCommand::PickerTag(Some(op), v1));
     assert_eq!(commands[0], MenuCommand::PickerTag(None, v1));
     assert_eq!(commands[1..], ops);
+    app.run_menu_command(MenuCommand::PickerTag(Some(TagOp::CopyName), v1));
+    assert_eq!(app.clipboard_text().as_deref(), Some("v1"));
+    assert_eq!(app.status.message.as_deref(), Some("已复制标签名「v1」"));
+    app.open_branch_picker(GitAnchor::Branch);
+    app.overlays.picker.selected = row;
+    app.open_branch_row_menu(MenuTarget::TagOps(v1));
     app.run_menu_command(MenuCommand::PickerTag(Some(TagOp::Push), v1));
     assert_eq!(
         output_of(&dir.join("bare.git"), &["tag", "--list"]).trim(),
@@ -862,12 +869,12 @@ fn old_git_is_reported_once() {
     let minimum = winc_editor::git::MINIMUM_VERSION;
     app.warn_old_git(None);
     app.warn_old_git(Some(minimum));
-    assert_eq!(app.notice.text, None);
+    assert!(app.notices.is_empty());
     app.warn_old_git(Some((minimum.0, minimum.1 - 1)));
-    let text = app.notice.text.take().expect("旧版本应有提示");
+    let text = app.notices.take_text().expect("旧版本应有提示");
     assert!(text.contains("2.23") && text.contains("2.24"), "{text}");
     app.warn_old_git(Some((1, 9)));
-    assert_eq!(app.notice.text, None);
+    assert!(app.notices.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

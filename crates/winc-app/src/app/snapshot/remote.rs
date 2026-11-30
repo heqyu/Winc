@@ -13,10 +13,16 @@ use crate::keymap::Action;
 use winc_pty::protocol::Modes;
 
 mod diff;
+mod features;
 mod project;
+mod terminal_open;
 
 /// 在本进程内启动服务端并登记为到 `name` 的连接：该目标的虚拟路径指向本机的同名路径。
 fn loopback(name: &str) -> winc_backend::Target {
+    // 对端在本进程内，没有服务进程的程序可以运行：搜索、列出文件改在对端的线程上进行。
+    for (name, run) in winc_search::host::COMMANDS {
+        remote::register_builtin(name, run);
+    }
     let (requests, to_server) = std::io::pipe().unwrap();
     let (replies, from_server) = std::io::pipe().unwrap();
     std::thread::spawn(move || {
@@ -57,8 +63,11 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     folders_on_a_remote_host_are_not_taken_for_files();
     diff::a_remote_diff_keeps_its_working_tree_side();
     crumb_menus_on_a_remote_host_list_the_folder();
-    features_work_in_a_remote_workspace();
+    features::features_work_in_a_remote_workspace();
     clipboard_images_pasted_into_a_remote_terminal_are_sent_there_first();
+    terminal_open::opens_from_an_ssh_pane_follow_its_host();
+    #[cfg(target_os = "macos")]
+    pdfs_on_a_remote_host_open_in_the_preview();
     ssh_arguments_open_the_project_and_file();
 
     // 模块默认关闭：状态栏上没有连接的按钮，命令不可用，按下也不打开面板。
@@ -98,7 +107,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     typed(&mut app, "-oProxyCommand=touch /tmp/x:/");
     assert!(titles(&app).is_empty() && app.remote_picker_message().is_some());
     app.picker_accept();
-    assert!(app.overlays.picker.open && app.notice.text.is_none());
+    assert!(app.overlays.picker.open && app.notices.is_empty());
     app.close_picker();
     {
         use crate::app::input::context_menu::{MenuCommand, MenuEntry, project_menu};
@@ -161,7 +170,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     let (enabled, problem, error) = dialog(&app);
     assert!(enabled && problem.is_none());
     assert!(error.is_some_and(|text| text.contains("缺少远端服务程序")));
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     // 取消是上一步：回到主机面板。
     app.close_form_dialog();
     assert!(app.overlays.form_dialog.is_none() && app.overlays.picker.open);
@@ -208,7 +217,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     assert!(!app.overlays.picker.open);
     let root = winc_backend::virtual_path(&target, dir.as_os_str().as_bytes());
     assert_eq!(app.editor.root(), Some(root.as_path()));
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     let names: Vec<_> = (app.editor.workspace.as_ref().unwrap().rows().iter())
         .map(|entry| entry.name.clone())
         .collect();
@@ -239,7 +248,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     app.format_active();
     app.wait_formatting();
     assert_eq!(shown(&app).unwrap(), before.to_uppercase());
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     // 那台主机上没有的工具：说明找不到。
     let missing = "winc-no-such-formatter".to_owned();
     app.config
@@ -247,7 +256,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
         .insert("rust".to_owned(), missing);
     app.format_active();
     app.wait_formatting();
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("winc-no-such-formatter"), "{notice}");
     app.config.format_commands.clear();
     assert!(app.run_action(Action::Undo));
@@ -330,7 +339,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     std::fs::write(dir.join("old/deep/x"), "").unwrap();
     app.delete_entries(&[root.join("renamed.rs"), root.join("old")], true);
     assert!(!dir.join("renamed.rs").exists() && !dir.join("old").exists());
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
 
     // 本机的文件和目录拖进远端的文件树：内容传到那台主机上；远端的文件也能复制回本机。
     let near = sample_folder("remote-near").canonicalize().unwrap();
@@ -341,7 +350,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
         std::fs::read(dir.join("kit/inner/tool.txt")).unwrap(),
         b"from here"
     );
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     row_of(&app, "kit");
     let from = root.join("kit/inner/tool.txt");
     let back = remote::allow_blocking(|| {
@@ -360,7 +369,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     app.open_remote_picker();
     typed(&mut app, &format!("app-remote-open:{local}/gone/inner"));
     app.picker_accept();
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(
         notice.starts_with("未找到「") && notice.contains("/gone/inner"),
         "{notice}"
@@ -378,7 +387,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
         .map(std::path::PathBuf::from)
         .unwrap();
     let home = home.canonicalize().unwrap().display().to_string();
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(
         notice.contains(&format!("{home}/winc-no-such-folder/inner")),
         "{notice}"
@@ -389,7 +398,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     // 最近列表中远端的目录经同一流程打开，不在界面线程上判断它是否存在；本机的目录不经此处。
     assert!(app.state.recent.contains(&root));
     assert!(app.reopen_remote(&root));
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     assert_eq!(app.editor.root(), Some(root.as_path()));
     assert!(!app.reopen_remote(&dir));
 
@@ -403,7 +412,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     assert!(app.state.recent.contains(&old));
     std::fs::remove_dir(dir.join("old")).unwrap();
     assert!(app.reopen_remote(&old));
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("已从最近列表中移除"), "{notice}");
     assert!(!app.state.recent.contains(&old));
     assert_eq!(browsing(&app), Some(local.clone()));
@@ -414,21 +423,21 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     // 连接中断（这里由本程序断开来模拟）：窗口重新获得焦点时提示一次，按钮重新连接。
     remote::disconnect(&target);
     app.check_disk();
-    let notice = app.notice.text.clone().unwrap();
+    let notice = app.notices.text().map(str::to_owned).unwrap();
     assert!(notice.contains("连接已断开"), "{notice}");
     assert_eq!(
-        app.notice.action,
+        app.notices.action().cloned(),
         Some(crate::app::NoticeAction::Reconnect(root.clone()))
     );
     // 目录仍然打开，文件树保持原样。
     assert_eq!(app.editor.root(), Some(root.as_path()));
     row_of(&app, "src");
-    app.notice.text = None;
+    app.notices.clear();
     app.check_disk();
-    assert!(app.notice.text.is_none());
+    assert!(app.notices.is_empty());
     let target = loopback("app-remote-open");
-    app.run_notice_action();
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    app.run_top_notice_action();
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     std::fs::write(dir.join("after.txt"), "").unwrap();
     app.check_disk();
     row_of(&app, "after.txt");
@@ -437,7 +446,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     assert!(app.run_action(Action::RemoteDisconnect));
     assert_eq!(app.editor.root(), None);
     assert!(!remote::is_connected(&target));
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     assert!(!app.action_available(Action::RemoteDisconnect));
     let target = loopback("app-remote-open");
     assert!(app.reopen_remote(&root));
@@ -448,13 +457,13 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     app.stop_remote();
     assert!(!remote::is_connected(&target));
     assert!(app.reopen_remote(&root));
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("远程模块未启用"), "{notice}");
 
     // 重新启用后需要重新连接；测试环境中没有可上传的服务程序，在启动 `ssh` 之前失败。
     app.config.remote_enabled = Some(true);
     assert!(app.reopen_remote(&root));
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("缺少远端服务程序"), "{notice}");
     assert!(app.state.recent.contains(&root));
 
@@ -533,6 +542,7 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     files_copied_in_a_remote_tree_are_pasted_there();
     remote_items_download_to_this_computer();
     project::remote_folders_are_added_and_saved_as_a_project();
+    project::remote_project_files_open_over_the_connection();
 }
 
 /// 截图：开始页、主机面板、目录面板（浏览与筛选）和打开远端目录后的窗口。
@@ -590,7 +600,8 @@ fn shoot_remote_picker() {
     shoot(&mut app, "remote-hosts-typed");
     app.close_picker();
     // 不经对话框的连接：右上角的提示带转动的图标和「取消」。
-    app.notify_pinned(
+    app.pin_notice(
+        crate::app::NoticeKey::Connect,
         "正在向 devbox 安装服务程序…",
         crate::app::NoticeAction::CancelConnect,
     );
@@ -612,24 +623,27 @@ fn a_long_copy_shows_its_progress_and_can_be_cancelled() {
     winc_editor::copy_entry(&dir, &dir.join("big.bin"), &dir, &copying).unwrap();
     app.panels.tree.copies.track(Arc::clone(&copying), false);
 
-    // 右上角正显示着别的提示：不替换它，等它消失之后再显示进度。
+    // 右上角正显示着别的提示：进度显示在该提示上方，两条同时显示；之后的进度原地更新。
     app.notify(crate::app::NoticeKind::Info, "别的提示");
     let now = Instant::now() + Duration::from_secs(1);
     assert!(app.copy_tick(now).is_some_and(|next| next > now));
-    assert_eq!(app.notice.text.as_deref(), Some("别的提示"));
-    app.dismiss_notice();
-    let now = now + Duration::from_secs(2);
-    app.copy_tick(now);
-    assert_eq!(app.notice.action, Some(NoticeAction::CancelCopy));
     assert_eq!(
-        app.notice.text.as_deref(),
+        app.notices.action().cloned(),
+        Some(NoticeAction::CancelCopy)
+    );
+    assert_eq!(
+        app.notices.text(),
         Some("正在复制「big.bin」… 3.0 MB / 3.0 MB")
     );
+    let now = now + Duration::from_secs(2);
+    app.copy_tick(now);
+    assert_eq!(app.notices.cards().len(), 2);
+    app.close_notice(app.notices.cards()[1].id);
     shoot(&mut app, "copy-progress");
 
     // 「取消」：复制收到取消，提示收起，不再显示进度；复制结束时说明已取消。
-    app.run_notice_action();
-    assert!(copying.is_cancelled() && app.notice.text.is_none());
+    app.run_top_notice_action();
+    assert!(copying.is_cancelled() && app.notices.is_empty());
     assert!(app.copy_tick(now + Duration::from_secs(5)).is_none());
     assert!(app.copy_finished(&copying));
     assert_eq!(app.status.message.as_deref(), Some("已取消复制"));
@@ -639,9 +653,12 @@ fn a_long_copy_shows_its_progress_and_can_be_cancelled() {
     app.panels.tree.copies.track(Arc::clone(&copying), false);
     app.clear_flash();
     app.copy_tick(now + Duration::from_secs(9));
-    assert_eq!(app.notice.action, Some(NoticeAction::CancelCopy));
+    assert_eq!(
+        app.notices.action().cloned(),
+        Some(NoticeAction::CancelCopy)
+    );
     assert!(!app.copy_finished(&copying));
-    assert!(app.notice.text.is_none() && app.status.message.is_none());
+    assert!(app.notices.is_empty() && app.status.message.is_none());
 
     // 下载的进度和取消说下载。
     let copying = Arc::new(winc_editor::Copying::default());
@@ -649,10 +666,10 @@ fn a_long_copy_shows_its_progress_and_can_be_cancelled() {
     app.panels.tree.copies.track(Arc::clone(&copying), true);
     app.copy_tick(now + Duration::from_secs(20));
     assert_eq!(
-        app.notice.text.as_deref(),
+        app.notices.text(),
         Some("正在下载「big.bin」… 3.0 MB / 3.0 MB")
     );
-    app.run_notice_action();
+    app.run_top_notice_action();
     assert!(app.copy_finished(&copying));
     assert_eq!(app.status.message.as_deref(), Some("已取消下载"));
 }
@@ -783,7 +800,7 @@ fn ssh_arguments_open_the_project_and_file() {
 
     let mut app = blank_app(false);
     app.open_remote(open.clone());
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("远程模块未启用"), "{notice}");
     assert!(app.editor.root().is_none());
 
@@ -982,7 +999,7 @@ fn folders_on_a_remote_host_are_not_taken_for_files() {
         tab: id,
         event: winc_pty::protocol::Event::Cwd(reported),
     });
-    let saved = app.terminal_session().expect("有终端标签");
+    let saved = app.terminal_session_with_tabs(&[]).expect("有终端标签");
     assert_eq!(saved.tabs, [root.join("src")]);
     app.terminal = Default::default();
 
@@ -990,110 +1007,6 @@ fn folders_on_a_remote_host_are_not_taken_for_files() {
     // 窗口，按同意处理）；看不到的不加载，不会不经询问就加载远端的环境。
     app.terminal.want = vec![Vec::new(), want.as_os_str().as_bytes().to_vec()];
     assert_eq!(app.python_choices(), Some(vec![true, false]));
-
-    remote::disconnect(&target);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 远端工作区中不经文件树的各项功能：快速打开、全局搜索、跳转定义、查找引用、复制路径、
-/// 外部修改后的重读和打开不存在的文件。由 [`a_folder_on_a_connected_host_opens_as_the_workspace`]
-/// 调用，原因同 [`folders_on_a_remote_host_are_not_taken_for_files`]。
-fn features_work_in_a_remote_workspace() {
-    let dir = search_folder("remote-features").canonicalize().unwrap();
-    let target = loopback("app-remote-features");
-    let root = winc_backend::virtual_path(&target, dir.as_os_str().as_bytes());
-    let mut app = blank_app(false);
-    app.config.remote_enabled = Some(true);
-    app.open_folder(&root);
-
-    // 快速打开：文件表在后台线程上经连接列出。测试中没有事件循环，这里显式在后台建立。
-    app.overlays.picker.index = winc_editor::FileIndex::spawn(&root, || {});
-    app.open_picker();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while app.overlays.picker.index.is_empty() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        app.picker_indexed();
-    }
-    app.overlays.picker.input.set_text("cfg");
-    app.picker_refresh();
-    let picker = &app.overlays.picker;
-    let first = picker.index.file(picker.hits[0]).unwrap().path.to_owned();
-    assert!(first.ends_with("config.rs"), "{first}");
-    app.close_picker();
-
-    // 全局搜索在那台主机上的文件中进行。
-    app.set_sidebar_view(SidebarView::Search);
-    app.panels.global.query.insert("load_config");
-    app.run_global_search();
-    finish_search(&mut app);
-    assert_eq!(app.panels.global.engine.error(), None);
-    assert_eq!(app.panels.global.engine.total(), 2);
-
-    // 跳转定义：定义在另一个文件中时打开它；查找引用是一次全字的全局搜索。
-    app.open_path(&root.join("src/main.rs"));
-    let text = app
-        .editor
-        .active()
-        .unwrap()
-        .text_range(0, usize::MAX)
-        .unwrap();
-    let at = text[..text.find("load_config").unwrap()].chars().count() + 1;
-    app.select(at, at);
-    app.go_to_definition();
-    assert_eq!(app.editor.active().unwrap().name(), "config.rs");
-    app.find_references();
-    finish_search(&mut app);
-    assert_eq!(app.panels.global.engine.total(), 2);
-
-    // 复制路径给出那台主机上的写法，可以直接用在那里的终端中。
-    app.copy_path(&root.join("src/main.rs"), false);
-    let copied = dir.join("src/main.rs").to_string_lossy().into_owned();
-    assert_eq!(app.clipboard_text(), Some(copied));
-    app.copy_path(&root.join("src/main.rs"), true);
-    assert_eq!(app.clipboard_text().as_deref(), Some("src/main.rs"));
-
-    // 代码引用同样给出那台主机上的路径：绝对路径不带连接目标，相对路径不变，多行带行号范围。
-    let active = app.editor.active().unwrap().path.clone().unwrap();
-    assert_eq!(active, root.join("src/config.rs"));
-    let remote = dir.join("src/config.rs").to_string_lossy().into_owned();
-    app.select(0, 0);
-    app.copy_reference(true);
-    assert_eq!(app.clipboard_text(), Some(format!("{remote}:1")));
-    app.copy_reference(false);
-    assert_eq!(app.clipboard_text().as_deref(), Some("src/config.rs:1"));
-    let second = app.editor.active().unwrap().text().line_start(1);
-    app.select(0, second + 1);
-    app.copy_reference(true);
-    assert_eq!(app.clipboard_text(), Some(format!("{remote}:1-2")));
-    // 文件不在打开的目录内时，相对的引用退回完整路径，同样是那台主机上的写法。
-    let inside = app.editor.workspace.take();
-    app.copy_reference(false);
-    assert_eq!(app.clipboard_text(), Some(format!("{remote}:1-2")));
-    app.editor.workspace = inside;
-
-    // 其他程序修改了已打开的文件：窗口重新获得焦点时重读。
-    app.open_path(&root.join("src/config.rs"));
-    std::fs::write(dir.join("src/config.rs"), "pub struct Changed;\n").unwrap();
-    app.check_disk();
-    let now = app
-        .editor
-        .active()
-        .unwrap()
-        .text_range(0, usize::MAX)
-        .unwrap();
-    assert!(now.contains("Changed"), "{now}");
-
-    // 不存在的文件：标签中说明原因，不是一个可以编辑的空文档。
-    app.open_path(&root.join("src/missing.rs"));
-    let missing = app.editor.active().unwrap();
-    assert!(
-        matches!(
-            missing.unsupported,
-            Some(winc_editor::Unsupported::Unreadable(_))
-        ),
-        "{:?}",
-        missing.unsupported
-    );
 
     remote::disconnect(&target);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1137,7 +1050,7 @@ fn clipboard_images_pasted_into_a_remote_terminal_are_sent_there_first() {
     assert!(path.starts_with(folder.to_str().unwrap()), "{path}");
     assert!(path.ends_with(".png"), "{path}");
     assert_eq!(std::fs::read(&path).unwrap(), png);
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
 
     // 从文件管理器复制的本机文件：传过去，名字里的空白换掉，粘贴的路径不需要引号。剪贴板里
     // 同时有文件名的文字（访达复制文件时如此），仍然传文件。
@@ -1197,7 +1110,7 @@ fn clipboard_images_pasted_into_a_remote_terminal_are_sent_there_first() {
     let before = app.input_sent_to(&log, id).len();
     app.terminal_paste();
     assert_eq!(app.input_sent_to(&log, id).len(), before);
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("不能把文件夹粘贴到远端终端"), "{notice}");
     let large = dir.join("large.bin");
     let file = std::fs::File::create(&large).unwrap();
@@ -1206,7 +1119,7 @@ fn clipboard_images_pasted_into_a_remote_terminal_are_sent_there_first() {
     app.clipboard.copied_files = vec![large];
     app.terminal_paste();
     assert_eq!(app.input_sent_to(&log, id).len(), before);
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("太大"), "{notice}");
 
     // 本机的终端不变：仍是一次空的括号粘贴，由程序自己读剪贴板；⌃V 也仍然发给程序。
@@ -1219,6 +1132,37 @@ fn clipboard_images_pasted_into_a_remote_terminal_are_sent_there_first() {
     assert!(!app.ctrl_v_uploads());
 
     *crate::app::terminal::upload::CACHE.lock().unwrap() = None;
+    remote::disconnect(&target);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 远端主机上的 PDF 读进内存后打开，读出各页和目录。由
+/// [`a_folder_on_a_connected_host_opens_as_the_workspace`] 调用，原因同
+/// [`folders_on_a_remote_host_are_not_taken_for_files`]。
+///
+/// 回归：远端主机上的 PDF 提示「不是有效的 PDF 文件」。
+#[cfg(target_os = "macos")]
+fn pdfs_on_a_remote_host_open_in_the_preview() {
+    let dir = sample_folder("remote-pdf").canonicalize().unwrap();
+    let pdf = super::preview::outlined_pdf(3, &[("第一章", 0, 1, 700)]);
+    std::fs::write(dir.join("手册.pdf"), pdf).unwrap();
+    let target = loopback("app-remote-pdf");
+    let root = winc_backend::virtual_path(&target, dir.as_os_str().as_bytes());
+    let mut app = blank_app(false);
+    app.config.remote_enabled = Some(true);
+    app.open_folder(&root);
+    app.open_path(&root.join("手册.pdf"));
+    for _ in 0..3 {
+        paint(&mut app);
+        app.wait_for_pdf();
+    }
+    let pages = app.preview.pdf.pages.clone().expect("已打开");
+    assert_eq!(pages.map(|pages| pages.len()), Ok(3));
+    let outline = app.preview.pdf.outline.clone().expect("已读出目录");
+    assert_eq!(
+        outline.first().map(|item| item.title.as_str()),
+        Some("第一章")
+    );
     remote::disconnect(&target);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1273,7 +1217,7 @@ fn local_only_actions_are_not_offered_on_a_remote_host() {
 
     // 快捷键和命令面板仍能到达这些动作：说明原因（以及可以怎样把挂载在本机的目录对应起来）。
     app.reveal_in_file_manager(&file);
-    let notice = app.notice.text.take();
+    let notice = app.notices.take_text();
     assert_eq!(
         notice.as_deref(),
         Some(winc_i18n::t!("workspace-remote-reveal-unmapped"))
@@ -1290,10 +1234,10 @@ fn local_only_actions_are_not_offered_on_a_remote_host() {
     let outside = listed(&mut app, MenuTarget::Tree(Some(root.join("page.html"))));
     assert!(!outside.contains(&MenuCommand::Reveal), "{outside:?}");
     app.reveal_in_file_manager(&file);
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
     app.config.remote_local_folders.clear();
     app.open_in_terminal(Some(&file));
-    let notice = app.notice.text.take();
+    let notice = app.notices.take_text();
     assert_eq!(
         notice.as_deref(),
         Some(winc_i18n::t!("workspace-remote-terminal"))
@@ -1303,7 +1247,7 @@ fn local_only_actions_are_not_offered_on_a_remote_host() {
     app.config.terminal_enabled = Some(true);
     for action in [Action::RunConfiguration, Action::EditRunConfigurations] {
         app.run_action(action);
-        let notice = app.notice.text.take();
+        let notice = app.notices.take_text();
         assert_eq!(
             notice.as_deref(),
             Some(winc_i18n::t!("terminal-run-remote"))
@@ -1355,17 +1299,17 @@ fn remote_items_download_to_this_computer() {
     assert_eq!(read("50%.txt"), "half\n");
     assert!(!here.join("kit/pipe").exists());
     assert_eq!(
-        app.notice.text.as_deref(),
+        app.notices.text(),
         Some("已下载 3 项，已跳过 1 项无法下载的内容：kit/pipe（不是普通文件）")
     );
-    assert_eq!(app.notice.kind, crate::app::NoticeKind::Warning);
+    assert_eq!(app.notices.kind(), Some(crate::app::NoticeKind::Warning));
     assert_eq!(
-        app.notice.action,
+        app.notices.action().cloned(),
         Some(NoticeAction::Reveal(here.join("50%.txt")))
     );
 
     app.download(vec![root.join("kit/pipe")], here.clone());
-    assert_eq!(app.notice.kind, crate::app::NoticeKind::Error);
+    assert_eq!(app.notices.kind(), Some(crate::app::NoticeKind::Error));
     assert!(!here.join("pipe").exists());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1405,7 +1349,7 @@ fn files_copied_in_a_remote_tree_are_pasted_there() {
         "note\n"
     );
     assert!(!dir.join("into-copy/a.txt").exists() && dir.join("notes.txt").exists());
-    assert!(app.notice.text.is_none(), "{:?}", app.notice.text);
+    assert!(app.notices.is_empty(), "{:?}", app.notices.text());
 
     // 剪切：粘贴时移过去，只移一次。
     app.cut_entries(std::slice::from_ref(&notes));
@@ -1453,7 +1397,7 @@ fn files_copied_in_a_remote_tree_are_pasted_there() {
     app.cut_entries(std::slice::from_ref(&moved));
     app.clipboard.unavailable = true;
     app.copy_entry(&root.join("src/main.rs"));
-    let notice = app.notice.text.take().unwrap();
+    let notice = app.notices.take_text().unwrap();
     assert!(notice.contains("无法写入系统剪贴板"), "{notice}");
     app.clipboard.unavailable = false;
     assert_eq!(app.clipboard_files(), std::slice::from_ref(&moved));
@@ -1469,7 +1413,7 @@ fn files_copied_in_a_remote_tree_are_pasted_there() {
     other.link.shared = std::rc::Rc::clone(&app.link.shared);
     other.clipboard.copied = app.clipboard.copied.clone();
     other.paste_into_tree();
-    let notice = other.notice.text.take().unwrap();
+    let notice = other.notices.take_text().unwrap();
     assert!(notice.contains("不同主机之间不能移动"), "{notice}");
     assert!(local.join("notes.txt").exists() && dir.join("into-cut/notes.txt").exists());
     assert!(app.link.shared.cut_files.borrow().is_empty());

@@ -66,6 +66,7 @@ preview-markdown-link-file-not-found = The linked file wasn’t found
 preview-markdown-link-open-failed = Couldn’t open the link: { $error }
 preview-markdown-cache-folder-invalid = Invalid cache folder
 preview-markdown-download-failed = Download failed
+preview-markdown-drop-restructures = Can’t move here: this would change the document structure
 
 ## Markdown table toolbar
 
@@ -119,6 +120,8 @@ preview-pdf-page = Page { $page } of { $total }
 preview-picture-zoom = Image zoom { $zoom }%
 preview-pdf-encrypted = Encrypted PDFs can’t be previewed
 preview-pdf-empty = The PDF has no pages
+preview-pdf-too-large = The file is too large
+preview-pdf-not-regular-file = Not a regular file
 preview-pdf-render-failed = The page couldn’t be rendered
 preview-pdf-render-failed-code = The page couldn’t be rendered (error { $code })
 latex-compiling = Compiling…
