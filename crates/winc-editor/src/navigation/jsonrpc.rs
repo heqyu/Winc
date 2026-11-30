@@ -99,7 +99,12 @@ impl Connection {
             .name("winc-jsonrpc".into())
             .spawn(move || read_loop(stdout, shared))
             .ok()?;
-        match call_with(&connection, "initialize", Json::Object(BTreeMap::new()), None) {
+        match call_with(
+            &connection,
+            "initialize",
+            Json::Object(BTreeMap::new()),
+            None,
+        ) {
             Some(_) => Some(connection),
             None => {
                 connection.shutdown();
@@ -137,7 +142,12 @@ impl Connection {
 ///
 /// 读线程把全部应答放进 `responses`；调用方按编号取走自己的。读线程结束（进程退出、输出
 /// 损坏）时 `closed` 变为真，各调用方从等待中醒来。
-fn call_with(connection: &Connection, method: &str, params: Json, timeout: Option<Duration>) -> Option<Json> {
+fn call_with(
+    connection: &Connection,
+    method: &str,
+    params: Json,
+    timeout: Option<Duration>,
+) -> Option<Json> {
     if connection.shared.closed.load(Ordering::Relaxed) {
         return None;
     }
@@ -200,7 +210,12 @@ fn read_loop(stdout: ChildStdout, shared: std::sync::Arc<Shared>) {
             .push(response);
     }
     shared.closed.store(true, Ordering::Relaxed);
-    if let Some(mut child) = shared.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(mut child) = shared
+        .child
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -262,4 +277,3 @@ fn parse_response(text: &str) -> Option<Response> {
 
 #[cfg(test)]
 mod tests;
-

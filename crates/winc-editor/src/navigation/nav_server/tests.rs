@@ -15,19 +15,22 @@ fn command_lines_are_split_on_spaces() {
 
 #[test]
 fn locations_are_parsed_from_lsp_results() {
-    let single = Json::Object(BTreeMap::from([(
-        "uri".into(),
-        Json::String("file:///C:/proj/main.lua".into()),
-    ), (
-        "range".into(),
-        Json::Object(BTreeMap::from([(
-            "start".into(),
-            Json::Object(BTreeMap::from([
-                ("line".into(), Json::Number(11.0)),
-                ("character".into(), Json::Number(2.0)),
-            ])),
-        )])),
-    )]));
+    let single = Json::Object(BTreeMap::from([
+        (
+            "uri".into(),
+            Json::String("file:///C:/proj/main.lua".into()),
+        ),
+        (
+            "range".into(),
+            Json::Object(BTreeMap::from([(
+                "start".into(),
+                Json::Object(BTreeMap::from([
+                    ("line".into(), Json::Number(11.0)),
+                    ("character".into(), Json::Number(2.0)),
+                ])),
+            )])),
+        ),
+    ]));
     // 单处位置也放进数组。
     assert_eq!(
         locations(&single),
@@ -38,18 +41,21 @@ fn locations_are_parsed_from_lsp_results() {
         }]
     );
     // 数组、null 与无法理解的字段。
-    assert_eq!(locations(&Json::Array(vec![single.clone(), single])), vec![
-        Location {
-            path: PathBuf::from("C:/proj/main.lua"),
-            line: 11,
-            character: 2
-        },
-        Location {
-            path: PathBuf::from("C:/proj/main.lua"),
-            line: 11,
-            character: 2
-        }
-    ]);
+    assert_eq!(
+        locations(&Json::Array(vec![single.clone(), single])),
+        vec![
+            Location {
+                path: PathBuf::from("C:/proj/main.lua"),
+                line: 11,
+                character: 2
+            },
+            Location {
+                path: PathBuf::from("C:/proj/main.lua"),
+                line: 11,
+                character: 2
+            }
+        ]
+    );
     assert!(locations(&Json::Null).is_empty());
     assert!(locations(&Json::String("elsewhere".into())).is_empty());
 }
