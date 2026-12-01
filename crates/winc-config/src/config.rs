@@ -383,6 +383,11 @@ pub struct Config {
     ///
     /// 没写的语言自动选择工具。
     pub fix_commands: BTreeMap<String, String>,
+    /// 各语言跳转定义和查找引用的外部程序命令，键是语言的 id。
+    ///
+    /// 命令经 JSON-RPC（LSP 风格的 Content-Length 分帧，标准输入输出）通讯；没写的语言
+    /// 用内置的启发式查找。
+    pub navigation_commands: BTreeMap<String, String>,
     /// 是否启用语言服务器模块（为打开的文件提供语言服务器），默认为否。
     pub lsp_enabled: Option<bool>,
     /// 是否为所有项目直接启动找到的语言服务器，不再询问，默认为否；为否时只直接启动用户为该

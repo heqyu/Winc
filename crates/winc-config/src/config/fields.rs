@@ -124,6 +124,7 @@ pub(super) const SECTIONS: &[(&str, &[Field])] = &[
     ("remote", REMOTE),
     ("keyboard", KEYBOARD),
     ("format", FORMAT),
+    ("navigation", NAVIGATION),
     ("lsp", LSP),
 ];
 
@@ -1195,6 +1196,17 @@ const LSP: &[Field] = &[
         write: |config| commands_json(&config.lsp_commands),
     },
 ];
+
+/// `navigation` 一节，只在项目配置（`.winc/config.json`）中生效。
+///
+/// 语言可以写 id 或状态栏上显示的名字（如 `lua`、`Lua`），统一存成 id。
+pub(super) const NAVIGATION: &[Field] = &[Field {
+    key: "commands",
+    read: |config, value, name, problems| {
+        read_commands(value, name, &mut config.navigation_commands, problems)
+    },
+    write: |config| commands_json(&config.navigation_commands),
+}];
 
 /// 在 `fields` 中找键名为 `key` 的一项。
 pub(super) fn find<'a>(fields: &'a [Field], key: &str) -> Option<&'a Field> {
