@@ -31,6 +31,26 @@ macro_rules! bool_field {
     };
 }
 
+/// 自动配对开关的读写规则，按字符组分别保存。
+macro_rules! auto_pair_field {
+    ($group:ident) => {
+        Field {
+            key: AutoPair::$group.keys().0,
+            read: |config, value, name, problems| {
+                config
+                    .auto_pairs
+                    .set(AutoPair::$group, read_bool(value, name, problems));
+            },
+            write: |config| {
+                config
+                    .auto_pairs
+                    .configured(AutoPair::$group)
+                    .map(Json::Bool)
+            },
+        }
+    };
+}
+
 /// 字符串设置的 [`Field`]：键名和 [`Config`] 中对应的字段，读入规则见 [`read_string`]。
 macro_rules! string_field {
     ($key:literal, $field:ident) => {
@@ -104,7 +124,7 @@ pub(super) const SECTIONS: &[(&str, &[Field])] = &[
     ("remote", REMOTE),
     ("keyboard", KEYBOARD),
     ("format", FORMAT),
-    ("navigation", NAVIGATION),
+    ("lsp", LSP),
 ];
 
 /// 顶层的单值设置，写在各节之后。
@@ -281,12 +301,38 @@ const EDITOR: &[Field] = &[
     },
     bool_field!("stickyScroll", sticky_scroll),
     bool_field!("dragAndDrop", drag_and_drop),
+    auto_pair_field!(Parentheses),
+    auto_pair_field!(SquareBrackets),
+    auto_pair_field!(Braces),
+    auto_pair_field!(DoubleQuotes),
+    auto_pair_field!(SingleQuotes),
+    auto_pair_field!(Backticks),
+    auto_pair_field!(Cjk),
     bool_field!("wordWrap", word_wrap),
     bool_field!("alignColumns", align_columns),
     bool_field!("wholeLines", whole_lines),
     bool_field!("minimap", minimap),
     bool_field!("markUnsavedChanges", mark_unsaved_changes),
     bool_field!("renderLineEndings", render_line_endings),
+    Field {
+        key: "bracketPairGuides",
+        read: |config, value, name, problems| {
+            config.bracket_pair_guides = read_bracket_guides(value, name, problems);
+        },
+        write: |config| config.bracket_pair_guides.map(bracket_guides_json),
+    },
+    Field {
+        key: "bracketPairGuidesHorizontal",
+        read: |config, value, name, problems| {
+            config.bracket_pair_guides_horizontal = read_bracket_guides(value, name, problems);
+        },
+        write: |config| {
+            config
+                .bracket_pair_guides_horizontal
+                .map(bracket_guides_json)
+        },
+    },
+    bool_field!("highlightActiveBracketPair", highlight_active_bracket_pair),
     bool_field!("smoothScrolling", smooth_scrolling),
     Field {
         key: "smoothCaretMovement",
@@ -309,6 +355,7 @@ const EDITOR: &[Field] = &[
             config.render_whitespace = match value.as_str() {
                 Some("none") => Some(RenderWhitespace::None),
                 Some("selection") => Some(RenderWhitespace::Selection),
+                Some("leading") => Some(RenderWhitespace::Leading),
                 Some("trailing") => Some(RenderWhitespace::Trailing),
                 Some("all") => Some(RenderWhitespace::All),
                 _ => {
@@ -321,6 +368,7 @@ const EDITOR: &[Field] = &[
             let value = match config.render_whitespace? {
                 RenderWhitespace::None => "none",
                 RenderWhitespace::Selection => "selection",
+                RenderWhitespace::Leading => "leading",
                 RenderWhitespace::Trailing => "trailing",
                 RenderWhitespace::All => "all",
             };
@@ -1135,16 +1183,18 @@ pub(super) const FORMAT: &[Field] = &[
     },
 ];
 
-/// `navigation` 一节，只在项目配置（`.winc/config.json`）中生效。
-///
-/// 语言可以写 id 或状态栏上显示的名字（如 `lua`、`Lua`），统一存成 id。
-pub(super) const NAVIGATION: &[Field] = &[Field {
-    key: "commands",
-    read: |config, value, name, problems| {
-        read_commands(value, name, &mut config.navigation_commands, problems)
+/// 语言服务器的用户配置，命令按语言标识保存。
+const LSP: &[Field] = &[
+    bool_field!("enabled", lsp_enabled),
+    bool_field!("autoStart", lsp_auto_start),
+    Field {
+        key: "commands",
+        read: |config, value, name, problems| {
+            read_commands(value, name, &mut config.lsp_commands, problems)
+        },
+        write: |config| commands_json(&config.lsp_commands),
     },
-    write: |config| commands_json(&config.navigation_commands),
-}];
+];
 
 /// 在 `fields` 中找键名为 `key` 的一项。
 pub(super) fn find<'a>(fields: &'a [Field], key: &str) -> Option<&'a Field> {
@@ -1305,4 +1355,30 @@ fn read_number(
     }
 
     Some(number as f32)
+}
+
+/// 读取三态的括号对引导线设置：`false`、`true` 或 `"active"`。
+fn read_bracket_guides(
+    value: &Json,
+    name: &str,
+    problems: &mut Vec<String>,
+) -> Option<BracketGuides> {
+    match value {
+        Json::Bool(false) => Some(BracketGuides::Off),
+        Json::Bool(true) => Some(BracketGuides::All),
+        Json::String(text) if text == "active" => Some(BracketGuides::Active),
+        _ => {
+            problems.push(t!("config-bracket-guides-invalid", name = name));
+            None
+        }
+    }
+}
+
+/// 把三态的括号对引导线设置写回配置。
+fn bracket_guides_json(guides: BracketGuides) -> Json {
+    match guides {
+        BracketGuides::Off => Json::Bool(false),
+        BracketGuides::Active => Json::String("active".to_owned()),
+        BracketGuides::All => Json::Bool(true),
+    }
 }
