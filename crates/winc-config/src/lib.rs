@@ -16,10 +16,10 @@ mod version;
 
 pub use commit_links::{CommitLink, commit_link_url, commit_links_path, load_commit_links};
 pub use config::{
-    AiProtocol, AutoSave, BackgroundFit, Backup, Config, CursorStyle, FolderDrop, Imported,
-    LogPlacement, OptionAsMeta, PullMode, RenderWhitespace, Saved, SearchStyle, SmoothCaret,
-    TerminalRightClick, TextWidth, ThemeChoice, VimClipboard, VimMapMode, VimMapping, WorktreeOpen,
-    config_path, export_config, import_config, themes_dir,
+    AiProtocol, AutoPair, AutoPairs, AutoSave, BackgroundFit, Backup, BracketGuides, Config,
+    CursorStyle, FolderDrop, Imported, LogPlacement, OptionAsMeta, PullMode, RenderWhitespace,
+    Saved, SearchStyle, SmoothCaret, TerminalRightClick, TextWidth, ThemeChoice, VimClipboard,
+    VimMapMode, VimMapping, WorktreeOpen, config_path, export_config, import_config, themes_dir,
 };
 pub use font::{FontRequest, font_list, resolve_font, resolve_font_list};
 pub use json::Json;
