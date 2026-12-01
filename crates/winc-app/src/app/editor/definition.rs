@@ -699,6 +699,7 @@ impl App {
                     relative: location.path.display().to_string(),
                     line: location.line,
                     col: Some(character),
+                    protocol_range: None,
                     preview: preview.unwrap_or_default(),
                     marks: Vec::new(),
                 }
@@ -733,6 +734,7 @@ impl App {
                     relative: String::new(),
                     line: place.line,
                     col: None,
+                    protocol_range: None,
                     preview: String::new(),
                     marks: Vec::new(),
                 };
