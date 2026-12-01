@@ -917,7 +917,22 @@ impl App {
                     })
                     .collect();
                 let actions = self.log_commit_actions(oid, in_log);
-                log_commit_menu(actions, &self.current_branch_label(), branches, &tags)
+                // 说明带有 `--bug=`、`--story=` 等前缀时：菜单开头是「打开对应的网页」。
+                // 规则文件与执行时读同一个仓库的：日志的菜单在日志所在的仓库，提交历史的在
+                // 当前仓库（见 `App::run_log_commit_command`）。
+                let root = match in_log {
+                    true => self.active_log_root(),
+                    false => self.git.root.as_deref(),
+                };
+                let subject = commit.as_ref().map_or("", |c| c.subject.as_str());
+                let links = self.commit_link_hits(root, subject);
+                log_commit_menu(
+                    actions,
+                    &self.current_branch_label(),
+                    branches,
+                    &tags,
+                    &links,
+                )
             }
             MenuTarget::LogColumns => self.log_columns_menu(),
             MenuTarget::LogDate | MenuTarget::LogPath | MenuTarget::LogAuthor => {

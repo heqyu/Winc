@@ -319,7 +319,7 @@ fn a_tag_on_a_commit_can_still_copy_its_name_while_git_is_busy() {
         changes: false,
         in_log: true,
     };
-    let menu = log_commit_menu(actions, "main", Vec::new(), &["v1"]);
+    let menu = log_commit_menu(actions, "main", Vec::new(), &["v1"], &[]);
     let tag = menu.iter().find_map(|entry| match entry {
         MenuEntry::Submenu(_, items)
             if matches!(
@@ -336,4 +336,31 @@ fn a_tag_on_a_commit_can_still_copy_its_name_while_git_is_busy() {
         .collect();
     let copy = MenuEntry::Item(MenuCommand::LogTag(TagOp::CopyName, 0), true);
     assert_eq!(enabled, [&copy]);
+}
+
+#[test]
+fn a_commit_matching_a_link_rule_opens_its_web_page() {
+    let actions = CommitActions {
+        enabled: true,
+        undo: false,
+        push: false,
+        on_head: None,
+        child: false,
+        parent: false,
+        changes: false,
+        in_log: true,
+    };
+    // 说明匹配到提交链接规则时：菜单的第一项是「打开对应的网页」，其后是分隔线。
+    let menu = log_commit_menu(actions, "main", Vec::new(), &[], &[2]);
+    assert_eq!(
+        menu.first(),
+        Some(&MenuEntry::Item(MenuCommand::CommitLink(2), true))
+    );
+    assert!(matches!(menu.get(1), Some(MenuEntry::Separator)));
+    // 没有匹配的规则时（普通提交）：没有这一项，菜单与原来的相同。
+    let menu = log_commit_menu(actions, "main", Vec::new(), &[], &[]);
+    assert!(!menu
+        .iter()
+        .any(|entry| matches!(entry, MenuEntry::Item(MenuCommand::CommitLink(_), _))));
+    assert!(matches!(menu.first(), Some(MenuEntry::Item(MenuCommand::LogCopyOid, _))));
 }

@@ -182,9 +182,9 @@ fn a_commit_menu_lists_its_branches_and_tags() {
             .map(|n| ((*n).to_owned(), Vec::new()))
             .collect()
     };
-    let menu = log_commit_menu(all, "main", refs(&["main", "dev"]), &["v1"]);
+    let menu = log_commit_menu(all, "main", refs(&["main", "dev"]), &["v1"], &[]);
     assert_eq!(titles(&menu), ["分支「main」", "分支「dev」", "标签「v1」"]);
-    let menu = log_commit_menu(all, "main", refs(&["a", "b", "c"]), &["v1", "v2"]);
+    let menu = log_commit_menu(all, "main", refs(&["a", "b", "c"]), &["v1", "v2"], &[]);
     assert_eq!(titles(&menu), ["分支", "标签"]);
     let grouped = menu.iter().find_map(|entry| match entry {
         MenuEntry::Submenu(title, items) if title == "分支" => Some(items),
