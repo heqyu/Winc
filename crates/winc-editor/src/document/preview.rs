@@ -199,6 +199,8 @@ impl Document {
         view.state = match result {
             Ok(table) => {
                 view.sheet = view.sheet.min(table.sheets.len().saturating_sub(1));
+                // 行号是新一版表格里的：之前的过滤条件不再成立，清掉；冻结只钉住位置，保留。
+                view.filters.clear();
                 TableState::Ready(Arc::new(table))
             }
             Err(reason) => TableState::Failed(reason),

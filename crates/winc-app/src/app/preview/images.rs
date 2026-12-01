@@ -183,6 +183,8 @@ impl App {
         self.sync_latex_pdf();
         self.advance_picture_view();
         self.advance_tables();
+        self.advance_filters();
+        self.advance_filter_values();
         self.sync_table_split();
         let Some(doc) = self.editor.active() else {
             return;
@@ -348,6 +350,8 @@ impl App {
         self.poll_markdown();
         self.poll_pdf();
         self.poll_tables();
+        self.poll_filters();
+        self.poll_filter_values();
         self.poll_wallpaper();
     }
 

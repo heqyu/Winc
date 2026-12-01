@@ -85,6 +85,15 @@ preview-table-no-sheets = 工作簿中无可显示的工作表
 preview-table-empty = 此工作表为空
 preview-table-truncated = 表格过大，仅显示前一部分
 preview-table-sheet = 工作表 { $number }
+preview-table-filter-search = 搜索
+preview-table-filter-clear = 清除筛选
+preview-table-filter-all = 全选
+preview-table-filter-blank = （空白）
+preview-table-filter-values = 仅列出前 { $count } 项
+preview-table-search-placeholder = 在全部列中搜索
+preview-table-search-matches = { $shown } / { $total } 行
+preview-table-freeze = 冻结首行
+preview-table-unfreeze = 取消冻结
 
 ## 在浏览器中打开
 preview-browser-open = 在浏览器中打开

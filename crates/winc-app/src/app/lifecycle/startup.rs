@@ -114,6 +114,7 @@ impl App {
                 picture_view: Default::default(),
                 images: preview::images::ImageJobs::default(),
                 tables: preview::tables::TableJobs::default(),
+                filters: preview::tables::FilterJobs::default(),
                 table_layout: Default::default(),
                 split: preview::images::SplitPreview::default(),
                 markdown: preview::markdown::MarkdownPreview::default(),

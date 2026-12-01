@@ -411,3 +411,21 @@ fn flipped_colors_go_all_the_way() {
     assert!(contrast(Color::hex(0xFFFFFF), blue) < 3.0);
     assert_eq!(readable(white, blue, 3.0), Color::hex(0x000000));
 }
+
+/// 冻结首行的底色在每套配色下都与编辑区底色有可感知的差别（每通道至少 2%），不与悬停、
+/// 行号栏同色；钉住行上的正文对比度仍远高于 WCAG AA 的 4.5:1。
+#[test]
+fn frozen_row_is_a_distinct_band_in_every_theme() {
+    let themes = Themes::built_in();
+    let channel = |a: Color, b: Color| {
+        (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs())
+    };
+    for theme in themes.list(false).iter().chain(themes.list(true)) {
+        let p = &theme.palette;
+        assert!(channel(p.frozen_row, p.editor_bg) >= 0.02, "{}", theme.id);
+        assert_ne!(p.frozen_row, p.hover, "{}", theme.id);
+        assert_ne!(p.frozen_row, p.sidebar_bg, "{}", theme.id);
+        let ratio = contrast(p.text, p.frozen_row);
+        assert!(ratio >= 5.5, "{} frozen row text: {ratio:.2}", theme.id);
+    }
+}

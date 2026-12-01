@@ -5,6 +5,7 @@
 //! 只取每个单元格显示的文字，不读公式、样式和图表；数字按单元格的格式写成日期、时间或百分比，
 //! 其余按常规格式。行数、列数超过 `MAX_ROWS`、`MAX_COLUMNS` 的部分不读，工作表记下被截断。
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 mod source;
@@ -273,12 +274,24 @@ impl Sheet {
     /// 只有一格、或者正好是一个合并区域时就是该格的文字。多格时，含制表符、换行或双引号的格用
     /// 双引号括起，其中的双引号写两遍；合并区域中左上角以外的格为空。
     pub fn copy_text(&self, area: Area) -> String {
+        self.copy_text_if(area, &|_| true)
+    }
+
+    /// 同 [`Sheet::copy_text`]，但只复制 `keep` 返回真的行：过滤后复制时跳过隐藏的行。
+    pub fn copy_text_if(&self, area: Area, keep: &dyn Fn(usize) -> bool) -> String {
         let single = area.top == area.bottom && area.left == area.right;
         if single || self.merges.contains(&area) {
-            return self.cell(area.top, area.left).to_owned();
+            return if keep(area.top) {
+                self.cell(area.top, area.left).to_owned()
+            } else {
+                String::new()
+            };
         }
         let mut out = String::new();
         for row in area.top..=area.bottom {
+            if !keep(row) {
+                continue;
+            }
             for column in area.left..=area.right {
                 if column > area.left {
                     out.push('\t');
@@ -302,6 +315,63 @@ impl Sheet {
         let span = self.span(row);
         let cell = span.start.checked_add(column).filter(|i| *i < span.end);
         cell.map_or("", |i| self.text_at(i))
+    }
+
+    /// 返回过滤后显示的行（源行号，升序）。
+    ///
+    /// `columns` 中每列的单元格文字都要包含对应的查询文字，`values` 中每列的单元格文字都要
+    /// 在对应的值集合里，并且任一单元格包含 `global`；文字不分大小写。条件都为空时返回全部
+    /// 的行；因此调用前先用别的方式判断有没有条件，行数很大时避免整份拷贝。
+    pub fn filtered(
+        &self,
+        columns: &BTreeMap<usize, String>,
+        values: &BTreeMap<usize, HashSet<String>>,
+        global: &str,
+    ) -> Vec<usize> {
+        let columns: BTreeMap<usize, String> = (columns.iter())
+            .filter(|(_, query)| !query.is_empty())
+            .map(|(&column, query)| (column, query.to_lowercase()))
+            .collect();
+        let global = global.to_lowercase();
+        if columns.is_empty() && values.is_empty() && global.is_empty() {
+            return (0..self.row_count()).collect();
+        }
+        let mut out = Vec::new();
+        for row in 0..self.row_count() {
+            let kept = columns
+                .iter()
+                .all(|(&column, query)| contains_folded(self.cell(row, column), query))
+                && values
+                    .iter()
+                    .all(|(&column, kept)| kept.contains(self.cell(row, column)))
+                && (global.is_empty()
+                    || self.row(row).any(|cell| contains_folded(cell, &global)));
+            if kept {
+                out.push(row);
+            }
+        }
+        out
+    }
+
+    /// 返回第 `column` 列在 `rows`（源行号，升序；`None` 为全部行）中出现过的值，按字典序
+    /// 排序、去重；超过 `max` 个时只保留前 `max` 个，第二个返回值为真。
+    pub fn unique_values(
+        &self,
+        column: usize,
+        rows: Option<&[usize]>,
+        max: usize,
+    ) -> (Vec<String>, bool) {
+        let mut found = std::collections::BTreeSet::new();
+        let mut each = |row: usize| -> bool {
+            found.insert(self.cell(row, column).to_owned());
+            found.len() <= max
+        };
+        let capped = match rows {
+            Some(rows) => rows.iter().all(|&row| each(row)),
+            None => (0..self.row_count()).all(each),
+        };
+        // 截断时 `found` 可能多收了一个：只留前 `max` 个。
+        (found.into_iter().take(max).collect(), !capped)
     }
 }
 
@@ -597,6 +667,28 @@ pub fn column_name(index: usize) -> String {
     }
     name.reverse();
     String::from_utf8(name).unwrap_or_default()
+}
+
+/// `haystack` 是否包含小写化后的 `needle`（不分大小写）。
+///
+/// `needle` 全为 ASCII 时不分配内存逐字节比对：多字节字符的每个字节都不小于 0x80，ASCII 的
+/// `needle` 只能匹配到完整的 ASCII 段上。`needle` 小写化后与原样相同（汉字等没有大小写的文字）
+/// 时按原样查找，同样不分配内存。
+fn contains_folded(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.is_ascii() {
+        let (haystack, needle) = (haystack.as_bytes(), needle.as_bytes());
+        return haystack.windows(needle.len()).any(|at| at.eq_ignore_ascii_case(needle));
+    }
+    match haystack.contains(needle) {
+        true => true,
+        false => {
+            let lowered = needle.to_lowercase();
+            lowered != needle && haystack.to_lowercase().contains(&lowered)
+        }
+    }
 }
 
 #[cfg(test)]
