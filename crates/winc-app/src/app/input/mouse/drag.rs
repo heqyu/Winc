@@ -495,6 +495,7 @@ impl App {
             Drag::MarkdownBlock => self.drag_markdown_block(y),
             Drag::ImageResize => self.drag_image_resize(x),
             Drag::TableCells => self.drag_table(x, y),
+            Drag::TableBar { grab } => self.drag_table_bar(x, grab),
             Drag::Field => {
                 if let Some(field) = self.focused_field() {
                     let pos = field.view.position_at_point(x, y);

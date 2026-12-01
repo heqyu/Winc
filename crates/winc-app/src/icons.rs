@@ -517,6 +517,13 @@ pub fn search(frame: &mut Frame<'_>, center: (f32, f32), scale: f32, color: Colo
     draw(frame, Icon::Search, center, extent, STROKE, color, clip);
 }
 
+/// 绘制小号图钉图标，约 9×10：线条风格，钉住的可视位置。
+///
+/// 表格左上角冻结首行的按钮使用该图标；冻结时按钮用强调色画。
+pub fn push_pin(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::Pin, center, 9.5, GLYPH_STROKE, color, clip);
+}
+
 /// 绘制 Git 图标，约 14×14：线条风格，一条主干、两个提交、一道四分之一圆弧，笔宽 `STROKE`，
 /// 提交圆环内不铺底色，与 `files`、`search` 等顶栏图标风格一致。
 ///

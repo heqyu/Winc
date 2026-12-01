@@ -647,3 +647,92 @@ fn merge_lookup_cost() {
     eprintln!("1000 行 × 200 列：{:?}，命中 {found}", start.elapsed());
     assert_eq!(found, 1000 * 8);
 }
+
+/// 过滤：各列包含的查询文字与全局的查询文字都不分大小写，显示的行是升序的源行号。
+#[test]
+fn rows_are_filtered_by_columns_and_globals() {
+    use std::collections::BTreeMap;
+    let text = "\
+Name,City,Count
+Alice,Beijing,3
+bob,Shanghai,12
+Carol,beijing,7
+dave,,4
+Eve,Shenzhen,12
+";
+    let sheet = read_delimited(text, false);
+
+    // 按列：不分大小写。
+    let columns = BTreeMap::from([(1usize, "BEI".to_owned())]);
+    assert_eq!(sheet.filtered(&columns, &Default::default(), ""), [1, 3]);
+    // 数字也按文字匹配。
+    let columns = BTreeMap::from([(2usize, "12".to_owned())]);
+    assert_eq!(sheet.filtered(&columns, &Default::default(), ""), [2, 5]);
+    // 全局：任一单元格包含即显示。
+    assert_eq!(sheet.filtered(&Default::default(), &Default::default(), "SHANGHAI"), [2]);
+    // 列与全局同时生效。
+    let columns = BTreeMap::from([(0usize, "e".to_owned())]);
+    assert_eq!(sheet.filtered(&columns, &Default::default(), "12"), [5]);
+    // 空格开头的查询按原文匹配。
+    let columns = BTreeMap::from([(1usize, "sh".to_owned())]);
+    assert_eq!(sheet.filtered(&columns, &Default::default(), ""), [2, 5]);
+    // 没有条件时返回全部行。
+    let all = sheet.filtered(&Default::default(), &Default::default(), "");
+    assert_eq!(all, (0..sheet.row_count()).collect::<Vec<_>>());
+}
+
+/// 过滤：勾选的值按整格文字精确匹配，与查询文字同时生效。
+#[test]
+fn rows_are_filtered_by_picked_values() {
+    use std::collections::{BTreeMap, HashSet};
+    let text = "A,B\none,1\ntwo,2\none,3\ntwo,4\n";
+    let sheet = read_delimited(text, false);
+    let values = BTreeMap::from([(0usize, HashSet::from(["one".to_owned()]))]);
+    assert_eq!(sheet.filtered(&Default::default(), &values, ""), [1, 3]);
+    // 空字符串也是值：（空白）的行。
+    let text = "A\nx\n\ny\n";
+    let sheet = read_delimited(text, false);
+    let values = BTreeMap::from([(0usize, HashSet::from([String::new()]))]);
+    assert_eq!(sheet.filtered(&Default::default(), &values, ""), [2]);
+    // 值与查询文字同时生效。
+    let text = "A,B\none,1\ntwo,2\none,3\n";
+    let sheet = read_delimited(text, false);
+    let values = BTreeMap::from([(0usize, HashSet::from(["one".to_owned(), "two".to_owned()]))]);
+    let columns = BTreeMap::from([(1usize, "3".to_owned())]);
+    assert_eq!(sheet.filtered(&columns, &values, ""), [3]);
+}
+
+/// 列的唯一值：按字典序去重排序，超过上限时截断并记下。
+#[test]
+fn unique_values_are_sorted_and_capped() {
+    let text = "A\nb\na\nb\nc\n\na\n";
+    let sheet = read_delimited(text, false);
+    let (values, capped) = sheet.unique_values(0, None, 10);
+    assert_eq!(values, ["", "A", "a", "b", "c"]);
+    assert!(!capped);
+    // 只统计给出的行。
+    let (values, capped) = sheet.unique_values(0, Some(&[1, 2]), 10);
+    assert_eq!(values, ["a", "b"]);
+    assert!(!capped);
+    // 超过上限：只留前几个，记下截断。
+    let (values, capped) = sheet.unique_values(0, None, 2);
+    assert_eq!(values, ["A", "a"]);
+    assert!(capped);
+}
+
+/// 复制过滤后的选区：隐藏的行不复制。
+#[test]
+fn copying_skips_rows_kept_out_by_the_filter() {
+    use std::collections::HashSet;
+    let text = "A,B\n1,2\n3,4\n5,6\n7,8\n";
+    let sheet = read_delimited(text, false);
+    let area = Area::spanning((0, 0), (4, 1));
+    assert_eq!(sheet.copy_text(area), "A\tB\n1\t2\n3\t4\n5\t6\n7\t8\n");
+    let visible = HashSet::from([0usize, 2usize, 4usize]);
+    assert_eq!(
+        sheet.copy_text_if(area, &|row| visible.contains(&row)),
+        "A\tB\n3\t4\n7\t8\n"
+    );
+    // 整个区域都隐藏时复制不出内容。
+    assert_eq!(sheet.copy_text_if(area, &|_| false), "");
+}

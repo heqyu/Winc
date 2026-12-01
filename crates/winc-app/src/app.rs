@@ -482,6 +482,10 @@ pub enum Focus {
     GitPanel,
     /// 功能对话框（新建工作树）里的输入框。
     Dialog,
+    /// 表格预览中打开的列过滤下拉的搜索输入框。
+    TableFilter,
+    /// 表格预览上方的全局搜索输入框。
+    TableSearch,
 }
 
 impl Focus {
@@ -584,6 +588,11 @@ enum Drag {
     ImageResize,
     /// 在表格中拖选单元格（`App::drag_table`）。
     TableCells,
+    /// 拖动表格底部工作表标签栏的滚动指示条；`grab` 是按下处相对滑块起点的横坐标
+    /// （`App::drag_table_bar`）。
+    TableBar {
+        grab: f32,
+    },
     /// 拖动图片预览中的图片（`App::drag_picture`）；`at` 是上一次的鼠标位置（窗口坐标）。
     Picture {
         at: (f32, f32),

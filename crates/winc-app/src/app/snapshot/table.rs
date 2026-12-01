@@ -814,3 +814,349 @@ fn large_csv_files_open_as_whole_tables() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 列头的过滤按钮打开下拉，按文字过滤该列：显示的行减少，行号还是源行号，键盘跳过隐藏的
+/// 行，复制不带隐藏的行，清除后恢复。
+#[test]
+fn tables_are_filtered_by_the_column_popup() {
+    use winit::keyboard::NamedKey::*;
+
+    let dir = search_folder("table-filter");
+    let path = dir.join("销售.xlsx");
+    std::fs::write(&path, workbook(30, "备注")).unwrap();
+    let mut app = app_with(&path, false);
+    app.wait_for_tables();
+    assert_eq!(app.preview.table_layout.size.0, 30);
+
+    // 点列头的漏斗：打开下拉，键盘到输入框，值列表在后台统计。
+    let (_, button) = app.preview.table_layout.filter_buttons[0];
+    click(&mut app, (button.x + button.w / 2.0, button.y + button.h / 2.0));
+    assert!(app.preview.table_layout.popup.is_some());
+    assert_eq!(app.focus, crate::app::Focus::TableFilter);
+    app.wait_for_filters();
+    let shown = {
+        let popup = app.preview.table_layout.popup.as_ref().unwrap();
+        assert!(!popup.shown.is_empty(), "值列表统计好了");
+        popup.shown.clone()
+    };
+
+    // 输入查询文字：该列包含它的行才显示。「城市 3」匹配 城市 3 和 城市 30。
+    {
+        let popup = app.preview.table_layout.popup.as_mut().unwrap();
+        popup.field.set_text("城市 3");
+    }
+    app.filter_popup_query_changed();
+    app.wait_for_filters();
+    assert_eq!(app.preview.table_layout.size.0, 2);
+
+    // 下拉里的「清除筛选」恢复全部行。
+    let clear = app
+        .preview
+        .table_layout
+        .popup
+        .as_ref()
+        .unwrap()
+        .clear
+        .expect("该列有条件，有清除筛选");
+    click(&mut app, (clear.x + clear.w / 2.0, clear.y + clear.h / 2.0));
+    app.wait_for_filters();
+    assert_eq!(app.preview.table_layout.size.0, 30);
+    assert_eq!(shown.len(), 30, "工作簿的数据行是 城市 2 到 城市 30");
+
+    // 重新按「城市 3」过滤，关掉下拉：隐藏的行不占位置，键盘在显示的行之间走。
+    let (_, button) = app.preview.table_layout.filter_buttons[0];
+    click(&mut app, (button.x + button.w / 2.0, button.y + button.h / 2.0));
+    {
+        let popup = app.preview.table_layout.popup.as_mut().unwrap();
+        popup.field.set_text("城市 3");
+    }
+    app.filter_popup_query_changed();
+    app.wait_for_filters();
+    assert_eq!(app.preview.table_layout.size.0, 2);
+    app.close_filter_popup();
+
+    // 当前格是源行 0（表头，被隐藏）：下一步是第一个显示的行（源行 29），再往上到源行 2。
+    table_key(&mut app, ArrowDown, false);
+        assert_eq!(selection(&app).1, (29, 0));
+    table_key(&mut app, ArrowUp, false);
+    assert_eq!(selection(&app).1, (2, 0));
+
+    // 复制选区：隐藏的行不在其中。
+    app.run_action(crate::keymap::Action::SelectAll);
+    app.copy(false);
+    let copied = app.clipboard.copied.clone().unwrap();
+    assert_eq!(copied.lines().count(), 2, "{copied}");
+    assert!(copied.contains("城市 3\t30") && copied.contains("城市 30\t300"), "{copied}");
+
+    // 点在下拉面板外面（表格的格子上）：下拉关闭，键盘交回表格。
+    click(&mut app, (button.x + button.w / 2.0, button.y + button.h / 2.0));
+    assert!(app.preview.table_layout.popup.is_some());
+    let body = app.preview.table_layout.body;
+    click(&mut app, (body.x + body.w / 2.0, body.y + body.h / 2.0));
+    assert!(app.preview.table_layout.popup.is_none());
+    assert_eq!(app.focus, crate::app::Focus::Editor);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 过滤下拉里勾选值：只显示勾选的值所在的行，全选恢复。
+#[test]
+fn the_column_popup_picks_values() {
+    let dir = search_folder("table-filter-values");
+    let path = dir.join("销售.xlsx");
+    std::fs::write(&path, workbook(6, "备注")).unwrap();
+    let mut app = app_with(&path, false);
+    app.wait_for_tables();
+
+    let (_, button) = app.preview.table_layout.filter_buttons[0];
+    click(&mut app, (button.x + button.w / 2.0, button.y + button.h / 2.0));
+    app.wait_for_filters();
+    let popup = app.preview.table_layout.popup.as_ref().unwrap();
+    let all = popup.all.expect("有值列表就有全选");
+    let (city_row, city_rect) = popup
+        .rows
+        .iter()
+        .find(|(value, _)| value == "城市 3")
+        .expect("值列表里有城市 3")
+        .clone();
+    let _ = city_row;
+
+    // 取消勾选「城市 3」：它所在的行隐藏。
+    click(&mut app, (city_rect.x + city_rect.w / 2.0, city_rect.y + city_rect.h / 2.0));
+    app.wait_for_filters();
+    assert_eq!(app.preview.table_layout.size.0, 5);
+
+    // 勾回「城市 3」：全部值的勾选集与全选等价，条件清掉。
+    click(&mut app, (city_rect.x + city_rect.w / 2.0, city_rect.y + city_rect.h / 2.0));
+    app.wait_for_filters();
+    assert_eq!(app.preview.table_layout.size.0, 6);
+
+    // 「全选」：取消勾选显示中的全部，再勾回。
+    click(&mut app, (all.x + all.w / 2.0, all.y + all.h / 2.0));
+    app.wait_for_filters();
+    assert_eq!(app.preview.table_layout.size.0, 0);
+    let all = app.preview.table_layout.popup.as_ref().unwrap().all.unwrap();
+    click(&mut app, (all.x + all.w / 2.0, all.y + all.h / 2.0));
+    app.wait_for_filters();
+    assert_eq!(app.preview.table_layout.size.0, 6);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ⌘F 打开顶部的全局搜索条：任一单元格包含查询文字的行显示，关闭时清掉。
+#[test]
+fn the_table_search_bar_filters_every_column() {
+    let dir = search_folder("table-search");
+    let path = dir.join("销售.xlsx");
+    std::fs::write(&path, workbook(30, "备注")).unwrap();
+    let mut app = app_with(&path, false);
+    app.wait_for_tables();
+
+    // ⌘F 打开搜索条，键盘到输入框：快捷键走动作处理，表格持有键盘时归表格。
+    app.run_action(crate::keymap::Action::Find);
+    assert!(app.preview.table_layout.search_bar.is_some());
+    assert_eq!(app.focus, crate::app::Focus::TableSearch);
+    paint(&mut app);
+
+    // 输入查询文字：第二列的数字也搜得到。
+    {
+        let bar = app.preview.table_layout.search_bar.as_mut().unwrap();
+        bar.field.set_text("250");
+    }
+    app.table_search_changed();
+    app.wait_for_filters();
+    assert_eq!(app.preview.table_layout.size.0, 1);
+
+    // 点在表格里不打断搜索；关闭按钮清掉查询文字并恢复全部行。
+    let body = app.preview.table_layout.body;
+    click(&mut app, (body.x + 20.0, body.y + 8.0));
+    assert_eq!(app.preview.table_layout.size.0, 1);
+    let close = app.preview.table_layout.search_bar.as_ref().unwrap().close;
+    click(&mut app, (close.x + close.w / 2.0, close.y + close.h / 2.0));
+    app.wait_for_filters();
+    assert!(app.preview.table_layout.search_bar.is_none());
+    assert_eq!(app.preview.table_layout.size.0, 30);
+    assert_eq!(
+        app.editor
+            .active()
+            .unwrap()
+            .table
+            .as_deref()
+            .unwrap()
+            .filter(0)
+            .map(|f| f.global.clone()),
+        Some(String::new())
+    );
+    // 换工作表后搜索条属于原来那张：不再显示，条件也是各表各的。
+    app.run_action(crate::keymap::Action::Find);
+    {
+        let bar = app.preview.table_layout.search_bar.as_mut().unwrap();
+        bar.field.set_text("第二版");
+    }
+    app.table_search_changed();
+    app.wait_for_filters();
+    let tab = app.preview.table_layout.sheets[1];
+    click(&mut app, (tab.x + tab.w / 2.0, tab.y + tab.h / 2.0));
+    paint(&mut app);
+    assert!(app.preview.table_layout.search_bar.is_none());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 角格的图钉冻结第一个可见的行：滚动时它钉在列名下面，行号还是源行号。
+#[test]
+fn the_first_row_freezes_under_the_header() {
+    use winit::keyboard::{Key, NamedKey};
+
+    let dir = search_folder("table-freeze");
+    let path = dir.join("销售.xlsx");
+    std::fs::write(&path, workbook(300, "备注")).unwrap();
+    let mut app = app_with(&path, false);
+    app.wait_for_tables();
+    let max = app.preview.table_layout.max_scroll.1;
+
+    // 点角格的图钉：冻结；再点一下：取消。
+    let pin = app.preview.table_layout.freeze_button.expect("有单元格就有图钉");
+    click(&mut app, (pin.x + pin.w / 2.0, pin.y + pin.h / 2.0));
+    assert!(
+        app.editor
+            .active()
+            .unwrap()
+            .table
+            .as_deref()
+            .unwrap()
+            .frozen
+    );
+    click(&mut app, (pin.x + pin.w / 2.0, pin.y + pin.h / 2.0));
+    assert!(
+        !app
+            .editor
+            .active()
+            .unwrap()
+            .table
+            .as_deref()
+            .unwrap()
+            .frozen
+    );
+    click(&mut app, (pin.x + pin.w / 2.0, pin.y + pin.h / 2.0));
+
+    // 钉住的首行真的画了出来：钉住区铺的是冻结行的色带，格与格之间也是色带色
+    // （回归：钉住区一度整行空白）。
+    paint(&mut app);
+    let body = app.preview.table_layout.body;
+    let row_h = app.preview.table_layout.row_h;
+    let band = app.palette.frozen_row;
+    let mut ink = false;
+    'outer: for i in 0..80 {
+        for t in [0.35, 0.5, 0.65] {
+            let at = (body.x + 8.0 + i as f32 * 2.5, body.y + row_h * t);
+            if !near(pixel(&app, at), band) {
+                ink = true;
+                break 'outer;
+            }
+        }
+    }
+    assert!(ink, "钉住的首行没有画出来");
+    // 钉住区和滚动区底色不同：色带与普通行可区分（取单元格左缘文字之前的底色）。
+    let strip_bg = pixel(&app, (body.x + 4.0, body.y + row_h * 0.15));
+    let below_bg = pixel(&app, (body.x + 4.0, body.y + row_h * 1.15));
+    assert!(near(strip_bg, band), "钉住行的底色应是冻结色带");
+    assert!(near(below_bg, app.palette.editor_bg), "滚动区仍是编辑区底色");
+
+    // 滚到最底：钉住的还是第一个显示的行（源行 0），点它选中源行 0；其余行照常滚动。
+    let body = app.preview.table_layout.body;
+    let row_h = app.preview.table_layout.row_h;
+    app.on_mouse_move(body.x + 100.0, body.y + 100.0);
+    app.on_wheel(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+        0.0,
+        -1.0e6,
+    )));
+    paint(&mut app);
+    assert!((app.table_scroll().1 - max).abs() < 1.0);
+    let hit = app
+        .preview
+        .table_layout
+        .hit(body.x + 20.0, body.y + row_h / 2.0, app.table_scroll(), false)
+        .expect("钉住的一行上有点");
+    assert_eq!(hit, crate::app::preview::tables::TableHit::Cell(0, 0));
+    click(&mut app, (body.x + 20.0, body.y + row_h / 2.0));
+    assert_eq!(selection(&app).1, (0, 0));
+    // 紧挨着钉住的一行下面是滚动区的第一行，不是源行 2 重复。
+    let hit = app
+        .preview
+        .table_layout
+        .hit(body.x + 20.0, body.y + row_h + row_h / 2.0, app.table_scroll(), false)
+        .expect("下面一行上有点");
+    assert!(matches!(hit, crate::app::preview::tables::TableHit::Cell(row, _) if row > 0), "{hit:?}");
+
+    // ⌘↑ 到第一行：钉住的一行不用滚，滚动位置不变。
+    let scroll = app.table_scroll().1;
+    assert!(app.table_key(&Key::Named(NamedKey::ArrowUp), true));
+    assert_eq!(selection(&app).1, (0, 0));
+    assert_eq!(app.table_scroll().1, scroll);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 标签放不下时，左端有滚动的箭头，下沿有指示条：点击和拖动都能滚动标签。
+#[test]
+fn the_sheet_bar_scrolls_by_arrows_and_thumb() {
+    use winit::event::MouseButton;
+
+    let dir = search_folder("table-bar-arrows");
+    let path = dir.join("多表.xlsx");
+    std::fs::write(&path, many_sheets(20)).unwrap();
+    let mut app = app_with(&path, false);
+    app.wait_for_tables();
+    let layout = &app.preview.table_layout;
+    assert!(layout.bar_max > 0.0, "20 张工作表的标签放不下");
+    let (left, right) = layout.bar_arrows.expect("放不下时有两个箭头");
+    assert!(layout.bar_thumb.is_some(), "放不下时有指示条");
+    shoot(&mut app, "table-bar-arrows");
+
+    // 点右端的箭头：向右滚动；点左端的箭头：滚回来。
+    let bar_scroll = |app: &App| {
+        app.editor
+            .active()
+            .unwrap()
+            .table
+            .as_deref()
+            .unwrap()
+            .bar_scroll
+    };
+    assert_eq!(bar_scroll(&app), 0.0);
+    click(&mut app, (right.x + right.w / 2.0, right.y + right.h / 2.0));
+    assert!(bar_scroll(&app) > 0.0);
+    click(&mut app, (left.x + left.w / 2.0, left.y + left.h / 2.0));
+    assert_eq!(bar_scroll(&app), 0.0);
+
+    // 拖动指示条到最右端：滚到头；滚轮照常可用。
+    let max = app.preview.table_layout.bar_max;
+    let thumb = app.preview.table_layout.bar_thumb.unwrap();
+    app.on_mouse_move(thumb.x + 2.0, thumb.y + 1.0);
+    app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_move(
+        app.preview.table_layout.bar.right(),
+        thumb.y + 1.0,
+    );
+    app.on_mouse_up(MouseButton::Left);
+    assert!((bar_scroll(&app) - max).abs() < 1.0);
+    let strip = app.preview.table_layout.bar;
+    app.on_mouse_move(strip.x + strip.w / 2.0, strip.y + strip.h / 2.0);
+    app.on_wheel(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+        0.0,
+        1.0e6,
+    )));
+    assert_eq!(bar_scroll(&app), 0.0);
+
+    // 标签放得下时没有箭头和指示条。
+    let path = dir.join("单表.xlsx");
+    std::fs::write(&path, workbook(3, "备注")).unwrap();
+    app.open_path(&path);
+    app.wait_for_tables();
+    assert!(app.preview.table_layout.bar_max == 0.0);
+    assert!(app.preview.table_layout.bar_arrows.is_none());
+    assert!(app.preview.table_layout.bar_thumb.is_none());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

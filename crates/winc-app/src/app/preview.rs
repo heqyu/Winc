@@ -66,6 +66,8 @@ pub(crate) struct PreviewState {
     pub(in crate::app) images: images::ImageJobs,
     /// 后台的表格读取任务。
     pub(in crate::app) tables: tables::TableJobs,
+    /// 后台的表格过滤任务（显示行、列的唯一值）。
+    pub(in crate::app) filters: tables::FilterJobs,
     /// 表格预览上次绘制的几何：工作表标签、最大滚动距离和列宽缓存。
     pub(crate) table_layout: tables::TableLayout,
     /// 分栏中的图片预览。

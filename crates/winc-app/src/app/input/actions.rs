@@ -425,6 +425,11 @@ impl App {
                 self.git.log.filter.select_all();
                 self.request_redraw();
             }
+            // 表格持有键盘、或正在它的搜索条和过滤下拉里输入时，`⌘F` 回到表格顶部的全局
+            // 搜索条。
+            Find if self.table_focused() || self.table_field_focused() => {
+                self.open_table_search();
+            }
             Find => self.open_search(false),
             Replace => self.open_search(true),
             FindNext => self.find_again(false),

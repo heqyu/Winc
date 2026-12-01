@@ -116,6 +116,58 @@ pub enum TableState {
     Failed(String),
 }
 
+/// 一张工作表的过滤条件：全局的查询文字、各列的查询文字和各列勾选的值。
+pub type FilterConditions = (
+    String,
+    std::collections::BTreeMap<usize, String>,
+    std::collections::BTreeMap<usize, std::collections::HashSet<String>>,
+);
+
+/// 一张工作表的过滤条件与算出的显示行，见 [`TableView::filters`]。
+///
+/// 各列的查询文字与勾选的值、全局的查询文字同时生效（都满足的行显示）；文字不分大小写。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SheetFilter {
+    /// 全局的查询文字：任一单元格包含它的行才显示；空为不过滤。
+    pub global: String,
+    /// 各列的查询文字：键为列号，该列的单元格包含对应文字的行才显示；空文字的列不过滤。
+    pub columns: std::collections::BTreeMap<usize, String>,
+    /// 各列勾选的值：键为列号，该列的单元格是对应值之一的行才显示；没有的列全部显示。
+    pub values: std::collections::BTreeMap<usize, std::collections::HashSet<String>>,
+    /// 算出 [`SheetFilter::rows`] 时所依据的条件；与当前条件不同时由界面重算。
+    ///
+    /// 没有任何条件时为 `None`，此时全部行显示，[`SheetFilter::rows`] 同样是 `None`。
+    pub applied: Option<FilterConditions>,
+    /// 过滤后显示的行（源行号，升序）；没有条件时为 `None`。
+    pub rows: Option<std::sync::Arc<Vec<usize>>>,
+}
+
+impl SheetFilter {
+    /// 是否有任何条件。
+    pub fn active(&self) -> bool {
+        !self.global.is_empty()
+            || self.columns.values().any(|query| !query.is_empty())
+            || !self.values.is_empty()
+    }
+
+    /// 当前的条件，见 [`SheetFilter::applied`]。
+    pub fn conditions(&self) -> FilterConditions {
+        (
+            self.global.clone(),
+            self.columns.clone(),
+            self.values.clone(),
+        )
+    }
+
+    /// 行映射是否落后于条件：条件变化后由界面在后台重算。
+    pub fn stale(&self) -> bool {
+        match &self.applied {
+            Some(applied) => !self.active() || *applied != self.conditions(),
+            None => self.active(),
+        }
+    }
+}
+
 /// 编辑区中只读的表格：xlsx 工作簿，或切换到预览、分栏的 csv、tsv。
 #[derive(Debug, Clone)]
 pub struct TableView {
@@ -140,6 +192,10 @@ pub struct TableView {
     pub bar_scroll: f32,
     /// 当前工作表的标签是否已滚入标签栏的可见范围。
     pub bar_revealed: bool,
+    /// 各张工作表的过滤条件，键为工作表的序号；没有条件的工作表不在其中。
+    pub filters: std::collections::BTreeMap<usize, SheetFilter>,
+    /// 是否冻结第一个可见的行（钉在列名一行的下面，滚动时不动）。
+    pub frozen: bool,
 }
 
 impl TableView {
@@ -155,6 +211,8 @@ impl TableView {
             card_closed: false,
             bar_scroll: 0.0,
             bar_revealed: false,
+            filters: std::collections::BTreeMap::new(),
+            frozen: false,
         })
     }
 
@@ -164,6 +222,11 @@ impl TableView {
             TableState::Ready(table) => Some(table),
             _ => None,
         }
+    }
+
+    /// 返回第 `sheet` 张工作表的过滤条件；没有设置过时返回缺省（无过滤）。
+    pub fn filter(&self, sheet: usize) -> Option<&SheetFilter> {
+        self.filters.get(&sheet)
     }
 }
 
