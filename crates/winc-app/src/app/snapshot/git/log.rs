@@ -982,7 +982,7 @@ fn a_tag_can_be_created_on_a_commit_from_the_log() {
         changes: true,
         in_log: true,
     };
-    let menu = log_commit_menu(actions, "main", Vec::new(), &[]);
+    let menu = log_commit_menu(actions, "main", Vec::new(), &[], &[]);
     for command in [MenuCommand::LogNewTag, MenuCommand::LogCopyShortOid] {
         assert!(
             menu.contains(&MenuEntry::Item(command, true)),

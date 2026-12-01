@@ -304,17 +304,22 @@ pub struct CommitActions {
     pub in_log: bool,
 }
 
-/// 日志或提交历史里一个提交的右键菜单（见 [`CommitActions::in_log`]），分组和顺序：复制与拣选；
+/// 日志或提交历史里一个提交的右键菜单（见 [`CommitActions::in_log`]），分组和顺序：打开说明中
+/// 编号对应的网页（`links`，说明带有规则中的前缀时才有）；复制与拣选；
 /// 签出与比较；重置、还原与撤销；改写历史与推送；各分支、标签的子菜单，新建分支、标签；转到。
 ///
 /// `actions` 说明哪些操作可用，`branch` 是当前分支名（分离的 `HEAD` 时为「HEAD」），写进重置子菜单
 /// 的标题；`branches` 是指向这个提交的分支及其操作（见 [`crate::app::git::branch::branch_ops`]）。
 /// 分支、标签不超过 [`BRANCH_SUBMENUS`]、[`TAG_SUBMENUS`] 个时各自一个子菜单，多了收进一个。
+///
+/// `links` 是这个提交的说明匹配到的提交链接规则（`winc_config::load_commit_links` 返回列表中的
+/// 序号），每一项是菜单开头的「打开对应的网页」。
 pub fn log_commit_menu(
     actions: CommitActions,
     branch: &str,
     branches: Vec<(String, Vec<MenuEntry>)>,
     tags: &[&str],
+    links: &[usize],
 ) -> Vec<MenuEntry> {
     use crate::app::git::branch::TagOp;
     use MenuCommand::*;
@@ -327,6 +332,12 @@ pub fn log_commit_menu(
         actions.on_head != Some(true),
     );
     let mut menu = Vec::new();
+    for &i in links {
+        menu.push(Item(CommitLink(i), true));
+    }
+    if !links.is_empty() {
+        menu.push(Separator);
+    }
     if !actions.in_log {
         menu.extend([Item(LogShowInLog, true), Separator]);
     }

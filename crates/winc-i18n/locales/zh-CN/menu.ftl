@@ -179,6 +179,7 @@ menu-log-copy-short-oid = 复制短提交号
 menu-log-copy-patch = 复制为补丁
 menu-log-compare-with-local = 与本地版本比较
 menu-log-copy-message = 复制提交说明
+menu-log-open-link = 打开对应的网页
 menu-log-compare-revision = 与指定版本比较…
 menu-log-go-to = 转到提交号、分支或标签…
 menu-log-show-in-log = 在日志中显示

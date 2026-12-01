@@ -4,6 +4,7 @@
 //! [`Config::load_project`]；[`State`] 是程序维护的运行状态，存在 [`state_path`] 指向的
 //! `state.json` 中。写入都先写临时文件并落盘，再改名覆盖。
 
+mod commit_links;
 mod config;
 pub mod files;
 mod font;
@@ -13,6 +14,7 @@ mod run;
 mod state;
 mod version;
 
+pub use commit_links::{CommitLink, commit_link_url, commit_links_path, load_commit_links};
 pub use config::{
     AiProtocol, AutoSave, BackgroundFit, Backup, Config, CursorStyle, FolderDrop, Imported,
     LogPlacement, OptionAsMeta, PullMode, RenderWhitespace, Saved, SearchStyle, SmoothCaret,

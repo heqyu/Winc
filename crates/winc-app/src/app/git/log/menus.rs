@@ -59,6 +59,39 @@ impl App {
         });
     }
 
+    /// 说明 `subject` 匹配到的提交链接规则（`winc_config::load_commit_links` 返回列表中的序号）。
+    ///
+    /// `root` 是规则文件所在的仓库根目录。每次都重新读取 `.winc/commit-links.json`（用户可能
+    /// 刚改过它）；菜单的构建（[`crate::app::input::context_menu::present`]）和执行都经由这里
+    /// 的同一套读取逻辑，序号才前后对应。
+    pub(in crate::app) fn commit_link_hits(&self, root: Option<&Path>, subject: &str) -> Vec<usize> {
+        let links = root.map(winc_config::load_commit_links).unwrap_or_default();
+        (links.iter().enumerate())
+            .filter(|(_, link)| winc_config::commit_link_url(link, subject).is_some())
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// 打开提交说明中编号对应的网页：按弹出菜单时命中的第 `rule` 条提交链接规则算出网址，
+    /// 交给系统的默认应用（浏览器）。
+    ///
+    /// 网址只接受 `http`、`https` 等安全的协议（`crate::system::open_url`）。说明已经不再
+    /// 匹配这条规则（极少见）时不动。
+    pub(in crate::app) fn open_commit_link(&mut self, root: &Path, rule: usize, subject: &str) {
+        let Some(url) = (winc_config::load_commit_links(root).get(rule))
+            .and_then(|link| winc_config::commit_link_url(link, subject))
+        else {
+            return;
+        };
+        match crate::system::open_url(&url) {
+            Ok(()) => self.flash(t!("git-log-opened-link", url = url.as_str())),
+            Err(e) => self.notify(
+                NoticeKind::Warning,
+                t!("git-log-open-link-failed", error = e.to_string()),
+            ),
+        }
+    }
+
     /// 右键点在日志的一个提交上：选中它，返回它的提交号。
     pub(in crate::app) fn log_context_target(&mut self, x: f32, y: f32) -> Option<String> {
         if !self.log_active() {
@@ -163,6 +196,7 @@ impl App {
                 | MenuCommand::LogCopyShortOid
                 | MenuCommand::LogCopyMessage
                 | MenuCommand::LogCopyPatch
+                | MenuCommand::CommitLink(_)
                 | MenuCommand::LogGoTo
                 | MenuCommand::LogGoToChild
                 | MenuCommand::LogGoToParent
@@ -266,6 +300,16 @@ impl App {
                 };
                 if let Some(root) = root {
                     self.copy_log_patch(root, oid);
+                }
+            }
+            // 打开说明中的编号对应的网页；规则文件与菜单构建时读同一个仓库的。
+            MenuCommand::CommitLink(i) => {
+                let root = match in_log {
+                    true => self.active_log_root().map(Path::to_path_buf),
+                    false => self.git.root.clone(),
+                };
+                if let Some(root) = root {
+                    self.open_commit_link(&root, i, &commit.subject);
                 }
             }
             MenuCommand::LogShowInLog => self.git_show_log_at(&oid),
