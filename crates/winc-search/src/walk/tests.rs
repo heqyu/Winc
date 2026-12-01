@@ -130,3 +130,41 @@ fn ignored_repositories_below_a_folder_are_found() {
 
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// SVN 工作副本不适用 Git 的忽略规则：检出的目录（各级上级中有 `.svn`）即使上层有 `.git` 和
+/// `.gitignore`，也不按它们过滤；同样的目录没有 `.svn` 时仍按 `.gitignore` 过滤。
+#[test]
+fn svn_working_copies_do_not_apply_gitignore() {
+    let root = std::env::temp_dir().join(format!("winc-search-svn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for file in ["data/表.xlsx", "data/表.py"] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    // 与 SVN 检出上层混杂的 Git 镜像：白名单式的 `.gitignore` 只放行 `*.py`。
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".gitignore"), "*\n!*/\n!*.py\n").unwrap();
+
+    let listed = |dir: &Path| {
+        let mut names: Vec<String> = walker(dir)
+            .build()
+            .flatten()
+            .filter(|entry| entry.depth() > 0)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+
+    // 上层是 Git 版本库：白名单之外的 `*.xlsx` 不收录。
+    assert_eq!(listed(&root.join("data")), ["表.py"]);
+    assert!(!in_svn_working_copy(&root));
+
+    // 检出根有 `.svn` 时 Git 的规则整个失效，文件全部收录。
+    std::fs::create_dir_all(root.join(".svn")).unwrap();
+    assert_eq!(listed(&root.join("data")), ["表.py", "表.xlsx"]);
+    assert!(in_svn_working_copy(&root.join("data")));
+
+    std::fs::remove_dir_all(&root).unwrap();
+}
