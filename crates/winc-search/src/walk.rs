@@ -29,17 +29,22 @@ pub const HIDDEN: &[&str] = &[
 ///
 /// 在版本库内时 `.gitignore` 只到版本库的根目录为止，与 Git 相同，上级目录的规则不影响版本库。
 /// 不在版本库内时 `.gitignore` 同样生效：下载的源码包也不会列出 `node_modules` 这类目录。
+///
+/// SVN 工作副本（[`in_svn_working_copy`]）不适用 Git 的忽略规则：SVN 用自己的 `svn:ignore`
+/// 属性，`.gitignore` 对它没有意义；工作副本上层混杂的 `.git` 和 `.gitignore` 多半来自镜像或
+/// 个别工具，按它们过滤反而漏掉实际在用的文件（如 Git 白名单规则之外的二进制表格）。
 pub fn walker(dir: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(dir);
     // `hidden(false)` 关闭 `ignore` 对以 `.` 开头的名字的过滤：`.github`、`.editorconfig`
     // 仍然收录，只有 [`HIDDEN`] 中的名字由 `filter_entry` 跳过。
+    let svn = in_svn_working_copy(dir);
     builder
         .hidden(false)
         .parents(true)
         .ignore(true)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
+        .git_ignore(!svn)
+        .git_global(!svn)
+        .git_exclude(!svn)
         .require_git(in_repository(dir))
         .follow_links(false)
         .filter_entry(|entry| !HIDDEN.contains(&entry.file_name().to_string_lossy().as_ref()));
@@ -66,6 +71,14 @@ fn in_repository(dir: &Path) -> bool {
 /// 目录 `dir` 本身是否是版本库的根目录：其中有 `.git` 或 `.jj`。
 pub fn is_repository(dir: &Path) -> bool {
     winc_backend::fs::exists(dir.join(".git")) || winc_backend::fs::exists(dir.join(".jj"))
+}
+
+/// 目录 `dir` 或它的某一级上级目录是否是 SVN 工作副本的检出根：其中有 `.svn`。
+///
+/// SVN 1.7 起只在检出根目录放一个 `.svn`，检出之下的每一级都能向上找到它，检出之外找不到。
+fn in_svn_working_copy(dir: &Path) -> bool {
+    dir.ancestors()
+        .any(|ancestor| winc_backend::fs::exists(ancestor.join(".svn")))
 }
 
 /// 逐个目录列出时更换忽略规则匹配器的间隔（个）：每列出该数量的目录就换一个新的匹配器。
