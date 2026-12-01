@@ -176,6 +176,9 @@ impl App {
     /// `at` 为 0 表示顶部，0.5 表示中间。
     ///
     /// 该行在折叠块内时先展开。`only_if_off` 为 `true` 时，行已经可见则不滚动。
+    ///
+    /// `only_if_off` 为 `false` 是明确的跳转（转到定义、跳转行、位置列表、书签）：视口直接
+    /// 到达，不播放平滑滚动，光标的移动动画一并取消，落点立刻可见。
     pub(in crate::app) fn scroll_to_line(&mut self, line: usize, at: f32, only_if_off: bool) {
         let visible = self.visible_lines() as f64;
         let Some(doc) = self.editor.active_mut() else {
@@ -193,7 +196,13 @@ impl App {
         if let Some(doc) = self.editor.active_mut() {
             let before = doc.scroll_line;
             set_scroll_line(doc, (row - visible * f64::from(at)).clamp(0.0, max));
-            self.glide_scroll(before);
+            if only_if_off {
+                // 保持可见的滚动（查找、符号、同步预览）：距离较远时平滑过渡。
+                self.glide_scroll(before);
+            } else {
+                // 跳转：直接到达，光标不再从原来的位置滑过去。
+                self.motion.caret_motion = None;
+            }
         }
     }
 
