@@ -23,6 +23,7 @@ pub(crate) mod http;
 pub(crate) mod links;
 pub(super) mod navigation;
 pub(super) mod paste;
+pub(crate) mod results;
 pub(super) mod scrollbar;
 pub(super) mod sticky;
 pub(super) mod symbols;
@@ -61,6 +62,8 @@ pub(crate) struct InputBars {
     pub goto_input: Option<TextField>,
     /// 跳转条的当前用途。
     pub prompt_kind: PromptKind,
+    /// 编辑区底部独立的搜索结果面板：与查找条各自开关，也能容纳多组搜索的结果。
+    pub results: editor::results::ResultsPanel,
 }
 
 /// 编辑区顶部输入条的当前用途。
@@ -109,6 +112,5 @@ pub(crate) struct Jumps {
     pub(in crate::app) definitions: Option<editor::definition::DefinitionSearch>,
     /// 跳转定义、查找引用的外部程序：连接在多次查找之间复用；附带创建时的命令表，命令表
     /// 变了就重建。
-    pub(in crate::app) nav_server:
-        Option<(BTreeMap<String, String>, winc_editor::NavServer)>,
+    pub(in crate::app) nav_server: Option<(BTreeMap<String, String>, winc_editor::NavServer)>,
 }

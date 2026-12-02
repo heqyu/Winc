@@ -21,6 +21,7 @@ mod guides;
 mod http;
 pub(super) mod navigation;
 pub(super) mod paste;
+mod results;
 pub(super) mod scrollbar;
 pub(super) mod scrolling;
 mod vim;

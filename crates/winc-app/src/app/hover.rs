@@ -56,6 +56,8 @@ pub enum Hover {
     /// 悬停在诊断的波浪线或行号标记上。
     LspDiagnostic(usize),
     Search(SearchButton),
+    /// 底部搜索结果面板上的部位。
+    Results(crate::layout::ResultsHit),
     TreeRow(usize),
     /// 标签序号，以及是否悬停在该标签的关闭按钮上。
     Tab(usize, bool),

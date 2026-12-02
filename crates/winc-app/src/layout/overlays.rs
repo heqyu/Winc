@@ -18,6 +18,8 @@ pub enum SearchButton {
     Prev,
     /// 跳到下一个匹配。
     Next,
+    /// 显示或隐藏底部单独的搜索结果面板。
+    Results,
     /// 只显示有匹配的行。
     Filter,
     /// 关闭查找条。
@@ -70,6 +72,7 @@ impl SearchButton {
                 format!("{}{TIP_KEY}{}", t!("workspace-find-previous"), enter(true))
             }
             SearchButton::Next => format!("{}{TIP_KEY}{}", t!("workspace-find-next"), enter(false)),
+            SearchButton::Results => t!("workspace-find-results").to_owned(),
             SearchButton::Filter => {
                 with_key(t!("workspace-find-filter-lines"), Some(Action::FilterLines))
             }
@@ -183,14 +186,14 @@ impl PickerParts {
 
 /// 查找条的宽度（逻辑像素）。
 ///
-/// 按 `SearchParts::new` 的排布，三个选项开关和四个按钮占用后，查找文字区域（含右端的匹配计数）
-/// 宽 243 像素。
+/// 按 `SearchParts::new` 的排布，三个选项开关和五个按钮占用后，查找文字区域（含右端的匹配计数）
+/// 宽 213 像素。
 pub const SEARCH_WIDTH: f32 = 488.0;
 
 /// 查找条中各部件的位置，绘制和点击判断共用。
 ///
 /// 第一行依次是：展开按钮、查找文字（右端是匹配计数）、三个选项开关、竖线、上一个、下一个、
-/// 「只显示匹配的行」、关闭。
+/// 「搜索结果」列表、「只显示匹配的行」、关闭。
 ///
 /// 展开时有第二行：替换文字、「替换」「全部替换」两个按钮。收起时第二行的部件尺寸为 0。
 #[derive(Debug, Clone, Copy)]
@@ -211,6 +214,8 @@ pub struct SearchParts {
     pub prev: Rect,
     /// 「下一个匹配」按钮。
     pub next: Rect,
+    /// 「搜索结果」面板的开关。
+    pub results: Rect,
     /// 「只显示匹配的行」按钮。
     pub filter: Rect,
     /// 关闭按钮。
@@ -232,7 +237,8 @@ impl SearchParts {
         let expand = Rect::new(bar.x + 6.0, y, B, B);
         let close = Rect::new(bar.right() - 6.0 - B, y, B, B);
         let filter = Rect::new(close.x - BUTTON_GAP - B, y, B, B);
-        let next = Rect::new(filter.x - BUTTON_GAP - B, y, B, B);
+        let results = Rect::new(filter.x - BUTTON_GAP - B, y, B, B);
+        let next = Rect::new(results.x - BUTTON_GAP - B, y, B, B);
         let prev = Rect::new(next.x - BUTTON_GAP - B, y, B, B);
         let divider = Rect::new(prev.x - 6.0, bar.y + 10.0, 1.0, BAR_HEIGHT - 20.0);
         let regex_toggle = Rect::new(divider.x - 5.0 - TOGGLE_W, y, TOGGLE_W, B);
@@ -267,6 +273,7 @@ impl SearchParts {
             divider,
             prev,
             next,
+            results,
             filter,
             close,
             replace_field,
@@ -284,6 +291,7 @@ impl SearchParts {
             SearchButton::Regex => self.regex_toggle,
             SearchButton::Prev => self.prev,
             SearchButton::Next => self.next,
+            SearchButton::Results => self.results,
             SearchButton::Filter => self.filter,
             SearchButton::Close => self.close,
             SearchButton::ReplaceOne => self.replace_one,
@@ -300,6 +308,7 @@ impl SearchParts {
             (self.regex_toggle, SearchButton::Regex),
             (self.prev, SearchButton::Prev),
             (self.next, SearchButton::Next),
+            (self.results, SearchButton::Results),
             (self.filter, SearchButton::Filter),
             (self.close, SearchButton::Close),
             (self.replace_one, SearchButton::ReplaceOne),
@@ -308,6 +317,143 @@ impl SearchParts {
         .into_iter()
         .find(|(rect, _)| rect.contains(x, y))
         .map(|(_, button)| button)
+    }
+}
+
+/// 搜索结果面板一行的高度下限（逻辑像素）：正文行高再小也要留出点击的范围。
+pub const RESULTS_ROW_MIN: f32 = 18.0;
+/// 搜索结果面板顶部可拖动的把手所在一行的高度（逻辑像素）。
+pub const RESULTS_HANDLE_H: f32 = 8.0;
+/// 搜索结果面板标题行的高度（逻辑像素）。
+pub const RESULTS_HEADER_H: f32 = BAR_HEIGHT;
+/// 搜索结果面板底部留白（逻辑像素）。
+pub const RESULTS_PAD: f32 = 6.0;
+/// 搜索结果面板最少显示的行数（行）；上限不固定，由窗口当前可用高度决定。
+pub const RESULTS_MIN_ROWS: f32 = 1.0;
+/// 搜索结果面板默认显示的行数（行）。
+pub const RESULTS_DEFAULT_ROWS: f32 = 6.0;
+/// 打开结果面板后，上方源文件至少保留的高度（逻辑像素）：约两行源码。
+pub const RESULTS_SOURCE_MIN: f32 = 48.0;
+
+/// 返回编辑区卡片总高度为 `available` 时，结果面板最多能显示的行数。
+///
+/// 行数连续变化，拖动上沿时按像素跟手；除了给上方源文件留 [`RESULTS_SOURCE_MIN`] 之外，
+/// 没有固定行数上限，窗口越高、终端面板越窄，能拖出的结果列表就越高。
+pub fn results_max_rows(available: f32, row_h: f32) -> f32 {
+    let fixed = RESULTS_HANDLE_H + RESULTS_HEADER_H + RESULTS_PAD;
+    let card_max = (available - 2.0 * ISLAND_GAP - RESULTS_SOURCE_MIN).max(0.0);
+    ((card_max - fixed) / row_h).max(RESULTS_MIN_ROWS)
+}
+
+/// 显示 `rows` 行结果时，搜索结果面板卡片的高度（逻辑像素）。
+pub fn results_height(rows: f32, row_h: f32) -> f32 {
+    RESULTS_HANDLE_H + RESULTS_HEADER_H + rows * row_h + RESULTS_PAD
+}
+
+/// 搜索结果面板上可点击的部位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultsHit {
+    /// 关闭面板。
+    Close,
+    /// 顶部把手：上下拖动改变面板高度，双击恢复默认。
+    Handle,
+    /// 第 `usize` 条结果：点击让上方源文件跳到该行。
+    Row(usize),
+}
+
+/// 搜索结果面板的几何：顶部把手、标题行（标题、摘要、关闭）、下面的结果列表。
+///
+/// 绘制、点击和滚动共用这一份；卡片之外仍走编辑区原来的命中顺序。
+#[derive(Debug, Clone, Copy)]
+pub struct ResultsParts {
+    /// 整张卡片。
+    pub card: Rect,
+    /// 顶部可拖动改变高度的把手。
+    pub handle: Rect,
+    /// 标题行。
+    pub header: Rect,
+    /// 关闭按钮。
+    pub close: Rect,
+    /// 结果列表区域，行绘制裁剪在这里面。
+    pub list: Rect,
+    /// 一行的高度（逻辑像素）。
+    pub row_h: f32,
+}
+
+impl ResultsParts {
+    /// 根据卡片 `card` 和行高 `row_h` 计算各部件的位置。
+    pub fn new(card: Rect, row_h: f32) -> ResultsParts {
+        let handle = Rect::new(
+            card.x + ((card.w - 56.0) / 2.0).max(0.0),
+            card.y,
+            56.0_f32.min(card.w),
+            RESULTS_HANDLE_H.min(card.h),
+        );
+        let header = Rect::new(
+            card.x,
+            card.y + RESULTS_HANDLE_H.min(card.h),
+            card.w,
+            (RESULTS_HEADER_H).min((card.h - RESULTS_HANDLE_H).max(0.0)),
+        );
+        let close = Rect::new(
+            card.right() - 6.0 - BUTTON_SMALL,
+            header.y + (header.h - BUTTON_SMALL) / 2.0,
+            BUTTON_SMALL.min(header.w),
+            BUTTON_SMALL.min(header.h),
+        );
+        let list = Rect::new(
+            card.x,
+            header.bottom(),
+            card.w,
+            (card.bottom() - RESULTS_PAD.min(card.h) - header.bottom()).max(0.0),
+        );
+        ResultsParts {
+            card,
+            handle,
+            header,
+            close,
+            list,
+            row_h,
+        }
+    }
+
+    /// 返回第 `index` 条结果（从 0 起）所在的矩形，`scroll` 是列表的滚动量（像素）。
+    pub fn row(&self, index: usize, scroll: f32) -> Rect {
+        Rect::new(
+            self.list.x,
+            self.list.y + index as f32 * self.row_h - scroll,
+            self.list.w,
+            self.row_h,
+        )
+    }
+
+    /// 返回纵坐标 `y` 处的结果序号（从 0 起），不检查是否真的有这一条结果。
+    pub fn row_at(&self, y: f32, scroll: f32) -> Option<usize> {
+        (y >= self.list.y && y < self.list.bottom())
+            .then(|| ((y - self.list.y + scroll) / self.row_h).floor() as usize)
+    }
+
+    /// 返回滚动量为 `scroll`、共 `count` 条结果时可见（含只露出一部分）的序号范围，不含末尾。
+    pub fn visible(&self, scroll: f32, count: usize) -> std::ops::Range<usize> {
+        let first = ((scroll / self.row_h).floor().max(0.0) as usize).min(count);
+        let last = (((scroll + self.list.h) / self.row_h).ceil() as usize).min(count);
+        first..last.max(first)
+    }
+
+    /// 返回 `(x, y)` 处的可点击部位；点在卡片空白处时返回 `None`（调用方按遮挡处理）。
+    pub fn hit_at(&self, x: f32, y: f32, scroll: f32, count: usize) -> Option<ResultsHit> {
+        if !self.card.contains(x, y) {
+            return None;
+        }
+        if self.handle.contains(x, y) {
+            return Some(ResultsHit::Handle);
+        }
+        if self.close.contains(x, y) {
+            return Some(ResultsHit::Close);
+        }
+        self.row_at(y, scroll)
+            .filter(|&index| index < count && self.list.contains(x, y))
+            .map(ResultsHit::Row)
     }
 }
 

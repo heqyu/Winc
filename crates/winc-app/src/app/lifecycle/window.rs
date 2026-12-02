@@ -342,6 +342,10 @@ impl App {
         if self.bars.goto_input.is_some() && self.focus != Focus::Prompt {
             self.bars.goto_input = None;
         }
+        // 结果面板列出的是文本行：换到预览、图片、终端等标签时收起。
+        if self.bars.results.open && !self.active_shows_text() {
+            self.bars.results.open = false;
+        }
         self.drop_moved_chord();
         // 切换到不能替换的标签时收起替换。
         if self.bars.find.replace_open && !self.can_replace() {
@@ -402,6 +406,7 @@ impl App {
         self.place_window_controls();
         self.place_panes();
         self.place_editor_parts();
+        self.place_results_panel();
         // 依附于触发位置的浮层在终端、窗格都排好以后再放。
         self.place_places();
         self.place_git_picker();
@@ -432,6 +437,60 @@ impl App {
         self.place_split();
         self.place_merge_panes();
         self.place_minimap();
+    }
+
+    /// 放置编辑区底部的搜索结果面板：编辑区、行号栏、文字区与缩略图一起让出高度，
+    /// 源文件在上面，结果列表在下面形成上下对照。面板关闭时尺寸为 0。
+    pub(in crate::app) fn place_results_panel(&mut self) {
+        use crate::layout as L;
+
+        // 记下收缩前的编辑区高度：拖动时的最大行数只由窗口可用空间决定，不受当前面板高度影响。
+        let available = self.layout.editor.h;
+        self.bars.results.available = available;
+        self.layout.results = Rect::default();
+        if !self.bars.results.open || self.layout.editor.w < 240.0 {
+            self.bars.results.placed_h = 0.0;
+            self.bars.results.placed_available = 0.0;
+            return;
+        }
+        let row_h = self.fonts.line_height.max(L::RESULTS_ROW_MIN);
+        let gap = ISLAND_GAP;
+        let min_h = L::RESULTS_HANDLE_H + L::RESULTS_HEADER_H + row_h + L::RESULTS_PAD;
+        let max_h = (available - 2.0 * gap - L::RESULTS_SOURCE_MIN).max(min_h);
+        let h = L::results_height(self.bars.results.rows, row_h).clamp(min_h, max_h);
+        let editor = self.layout.editor;
+        let card = Rect::new(
+            editor.x + gap,
+            editor.bottom() - h - gap,
+            (editor.w - 2.0 * gap).max(0.0),
+            h,
+        );
+        {
+            let l = &mut self.layout;
+            let shrink = (h + 2.0 * gap).min(available);
+            for rect in [
+                &mut l.editor,
+                &mut l.gutter,
+                &mut l.text,
+                &mut l.minimap,
+                &mut l.split,
+                &mut l.split_divider,
+            ] {
+                rect.h = (rect.h - shrink).max(0.0);
+            }
+            l.results = card;
+        }
+        // 面板或窗口变高后，旧的滚动量可能已超出新上限：收紧它并主动重绘，避免新露出的
+        // 区域留白、要等用户再滚一次滚轮才补齐。
+        let list_h = (h - L::RESULTS_HANDLE_H - L::RESULTS_HEADER_H - L::RESULTS_PAD).max(0.0);
+        let tightened = self.bars.results.clamp_scroll(list_h, row_h);
+        let resized = (h - self.bars.results.placed_h).abs() > 0.5
+            || (available - self.bars.results.placed_available).abs() > 0.5;
+        self.bars.results.placed_h = h;
+        self.bars.results.placed_available = available;
+        if tightened || resized {
+            self.request_redraw();
+        }
     }
 
     /// 当前标签是终端或日志时，在标签栏右端留出「移至面板」按钮；终端自己的标签栏不绘制。

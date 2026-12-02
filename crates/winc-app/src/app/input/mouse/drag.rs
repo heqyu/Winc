@@ -325,6 +325,20 @@ impl App {
                 self.request_redraw();
             }
             Drag::Scrollbar {
+                bar: Scrollbar::Results,
+                grab,
+            } => {
+                let list = self.results_parts().list;
+                let row_h = self.results_parts().row_h;
+                let content = self.bars.results.results.lines.len() as f32 * row_h;
+                if let Some(thumb) = scrollbar_thumb(list, 0.0, content) {
+                    let max = (content - list.h).max(0.0);
+                    self.set_results_scroll(scroll_for_thumb(
+                        list.y, list.h, thumb.h, y, grab, max,
+                    ));
+                }
+            }
+            Drag::Scrollbar {
                 bar: Scrollbar::Commit,
                 grab,
             } => {
@@ -503,6 +517,12 @@ impl App {
                 }
 
                 self.request_redraw();
+            }
+            Drag::ResultsResize {
+                start_y,
+                start_rows,
+            } => {
+                self.drag_results_resize(y, start_y, start_rows);
             }
             // 设置卡片在上面设置浮层打开时的分支中拖动；浮层已关闭时不再处理。
             Drag::None | Drag::SettingsCard { .. } => {}

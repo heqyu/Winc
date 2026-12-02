@@ -294,6 +294,7 @@ impl App {
             Target::Search => SearchParts::new(l.search)
                 .button_at(x, y)
                 .map_or(Hover::None, Hover::Search),
+            Target::Results(hit) => Hover::Results(hit),
             Target::Splitter => Hover::Splitter,
             Target::TreeTool(tool) => Hover::TreeTool(tool),
             Target::ProjectName => Hover::ProjectName,
@@ -533,6 +534,16 @@ impl App {
         }
         if l.search.contains(x, y) {
             return Target::Search;
+        }
+        // 搜索结果面板停靠在编辑区底部：先让右端的滚动条响应，其余只处理卡片内的点，
+        // 卡片外的点继续走正常顺序。
+        if l.results.contains(x, y) {
+            if let Some((bar, grab)) = self.results_scrollbar_hit(x, y) {
+                return Target::Scrollbar(bar, grab);
+            }
+            return self
+                .results_hit_at(x, y)
+                .map_or(Target::Blocked, Target::Results);
         }
         // 写全名的那一行画在分隔条之上，在这一行的高度内按下作用于这一行；其他高度拖动分隔条。
         let over_row = self.over_tree_overflow_row(y);
@@ -1209,9 +1220,13 @@ impl App {
             } else {
                 CursorIcon::Default
             }
-        } else if matches!(self.pointer.drag, Drag::OutlineDivider { .. })
-            || self.pointer.hover == Hover::OutlineDivider
-        {
+        } else if matches!(
+            self.pointer.drag,
+            Drag::ResultsResize { .. } | Drag::OutlineDivider { .. }
+        ) || matches!(
+            self.pointer.hover,
+            Hover::Results(ResultsHit::Handle) | Hover::OutlineDivider
+        ) {
             CursorIcon::RowResize
         } else if let Some(axis) = self.pane_divider_axis() {
             match axis {
@@ -1346,6 +1361,8 @@ pub(super) enum Target {
     /// 跳转条，或正在输入名称的行。
     Prompt,
     Search,
+    /// 底部搜索结果面板中的部位。
+    Results(ResultsHit),
     Splitter,
     TreeTool(crate::layout::TreeTool),
     ProjectName,

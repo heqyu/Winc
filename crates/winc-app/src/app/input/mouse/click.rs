@@ -276,6 +276,7 @@ impl App {
             _ if self.overlays.picker.open => self.close_picker(),
             Target::Scrollbar(
                 bar @ (Scrollbar::Panel
+                | Scrollbar::Results
                 | Scrollbar::Commit
                 | Scrollbar::Outline
                 | Scrollbar::CommitHistory
@@ -294,6 +295,17 @@ impl App {
             }
             _ if self.panels.name_input.is_some() => self.submit_name_input(),
             Target::Search => self.click_search(x, y),
+            // 双击结果面板上沿恢复默认行数，按住上下拖动调整高度。
+            Target::Results(ResultsHit::Handle) if self.click_count(x, y) == 2 => {
+                self.resize_results(RESULTS_DEFAULT_ROWS);
+            }
+            Target::Results(ResultsHit::Handle) => {
+                self.pointer.drag = Drag::ResultsResize {
+                    start_y: y,
+                    start_rows: self.bars.results.rows,
+                };
+            }
+            Target::Results(hit) => self.press_results(hit),
             // 双击分隔条恢复默认宽度。
             Target::Splitter if self.click_count(x, y) == 2 => {
                 self.panels.sidebar.width = DEFAULT_PANEL_WIDTH;
