@@ -24,8 +24,9 @@ use crate::app::{
     resize_cursor, tree_max_scroll,
 };
 use crate::layout::{
-    RowAction, Scrollbar, SearchParts, SettingControl, SettingsPart, SidebarView, hit,
-    hscrollbar_thumb, scroll_for_thumb, scrollbar_thumb, settings_thumb, settings_track,
+    RESULTS_DEFAULT_ROWS, ResultsHit, RowAction, Scrollbar, SearchParts, SettingControl,
+    SettingsPart, SidebarView, hit, hscrollbar_thumb, scroll_for_thumb, scrollbar_thumb,
+    settings_thumb, settings_track,
 };
 use crate::theme::*;
 
@@ -96,6 +97,7 @@ impl App {
                 | Drag::TerminalSplit { .. }
                 | Drag::TerminalGroupSplit { .. }
                 | Drag::OutlineDivider { .. }
+                | Drag::ResultsResize { .. }
         );
         if matches!(self.pointer.drag, Drag::TerminalDivider { .. }) {
             self.terminal_dragging(false);
@@ -157,6 +159,18 @@ impl App {
             return;
         }
         self.dismiss_lsp_tooltip();
+        // 结果面板在鼠标下时只滚动结果列表，不滚动上方源文件。
+        if self.layout.results.contains(x, y) && !self.covered_by_overlay(x, y) {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, lines) => -lines * 3.0 * self.results_parts().row_h,
+                MouseScrollDelta::PixelDelta(p) => {
+                    let scale = (self.frame.renderer.as_ref()).map_or(1.0, Renderer::scale);
+                    -(p.y as f32) / scale
+                }
+            };
+            self.scroll_results(dy);
+            return;
+        }
         // 在文件中查找的对话框（或底部面板的「搜索」）在鼠标下、上面没有盖着别的东西时才交给它：
         // 设置、对话框、提示框、菜单和命令面板都在它上面。
         let search =

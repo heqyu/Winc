@@ -12,7 +12,7 @@ use crate::app::{
     PICKER_TEXT_X, PickerPart, Recent,
 };
 use crate::icons::Direction;
-use crate::layout::{PickerParts, SearchButton};
+use crate::layout::{PickerParts, ResultsHit, SearchButton};
 
 /// 绘制查找条（⌘F、⌥⌘F）：浮在编辑区右上角，内含查找输入框，展开后含替换输入框。
 pub(super) fn draw_search(app: &mut App, frame: &mut Frame<'_>) {
@@ -168,6 +168,24 @@ fn draw_search_bar(
         (true, false) => p.text_muted,
     };
     icons::filter(frame, center(parts.filter), filter_color, bar);
+    // 「搜索结果」面板的开关：与漏斗一样是独立开关，开启时铺强调色底色。
+    let results_on = app.bars.results.open;
+    let results_usable =
+        app.editor.active().is_some_and(|doc| doc.shows_text()) && !app.markdown_focused();
+    draw_toggle(
+        frame,
+        p,
+        parts.results,
+        bar,
+        results_usable && hovered(SearchButton::Results),
+        results_on,
+    );
+    let results_color = match (results_usable, results_on) {
+        (false, _) => p.text_dim,
+        (true, true) => p.accent,
+        (true, false) => p.text_muted,
+    };
+    icons::list_view(frame, center(parts.results), results_color, bar);
     draw_button(
         frame,
         p,
@@ -211,6 +229,195 @@ fn draw_search_bar(
     }
 
     caret
+}
+
+/// 绘制停靠在编辑区底部的搜索结果面板：只列出命中的行，点击后上方源文件跳到对应行。
+///
+/// 结果来自 [`crate::app::editor::results::SearchResults`]，目前由查找条产生一组，将来多组
+/// 高级搜索的结果会合并成同一份列表，这里按组分别上色。
+pub(super) fn draw_results(app: &App, frame: &mut Frame<'_>) {
+    let p = &*app.palette;
+    let card = app.layout.results;
+    let parts = app.results_parts();
+    let panel = &app.bars.results;
+    let results = &panel.results;
+    let count = results.lines.len();
+    // 面板或窗口刚变高时，状态里的滚动量可能还没来得及按新高度收紧；绘制时再钳一次，
+    // 保证新露出的区域立刻画上行，而不是留白到用户下一次滚动。
+    let max_scroll = (count as f32 * parts.row_h - parts.list.h).max(0.0);
+    let scroll = panel.scroll.min(max_scroll);
+    let hovered = |hit| app.pointer.hover == Hover::Results(hit);
+    draw_card(frame, p, card, RADIUS_BAR, p.popup_bg);
+
+    // 上沿的短横线：按住上下拖动改变面板高度。
+    let handle = Rect::new(
+        card.x + ((card.w - 36.0) / 2.0).max(0.0),
+        card.y + 2.0,
+        36.0_f32.min(card.w),
+        3.0,
+    );
+    frame.rect_clipped(handle, 2.0, p.popup_border, card);
+
+    let title = t!("workspace-results-title");
+    let summary = if !results.complete && !results.groups.is_empty() {
+        format!("{title} · {}", t!("workspace-results-searching"))
+    } else if count == 0 {
+        format!("{title} · {}", t!("workspace-results-empty"))
+    } else {
+        let hits = t!("workspace-results-count", count = results.total);
+        let at = t!(
+            "workspace-results-position",
+            index = panel.current.unwrap_or(0) + 1
+        );
+        let ms = results.elapsed_ms.unwrap_or(0).max(1);
+        format!("{title} · {hits} · {at} · {ms} ms")
+    };
+    let summary_clip = Rect::new(
+        card.x,
+        parts.header.y,
+        (parts.close.x - 12.0 - card.x).max(0.0),
+        parts.header.h,
+    );
+    ui_text(
+        frame,
+        app,
+        card.x + 10.0,
+        parts.header,
+        &summary,
+        p.text_muted,
+        summary_clip,
+    );
+    draw_button(
+        frame,
+        p,
+        parts.close,
+        card,
+        hovered(ResultsHit::Close),
+        false,
+    );
+    icons::close(frame, center(parts.close), 7.0, p.text_muted, card);
+    if count == 0 {
+        return;
+    }
+
+    // 行号一栏按最大行号定宽，滚动、悬停时都不变。
+    let size = app.fonts.ui_small;
+    let digit = frame.measure(Font::mono(size), "0");
+    let last = results.lines.last().copied().unwrap_or(0) + 1;
+    let numbers_w = digit * last.to_string().len() as f32 + 16.0;
+    let text_x = card.x + 8.0 + numbers_w;
+    // 每组条件编译一次，命中位置在可见行上现算，不依赖查找条的匹配窗口。
+    let matchers: Vec<(usize, winc_editor::TextSearch)> = results
+        .groups
+        .iter()
+        .enumerate()
+        .filter_map(|(index, group)| {
+            winc_editor::TextSearch::new(
+                &group.query,
+                group.case_sensitive,
+                group.whole_word,
+                group.regex,
+            )
+            .ok()
+            .map(|matcher| (index, matcher))
+        })
+        .collect();
+
+    for index in parts.visible(scroll, count) {
+        let row = parts.row(index, scroll);
+        let line = results.lines[index];
+        let text = app
+            .editor
+            .active()
+            .map(|doc| doc.text().line_content(line).slice().to_string())
+            .unwrap_or_default();
+        frame.within(parts.list, |frame| {
+            let pill = Rect::new(
+                card.x + 6.0,
+                row.y + 1.0,
+                (card.w - 12.0).max(0.0),
+                row.h - 2.0,
+            );
+            if let Some(color) = super::row_color(
+                p,
+                panel.current == Some(index),
+                false,
+                hovered(ResultsHit::Row(index)),
+            ) {
+                frame.rect_clipped(pill, RADIUS_ROW, color, parts.list);
+            }
+            let number = (line + 1).to_string();
+            let number_x =
+                card.x + 8.0 + numbers_w - 8.0 - frame.measure(Font::mono(size), &number);
+            crate::view::git::log::mono(
+                app,
+                frame,
+                (number_x, row),
+                &number,
+                p.text_muted,
+                parts.list,
+            );
+
+            // 文字让出右端的滚动条，长行不会画到滑块下面。
+            let text_right = (parts.list.right() - SCROLLBAR_HIT).max(text_x);
+            let clip = Rect::new(text_x, row.y, text_right - text_x, row.h);
+            let mut marks: Vec<(usize, usize, usize)> = matchers
+                .iter()
+                .flat_map(|(group, matcher)| {
+                    matcher
+                        .find_all(&text)
+                        .into_iter()
+                        .map(move |(start, end)| (start, end, *group))
+                })
+                .collect();
+            marks.sort_by_key(|mark| mark.0);
+            let mut x = text_x;
+            let mut at = 0;
+            for (start, end, group) in marks {
+                if start < at || end > text.len() {
+                    continue;
+                }
+                x = crate::view::git::log::mono(
+                    app,
+                    frame,
+                    (x, row),
+                    &text[at..start],
+                    p.text_muted,
+                    clip,
+                );
+                let matched = &text[start..end];
+                let width = frame.measure(Font::mono(size), matched);
+                let color =
+                    super::WORD_HIGHLIGHT_COLORS[group % super::WORD_HIGHLIGHT_COLORS.len()];
+                frame.rect_clipped(
+                    Rect::new(x - 1.0, row.y + 3.0, (width + 2.0).max(3.0), row.h - 6.0),
+                    3.0,
+                    color,
+                    clip,
+                );
+                x = crate::view::git::log::mono(app, frame, (x, row), matched, p.text, clip);
+                at = end;
+            }
+            crate::view::git::log::mono(app, frame, (x, row), &text[at..], p.text_muted, clip);
+        });
+    }
+}
+
+/// 绘制搜索结果面板右端的竖直滚动条：平时淡出，滚动或鼠标移上去时显示，滑块可拖动。
+pub(super) fn draw_results_scrollbar(app: &mut App, frame: &mut Frame<'_>) {
+    let parts = app.results_parts();
+    let scroll = app.bars.results.scroll;
+    let content = app.bars.results.results.lines.len() as f32 * parts.row_h;
+    let owner = app.editor.active().map_or(0, |doc| doc.id.0);
+    super::draw_scrollbar(
+        app,
+        frame,
+        crate::app::ScrollArea::Results,
+        owner,
+        parts.list,
+        scroll,
+        content,
+    );
 }
 
 /// 绘制跳转条（⌃G）：样式与查找条相同，浮在编辑区顶部居中，右端显示总行数。

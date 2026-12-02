@@ -303,6 +303,7 @@ impl App {
             SearchButton::Regex => self.bars.search.regex = !self.bars.search.regex,
             SearchButton::Prev => self.find_next(true),
             SearchButton::Next => self.find_next(false),
+            SearchButton::Results => self.toggle_results(),
             SearchButton::Filter => self.toggle_line_filter(),
             SearchButton::Close => self.close_search(),
             SearchButton::ReplaceOne => self.replace_current(),

@@ -620,6 +620,11 @@ enum Drag {
         start: f32,
         size: f32,
     },
+    /// 拖动搜索结果面板的上沿：按下时的纵坐标、面板当时显示的行数（可为小数）。
+    ResultsResize {
+        start_y: f32,
+        start_rows: f32,
+    },
     /// 拖动分栏预览中间的分隔线：按下时的横坐标、源代码一侧当时的宽度（逻辑像素）。
     SplitDivider {
         start_x: f32,
@@ -1161,13 +1166,20 @@ impl App {
         self.blink.visible = true;
     }
 
-    /// 在每帧绘制之前推进搜索：继续搜索一个时间片；等待中的跳转已有结果时执行跳转，并按
-    /// 搜索结果过滤行。
+    /// 在每帧绘制之前推进搜索，并把结果整理给底部的结果面板。
     pub(in crate::app) fn advance_search(&mut self) {
+        self.advance_find();
+        self.sync_results();
+    }
+
+    /// 继续搜索一个时间片；等待中的跳转已有结果时执行跳转，并按搜索结果过滤行。
+    fn advance_find(&mut self) {
         // 查找条关闭时也可能有等待中的跳转：⌘G、F3 在大文件中一个时间片内没有搜到下一处；
-        // Vim 层的查找在查找条关闭时同样高亮匹配。
-        let searching =
-            self.bars.find.open || self.bars.find.pending_jump.is_some() || self.vim_highlights();
+        // Vim 层的查找、单独打开的结果面板同样推进搜索。
+        let searching = self.bars.find.open
+            || self.bars.results.open
+            || self.bars.find.pending_jump.is_some()
+            || self.vim_highlights();
         if searching && let Some((id, _)) = self.update_diff_find() {
             self.advance_find_jump(id);
             self.apply_line_filter();

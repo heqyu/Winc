@@ -37,6 +37,8 @@ pub(crate) enum ScrollArea {
     TreeHorizontal,
     /// 全局搜索的结果列表。
     Panel,
+    /// 编辑区底部的搜索结果面板。
+    Results,
     /// 提交视图的改动列表。
     Commit,
     /// 提交视图中提交历史一组的各行。
@@ -77,7 +79,7 @@ pub(crate) enum ScrollArea {
 
 impl ScrollArea {
     /// 全部区域，遍历时用。
-    const ALL: [ScrollArea; 25] = [
+    const ALL: [ScrollArea; 26] = [
         ScrollArea::Editor,
         ScrollArea::EditorHorizontal,
         ScrollArea::DiffLeftHorizontal,
@@ -85,6 +87,7 @@ impl ScrollArea {
         ScrollArea::Tree,
         ScrollArea::TreeHorizontal,
         ScrollArea::Panel,
+        ScrollArea::Results,
         ScrollArea::Commit,
         ScrollArea::CommitHistory,
         ScrollArea::GitPanel,
@@ -115,6 +118,7 @@ impl ScrollArea {
             ScrollArea::Tree => Some(Scrollbar::Tree),
             ScrollArea::TreeHorizontal => Some(Scrollbar::TreeHorizontal),
             ScrollArea::Panel => Some(Scrollbar::Panel),
+            ScrollArea::Results => Some(Scrollbar::Results),
             ScrollArea::Commit => Some(Scrollbar::Commit),
             ScrollArea::CommitHistory => Some(Scrollbar::CommitHistory),
             ScrollArea::GitPanel => Some(Scrollbar::GitPanel),

@@ -530,10 +530,12 @@ impl App {
         self.check_waiting();
 
         if self.editor.documents.is_empty() {
-            // 最后一个标签关闭后，查找条和跳转条随之关闭。「只显示匹配的行」也必须关闭，
-            // 否则之后打开其他文件并查找下一个时，该文件会因残留的筛选状态而被隐藏一部分行。
+            // 最后一个标签关闭后，查找条和跳转条随之关闭。「只显示匹配的行」与底部搜索结果
+            // 面板也必须关闭，否则之后打开其他文件并查找下一个时，该文件会因残留的筛选状态
+            // 而被隐藏一部分行，或显示属于旧文件的结果。
             self.bars.find.open = false;
             self.bars.find.filter_lines = false;
+            self.bars.results.open = false;
             let goto_open = self.bars.goto_input.take().is_some();
 
             // 文件树中输入名字同样使用 `Focus::Prompt`；只有跳转条打开时，该焦点才属于跳转条。

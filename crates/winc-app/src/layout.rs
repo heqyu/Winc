@@ -81,6 +81,9 @@ pub struct Layout {
     pub minimap: Rect,
     /// 悬浮在编辑区右上角的查找条，展开替换时为两行高；关闭时尺寸为 0。
     pub search: Rect,
+    /// 停靠在编辑区底部的搜索结果面板：只列出命中的行；关闭时尺寸为 0。由
+    /// `App::place_results_panel` 计算。
+    pub results: Rect,
     /// 快速打开面板（⌘P）：输入框加结果列表；关闭时尺寸为 0。
     pub picker: Rect,
     /// 窗口底部的状态栏。
@@ -235,6 +238,7 @@ impl Layout {
             text,
             minimap: Rect::default(),
             search,
+            results: Rect::default(),
             picker,
             status,
             terminal: Rect::default(),
@@ -501,6 +505,8 @@ pub enum Scrollbar {
     TreeHorizontal,
     /// 全局搜索结果列表的竖直滚动条。
     Panel,
+    /// 编辑区底部搜索结果面板的竖直滚动条。
+    Results,
     /// 提交视图改动列表的竖直滚动条。
     Commit,
     /// 文件视图底部大纲符号列表的竖直滚动条。
