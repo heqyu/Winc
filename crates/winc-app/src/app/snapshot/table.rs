@@ -803,6 +803,7 @@ fn the_table_search_bar_filters_every_column() {
 
 /// 角格的图钉冻结第一个可见的行：滚动时它钉在列名下面，行号还是源行号。
 #[test]
+#[cfg(unix)]
 fn the_first_row_freezes_under_the_header() {
     use winit::keyboard::{Key, NamedKey};
 

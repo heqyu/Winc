@@ -975,6 +975,18 @@ impl App {
         self.fetch_tree();
     }
 
+    /// 测试用：这一帧是否已请求重绘。
+    #[cfg(test)]
+    pub(crate) fn frame_dirty(&self) -> bool {
+        self.frame.dirty
+    }
+
+    /// 测试用：清除重绘请求，便于观察后续操作是否再次请求。
+    #[cfg(test)]
+    pub(crate) fn clear_frame_dirty(&mut self) {
+        self.frame.dirty = false;
+    }
+
     /// 在后台线程上执行 `job`，完成后发送事件 `done` 唤醒界面线程处理结果（[`App::finished`]）。
     ///
     /// 测试中没有事件循环：在当前线程上执行 `job`，之后直接调用 [`App::finished`] 处理结果。

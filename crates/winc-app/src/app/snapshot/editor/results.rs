@@ -4,7 +4,9 @@ use winit::event::{MouseButton, MouseScrollDelta, TouchPhase};
 
 use super::*;
 use crate::keymap::Action;
-use crate::layout::{RESULTS_DEFAULT_ROWS, ResultsHit, Scrollbar, SearchButton, results_max_rows};
+use crate::layout::{
+    RESULTS_DEFAULT_ROWS, ResultsHit, Scrollbar, SearchButton, SearchParts, results_max_rows,
+};
 
 /// 生成一份 80 行的日志样本：第 7、27、47、67 行含 `ERROR`，返回临时目录和文件路径。
 fn sample(name: &str) -> (PathBuf, PathBuf) {
