@@ -152,7 +152,9 @@ impl Shell {
         let Some(configured) = configured else {
             return (winc_lsp::servers_for(language))
                 .find_map(|server| {
-                    let program = self.find(server.name)?;
+                    let program = self
+                        .find(server.name)
+                        .or_else(|| winc_lsp::bundled_server_path(server.name))?;
                     let args = server.args.iter().map(|&arg| arg.to_owned()).collect();
                     Some(Resolved {
                         program,
@@ -168,6 +170,7 @@ impl Shell {
             (!winc_backend::is_remote(path) && is_executable(path)).then(|| path.to_owned())
         } else {
             self.find(&name)
+                .or_else(|| winc_lsp::bundled_server_path(&name))
         };
         let program = program.ok_or_else(|| {
             Error::new(

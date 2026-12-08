@@ -26,6 +26,7 @@ fn defaults_preserve_python_priority_and_share_language_servers() {
     );
     assert_eq!(language_id("python", Path::new("a.py")), "python");
     assert_eq!(names("latex"), ["texlab"]);
+    assert_eq!(names("lua"), ["lua-language-server", "emmylua_ls"]);
     assert!(names("text").is_empty());
 }
 
@@ -39,6 +40,8 @@ fn servers_spell_their_commands_and_version_queries() {
         "pyright-langserver --stdio"
     );
     assert_eq!(find("gopls").version, Some(&["version"][..]));
+    assert_eq!(find("emmylua_ls").command_line(), "emmylua_ls");
+    assert_eq!(find("emmylua_ls").version, Some(&["--version"][..]));
     // 设置中写入的命令按内置服务器识别，参数不同即为自定义命令。
     let pyright = server_with_command("python", " pyright-langserver --stdio ");
     assert_eq!(
@@ -55,6 +58,44 @@ fn servers_spell_their_commands_and_version_queries() {
         unversioned,
         ["basedpyright-langserver", "pyright-langserver"]
     );
+}
+
+/// Lua 的两种内置服务器都可作为项目根标记；EmmyLua 用 `.emmyrc.json`。
+#[test]
+fn lua_root_markers_cover_both_lua_servers() {
+    let markers = root_markers("lua");
+    assert!(markers.contains(&".luarc.json"));
+    assert!(markers.contains(&".emmyrc.json"));
+    assert!(markers.contains(&".emmyrc.jsonc"));
+}
+
+/// 扩展目录里的 `EmmyLua` 语言服务器按扩展名版本取最新的一份；其他服务器不走这条路径。
+#[test]
+fn emmylua_ls_is_discovered_in_extension_directories() {
+    let exe = if cfg!(windows) {
+        "emmylua_ls.exe"
+    } else {
+        "emmylua_ls"
+    };
+    let entries = [
+        format!("tangzx.emmylua-0.8.0-linux-x64/server/{exe}"),
+        format!("tangzx.emmylua-0.9.41-win32-x64/server/{exe}"),
+        "other-extension/server/other".to_owned(),
+    ];
+    let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+    let dir = sample_tree("emmylua-extensions", &refs);
+    let latest = dir
+        .join("tangzx.emmylua-0.9.41-win32-x64")
+        .join("server")
+        .join(exe);
+    assert_eq!(emmylua_ls_in(&dir), Some(latest.clone()));
+    assert_eq!(emmylua_ls_in(&dir.join("nonexistent")), None);
+    assert_eq!(
+        emmylua_ls_in(&dir.join("tangzx.emmylua-0.8.0-linux-x64")),
+        None
+    );
+    assert_eq!(bundled_server_path("lua-language-server"), None);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// 在临时目录中创建样本目录树：以 `/` 结尾的项为目录，其余为空文件。

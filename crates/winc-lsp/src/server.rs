@@ -28,11 +28,12 @@ impl Server {
     }
 }
 
-/// 内置服务器（项，9）。同一语言按表中顺序选取第一个已安装的命令。
+/// 内置服务器（项，10）。同一语言按表中顺序选取第一个已安装的命令。
 ///
-/// 共用服务器的语言列在同一项中。为 Python 保留多个候选，可使用已安装的实现。
+/// 共用服务器的语言列在同一项中。为 Python 与 Lua 保留多个候选，可使用已安装的实现。
 /// basedpyright 与 pyright 的服务器入口没有版本参数，未指定通信方式时报错并以非零状态退出，
-/// 因此不查询版本，只检查程序是否存在。
+/// 因此不查询版本，只检查程序是否存在。EmmyLua 随编辑器扩展安装时常常不在 `PATH` 中，
+/// 由 [`bundled_server_path`] 在扩展目录里查找。
 pub const SERVERS: &[Server] = &[
     Server {
         name: "rust-analyzer",
@@ -88,6 +89,13 @@ pub const SERVERS: &[Server] = &[
         languages: &["lua"],
         version: Some(&["--version"]),
     },
+    Server {
+        // 默认经标准输入输出通信，不需要参数；`--version` 只打印版本后退出。
+        name: "emmylua_ls",
+        args: &[],
+        languages: &["lua"],
+        version: Some(&["--version"]),
+    },
 ];
 
 /// 按优先顺序返回支持该语言的内置服务器。
@@ -101,6 +109,54 @@ pub fn servers_for(language: &str) -> impl Iterator<Item = &'static Server> {
 /// 没有时返回 `None`，即自定义命令。
 pub fn server_with_command(language: &str, configured: &str) -> Option<&'static Server> {
     servers_for(language).find(|server| server.command_line() == configured.trim())
+}
+
+/// 返回随编辑器扩展安装、不在 `PATH` 中的内置服务器的绝对路径；没有时返回 `None`。
+///
+/// `EmmyLua` 的语言服务器放在扩展的 `server/` 目录下，扩展又装在主目录的编辑器扩展目录中。
+/// 目录名带版本号和平台（如 `tangzx.emmylua-0.9.41-win32-x64`），按字典序取最后一项，
+/// 即同一目录下版本最新的一个。只在 `PATH` 中找不到程序时调用；函数访问磁盘，调用方应在
+/// 后台线程调用。
+pub fn bundled_server_path(name: &str) -> Option<PathBuf> {
+    if name != "emmylua_ls" {
+        return None;
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    const EXTENSIONS: &[&str] = &[
+        ".codebuddycn/extensions",
+        ".vscode/extensions",
+        ".vscode-oss/extensions",
+        ".vscode-server/extensions",
+        ".cursor/extensions",
+        ".windsurf/extensions",
+    ];
+    EXTENSIONS
+        .iter()
+        .find_map(|relative| emmylua_ls_in(&PathBuf::from(&home).join(relative)))
+}
+
+/// 返回扩展目录 `extensions` 中 `EmmyLua` 语言服务器的路径；找不到时返回 `None`。
+///
+/// 与 [`bundled_server_path`] 分开，便于在临时目录上测试而不依赖本机环境。
+fn emmylua_ls_in(extensions: &Path) -> Option<PathBuf> {
+    let exe = if cfg!(windows) {
+        "emmylua_ls.exe"
+    } else {
+        "emmylua_ls"
+    };
+    let mut found: Vec<PathBuf> = (std::fs::read_dir(extensions).ok()?)
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("tangzx.emmylua-")
+        })
+        .map(|entry| entry.path().join("server").join(exe))
+        .filter(|path| path.is_file())
+        .collect();
+    found.sort();
+    found.pop()
 }
 
 /// 返回打开文档时发送的协议语言标识。
@@ -148,8 +204,14 @@ pub fn root_markers(language: &str) -> &'static [&'static str] {
         // tsserver 按 `tsconfig.json` 与 `jsconfig.json` 划分项目，从 `package.json` 所在
         // 目录解析依赖。
         "typescript" | "tsx" | "javascript" => &["package.json", "tsconfig.json", "jsconfig.json"],
-        // lua-language-server 读取工作区根目录中的 `.luarc.json` 与 `.luarc.jsonc`。
-        "lua" => &[".luarc.json", ".luarc.jsonc"],
+        // lua-language-server 读取 `.luarc.json` / `.luarc.jsonc`；EmmyLua（emmylua_ls）
+        // 读取 `.emmyrc.json` / `.emmyrc.jsonc`。
+        "lua" => &[
+            ".luarc.json",
+            ".luarc.jsonc",
+            ".emmyrc.json",
+            ".emmyrc.jsonc",
+        ],
         // texlab 以这些文件所在的目录为编译的根目录。
         "latex" => &[
             ".texlabroot",
