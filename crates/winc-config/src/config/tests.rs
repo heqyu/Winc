@@ -342,23 +342,8 @@ fn project_configs_only_read_the_format_section() {
         Some("biome format --stdin-file-path={file}")
     );
     assert_eq!(config.editor_size, None, "项目改不了编辑器的字号");
-    assert_eq!(problems, ["项目设置仅支持 format 和 navigation，已忽略 editor"]);
+    assert_eq!(problems, ["项目设置仅支持 format，已忽略 editor"]);
     assert!(!Config::parse_project("[]").1.is_empty());
-
-    let (config, problems) = Config::parse_project(
-        r#"{
-                "navigation": { "commands": { "Lua": "lua-nav-server" } }
-            }"#,
-    );
-    assert!(
-        problems.is_empty(),
-        "navigation 是项目设置认识的键：{problems:?}"
-    );
-    assert_eq!(
-        config.navigation_commands.get("lua").map(String::as_str),
-        Some("lua-nav-server"),
-        "语言写成显示的名字时统一存成 id"
-    );
 
     let dir = std::env::temp_dir().join(format!("winc-project-config-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -164,7 +164,6 @@ impl App {
                 name_hint: None,
                 navigation: Default::default(),
                 definitions: None,
-                nav_server: None,
             },
             overlays: crate::app::input::Overlays {
                 form_dialog: None,
