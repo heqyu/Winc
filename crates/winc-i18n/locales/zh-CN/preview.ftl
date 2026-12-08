@@ -67,6 +67,8 @@ preview-markdown-link-open-failed = 无法打开链接：{ $error }
 preview-markdown-cache-folder-invalid = 缓存目录无效
 preview-markdown-download-failed = 下载失败
 preview-markdown-drop-restructures = 无法移到这里：会改变文档的结构
+preview-markdown-insert-above = 在上方插入块
+preview-markdown-insert-below = 在下方插入块
 
 ## Markdown 表格工具栏
 
@@ -99,6 +101,7 @@ preview-table-unfreeze = 取消冻结
 preview-browser-open = 在浏览器中打开
 preview-browser-unsaved = 已在浏览器中打开；浏览器显示上次保存的内容，不含未保存的修改
 preview-browser-failed = 无法打开浏览器：{ $error }
+preview-browser-none = 未设置默认浏览器
 
 ## Word 文档预览
 

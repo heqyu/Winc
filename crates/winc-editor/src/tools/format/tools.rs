@@ -136,6 +136,7 @@ pub const PRESETS: &[Preset] = &[
         languages: &[
             "javascript",
             "typescript",
+            "tsx",
             "vue",
             "css",
             "scss",
@@ -158,11 +159,36 @@ pub const PRESETS: &[Preset] = &[
         name: "Biome",
         task: Task::Format,
         command: "biome format --stdin-file-path={file}",
-        languages: &["javascript", "typescript", "css", "json"],
+        languages: &["javascript", "typescript", "tsx", "css", "json"],
         auto: Auto::When(&[
             Sign::File("biome.json"),
             Sign::File("biome.jsonc"),
             Sign::Package("@biomejs/biome"),
+        ]),
+    },
+    Preset {
+        name: "Oxfmt",
+        task: Task::Format,
+        command: "oxfmt --stdin-filepath {file}",
+        languages: &[
+            "javascript",
+            "typescript",
+            "tsx",
+            "vue",
+            "css",
+            "scss",
+            "less",
+            "html",
+            "markdown",
+            "yaml",
+            "json",
+        ],
+        auto: Auto::When(&[
+            Sign::File(".oxfmtrc.json"),
+            Sign::File(".oxfmtrc.jsonc"),
+            Sign::File("oxfmt.config.ts"),
+            Sign::File("oxfmt.config.mts"),
+            Sign::Package("oxfmt"),
         ]),
     },
     // 排在 Ruff 前面：项目可能用 Ruff 做检查、用 Black 格式化，而 Black 只做格式化，
@@ -261,14 +287,14 @@ pub const PRESETS: &[Preset] = &[
         name: "ESLint",
         task: Task::Fix,
         command: "eslint --stdin --stdin-filename {file} --fix-dry-run --format json",
-        languages: &["javascript", "typescript", "vue"],
+        languages: &["javascript", "typescript", "tsx", "vue"],
         auto: Auto::When(ESLINT_FILES),
     },
     Preset {
         name: "Biome",
         task: Task::Fix,
         command: "biome lint --write --stdin-file-path={file}",
-        languages: &["javascript", "typescript", "css"],
+        languages: &["javascript", "typescript", "tsx", "css"],
         auto: Auto::When(&[
             Sign::File("biome.json"),
             Sign::File("biome.jsonc"),
@@ -384,13 +410,6 @@ impl Survey {
             self.listings.insert(level.to_path_buf(), names);
         }
         levels
-    }
-
-    /// 返回向文件系统询问过的路径、目录和配置文件的个数（测试用）。
-    #[cfg(test)]
-    pub(super) fn asked(&self) -> usize {
-        let files = &self.files;
-        self.listings.len() + files.checked.len() + files.packages.len() + files.pyprojects.len()
     }
 }
 

@@ -36,9 +36,10 @@ const FIT_MAX: f32 = 2.0;
 fn view_area(app: &App) -> Rect {
     let l = app.layout;
     if l.split.w > 0.0 {
-        let left = l.editor.x.min(l.split.x);
+        let (x, y) = (l.editor.x.min(l.split.x), l.editor.y.min(l.split.y));
         let right = l.editor.right().max(l.split.right());
-        Rect::new(left, l.editor.y, right - left, l.editor.h)
+        let bottom = l.editor.bottom().max(l.split.bottom());
+        Rect::new(x, y, right - x, bottom - y)
     } else {
         l.editor
     }
@@ -211,7 +212,7 @@ fn draw_items(
                 color,
                 ..
             } => {
-                frame.text(*font, (left + x, top + baseline), text, *color, clip);
+                text.draw(frame, *font, (left + x, top + baseline), *color, clip);
             }
             Item::Fill {
                 rect,

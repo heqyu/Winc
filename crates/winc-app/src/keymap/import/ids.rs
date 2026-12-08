@@ -127,6 +127,7 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         &["workbench.action.files.newUntitledFile"],
     ),
     (NewWindow, &[], &["workbench.action.newWindow"]),
+    (ReloadFromDisk, &["Synchronize"], &[]),
     (
         OpenFile,
         &["OpenFile"],
@@ -145,8 +146,15 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         &["ManageRecentProjects"],
         &["workbench.action.openRecent"],
     ),
+    (OpenRecentFile, &["RecentFiles"], &[]),
     (Save, &["SaveAll"], &["workbench.action.files.save"]),
+    (
+        SaveWithoutFormatting,
+        &[],
+        &["workbench.action.files.saveWithoutFormatting"],
+    ),
     (SaveAs, &[], &["workbench.action.files.saveAs"]),
+    (SaveAll, &[], &["workbench.action.files.saveAll"]),
     (
         CloseTab,
         &["CloseContent", "CloseEditor"],
@@ -172,6 +180,11 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         PreviousTab,
         &["PreviousTab"],
         &["workbench.action.previousEditor"],
+    ),
+    (
+        ToggleExpandedPane,
+        &[],
+        &["workbench.action.toggleEditorWidths"],
     ),
     (FocusTab1, &[], &["workbench.action.openEditorAtIndex1"]),
     (FocusTab2, &[], &["workbench.action.openEditorAtIndex2"]),
@@ -237,6 +250,7 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         &["Terminal.OpenInTerminal"],
         &["workbench.action.terminal.openNativeConsole"],
     ),
+    (Restart, &["RestartIde"], &["workbench.action.reloadWindow"]),
     (Quit, &["Exit"], &["workbench.action.quit"]),
     (Undo, &["$Undo"], &["undo"]),
     (Redo, &["$Redo"], &["redo"]),
@@ -549,6 +563,11 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         &["workbench.action.togglePanel"],
     ),
     (
+        ToggleOtherTerminalPanel,
+        &[],
+        &["workbench.action.toggleAuxiliaryBar"],
+    ),
+    (
         RunConfiguration,
         &["Run", "RunClass"],
         &["workbench.action.debug.run"],
@@ -560,6 +579,7 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
     ),
     (EditRunConfigurations, &["editRunConfigurations"], &[]),
     (RunCurrentFile, &[], &["python.execInTerminal"]),
+    (SelectPythonInterpreter, &[], &["python.setInterpreter"]),
     (
         NewTerminal,
         &["Terminal.NewTab"],

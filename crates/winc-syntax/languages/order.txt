@@ -13,6 +13,7 @@ objective-cpp
 java
 kotlin
 swift
+cangjie
 scala
 groovy
 csharp
@@ -23,6 +24,7 @@ perl
 r
 dart
 zig
+jai
 haskell
 elixir
 erlang

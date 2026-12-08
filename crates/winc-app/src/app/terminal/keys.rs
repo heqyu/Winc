@@ -2,7 +2,8 @@
 
 use super::*;
 use winc_config::TerminalRightClick;
-use winit::keyboard::PhysicalKey;
+
+use crate::keymap::latin;
 
 impl App {
     /// 把字节写给正在看的标签里的程序：回到最新的输出；程序的输出到了下一帧马上能发，不等这一帧
@@ -180,9 +181,14 @@ impl App {
 
     /// ⌘K：清掉屏幕和回滚缓冲，提示符留在第一行。
     pub(in crate::app) fn clear_terminal(&mut self) {
-        if let (Some(client), Some(tab)) = (&self.terminal.client, self.terminal.tab()) {
-            client.send(&ToHelper::Clear { tab: tab.id });
+        let Some(id) = self.terminal.tab().map(|tab| tab.id) else {
+            return;
+        };
+        if let Some(client) = &self.terminal.client {
+            client.send(&ToHelper::Clear { tab: id });
         }
+        // 输出清掉后，从中得到的报错标记一并清除。
+        self.forget_run_problems(id);
     }
 
     /// 往上（`lines` 为正）或往下翻回滚缓冲。
@@ -394,18 +400,6 @@ impl App {
     }
 }
 
-/// 返回 ⌃、Meta 组合按键时使用的字符：按物理键位换成美式键盘上的字符。
-///
-/// 俄文、希腊文等键盘上键面印的不是拉丁字母（⌃C 所在的键印的是「С」），只用键面的字符
-/// 发不出 ⌃C。这里按 `key` 给出的键位取字：`KeyC` 换成 `c`，字母、数字与标点同理；键面
-/// 已经是 ASCII 时原样返回。
-fn latin(c: char, key: PhysicalKey) -> char {
-    if c.is_ascii() {
-        return c;
-    }
-    crate::keymap::us_char(key).unwrap_or(c)
-}
-
 /// ⇧ 加上键上的字符（美式键盘的排法）：Meta 组合要发 `ESC !` 这样的字符时用。
 fn shifted(c: char) -> char {
     const PAIRS: [(char, char); 21] = [
@@ -439,6 +433,3 @@ fn shifted(c: char) -> char {
         .find(|&&(from, _)| from == c)
         .map_or(c, |&(_, to)| to)
 }
-
-#[cfg(test)]
-mod tests;

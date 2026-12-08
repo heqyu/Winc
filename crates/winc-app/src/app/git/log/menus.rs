@@ -108,6 +108,45 @@ impl App {
         Some(view.commits.get(row)?.oid.clone())
     }
 
+    /// 右键点在日志里选中的一段提交上：返回这一段的提交号，新的在前；点在这一段以外时返回
+    /// `None`（由 [`Self::log_context_target`] 改选被点击的提交）。
+    pub(in crate::app) fn log_range_context_target(
+        &mut self,
+        x: f32,
+        y: f32,
+    ) -> Option<Vec<String>> {
+        if !self.log_active() {
+            return None;
+        }
+        let (LogTarget::Row(row) | LogTarget::Avatar(row)) =
+            crate::layout::hit(&self.hits.log, x, y)?
+        else {
+            return None;
+        };
+        let view = self.log_view()?;
+        let (top, bottom) = view
+            .selected_range()
+            .filter(|(a, b)| (*a..=*b).contains(&row))?;
+        let oids = view.commits[top..=bottom]
+            .iter()
+            .map(|c| c.oid.clone())
+            .collect();
+        self.focus = self.log_focus();
+        Some(oids)
+    }
+
+    /// 选中的一段提交 `oids` 能否压缩：没有别的 Git 操作在进行，日志与提交视图是同一个仓库，
+    /// 而且都在当前分支上。是否在当前分支上连续，读出变基范围时再查（见
+    /// [`App::start_squash_commits`]）。
+    pub(in crate::app) fn log_commits_squashable(&self, oids: &[String]) -> bool {
+        let Some(view) = self.log_view() else {
+            return false;
+        };
+        let actions = self.log_commit_actions(oids.first().map_or("", String::as_str), true);
+        let same = self.active_log_root() == self.git.root.as_deref();
+        actions.enabled && same && oids.iter().all(|oid| view.on_head(oid) != Some(false))
+    }
+
     /// 提交号是 `oid` 的提交：`in_log` 时在显示着的日志里找，否则在提交视图的提交历史里找。
     pub(in crate::app) fn log_commit(&self, oid: &str, in_log: bool) -> Option<Commit> {
         if !in_log {
@@ -160,6 +199,8 @@ impl App {
                 .any(|c| c.oid == oid && !c.parents.is_empty()),
             changes: same && status.is_some_and(|s| !s.entries.is_empty()),
             in_log,
+            // 网页按提交视图所在仓库的远程拼出：日志属于别的仓库时没有。
+            web: same && self.web_repo(None).is_some(),
         }
     }
 
@@ -197,6 +238,8 @@ impl App {
                 | MenuCommand::LogCopyMessage
                 | MenuCommand::LogCopyPatch
                 | MenuCommand::CommitLink(_)
+                | MenuCommand::LogOpenInBrowser
+                | MenuCommand::LogCopyWebLink
                 | MenuCommand::LogGoTo
                 | MenuCommand::LogGoToChild
                 | MenuCommand::LogGoToParent
@@ -282,6 +325,12 @@ impl App {
             MenuCommand::LogCopyShortOid => {
                 self.flash(t!("git-log-copied-short-oid", commit = tag.as_str()));
                 self.set_clipboard(tag, false);
+            }
+            MenuCommand::LogOpenInBrowser | MenuCommand::LogCopyWebLink => {
+                if let Some(repo) = self.web_repo(None) {
+                    let copy = command == MenuCommand::LogCopyWebLink;
+                    self.open_web_link(repo.commit(&oid), copy);
+                }
             }
             MenuCommand::LogGoTo => self.open_go_to_revision(),
             MenuCommand::LogGoToChild | MenuCommand::LogGoToParent => {
@@ -374,7 +423,10 @@ impl App {
             ),
             LogConfirmed::DropCommit(plan) => super::super::rewrite::drop_prompt(plan),
             // 删除储藏、分支的确认在分支菜单中进行，不经过这里。
-            LogConfirmed::DropStash(_) | LogConfirmed::DeleteBranch(..) => {
+            LogConfirmed::DropStash(_)
+            | LogConfirmed::DropStashes(_)
+            | LogConfirmed::DeleteBranch(..)
+            | LogConfirmed::DeleteRemoteBranch(..) => {
                 return self.run_log_confirmed(op);
             }
         };
@@ -430,7 +482,20 @@ impl App {
                     move |git, root| git.stash(root, "drop", &stash.oid),
                 );
             }
-            LogConfirmed::DeleteBranch(name, force) => self.run_delete_branch(name, force),
+            LogConfirmed::DropStashes(confirmed) => {
+                let (root, oids) = *confirmed;
+                if self.git.root.as_ref() == Some(&root) {
+                    self.git_operate(t!("git-op-stash-drop-all").into(), move |git, root| {
+                        git.drop_stashes(root, &oids)
+                    });
+                }
+            }
+            LogConfirmed::DeleteBranch(name, force, also_remote) => {
+                self.run_delete_branch(name, force, also_remote)
+            }
+            LogConfirmed::DeleteRemoteBranch(name, local) => {
+                self.run_delete_remote_branch(name, local)
+            }
             LogConfirmed::DeleteTag(name, target) => self.delete_tag(name, target),
             LogConfirmed::RemoveRemote(name) => self.remove_remote(name),
             LogConfirmed::DropCommit(plan) => self.drop_commit(*plan),

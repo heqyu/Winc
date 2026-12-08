@@ -3,6 +3,16 @@
 menu-edit = Edit
 menu-emoji-symbols = Emoji & Symbols
 menu-settings = Settings…
+menu-about = About { $name }
+menu-services = Services
+menu-hide = Hide { $name }
+menu-hide-others = Hide Others
+menu-show-all = Show All
+menu-quit = Quit { $name }
+menu-file = File
+menu-find = Find
+menu-view = View
+menu-help = Help
 menu-install-command = Install winc Command…
 menu-release-notes = Release Notes
 menu-check-updates = Check for Updates
@@ -51,6 +61,7 @@ menu-copy-reference-unsaved = The file hasn’t been saved and has no path
 menu-tool-auto-format-desc = Uses the project’s configured tool first, then an installed one
 menu-tool-auto-fix-desc = Uses only the project’s configured fix tool
 menu-tool-not-installed = { $name } (Not Installed)
+menu-tool-status-unknown = { $name } (Installation Status Unknown)
 
 ## Commit menu in the log
 
@@ -61,8 +72,6 @@ menu-log-reset-branch = Reset “{ $branch }” to This Commit
 menu-log-reset-soft-desc = Keep all changes staged
 menu-log-reset-mixed-desc = Keep changes in the working tree, unstaged
 menu-log-reset-hard-desc = Discard all uncommitted changes
-menu-form-base-current-branch = { $branch } (Current Branch)
-menu-form-base-current-commit = Current Commit
 
 ## Branch menu
 
@@ -111,6 +120,9 @@ menu-compare-with-clipboard = Compare with Clipboard
 menu-compare-selection-with-clipboard = Compare Selection with Clipboard
 menu-compare-with-saved = Compare with Saved Version
 menu-compare-with-branch = Compare with Branch…
+menu-compare-with-tab = Compare with “{ $name }”
+menu-compare-with-active-tab = Compare with Current Tab
+menu-compare-with-other-tab = Compare with Other Tab
 menu-download = Download…
 menu-reveal-in-tree = Reveal in File Tree
 menu-tree-collapse-all = Collapse All Folders
@@ -165,15 +177,15 @@ menu-log-tags = Tags
 menu-git-roll-back = Roll Back
 menu-git-stash-files = Stash…
 menu-git-ignore = Add to .gitignore
+menu-git-exclude = Add to .git/info/exclude
 menu-git-ignore-file = This File
+menu-git-ignore-directory = This Folder
 menu-git-ignore-extension = All Files with This Extension
 menu-git-ignore-folder = Containing Folder
 menu-git-roll-back-change = Roll Back This Change
 menu-git-file-history = Show File History
 menu-git-blame = Blame
 menu-git-stash = Stash Changes…
-menu-git-local-branches = Local Branches
-menu-git-remote-branches = Remote Branches
 menu-log-checkout = Check Out Commit
 menu-log-new-worktree = Check Out This Commit in New Worktree
 menu-log-cherry-pick = Cherry-Pick onto Current Branch
@@ -187,6 +199,8 @@ menu-log-interactive-rebase = Interactively Rebase from Here…
 menu-log-reword = Edit Commit Message…
 menu-log-fixup = Fixup…
 menu-log-squash-into = Squash Into…
+menu-log-squash-commits = Squash Commits…
+menu-log-squash-count = Squash { $count } Commits…
 menu-log-drop-commit = Drop Commit…
 menu-log-undo-commit = Undo Commit…
 menu-log-push-up-to = Push All up to Here…
@@ -224,6 +238,7 @@ menu-commit-sort-name = Sort by Name
 menu-commit-sort-status = Sort by Status
 menu-commit-view = View and Sort
 menu-commit-discard-all = Discard All Changes…
+menu-commit-discard-checked = Discard Checked Changes…
 menu-commit-check-all = Check All
 menu-commit-uncheck-all = Uncheck All
 menu-commit-commits = Commit
@@ -255,6 +270,7 @@ menu-set-read-only-all = Set All Read-Only
 menu-clear-read-only-all = Clear Read-Only for All
 menu-shortcut-change = Change Shortcut…
 menu-edit-theme = Edit Theme
+menu-delete-theme = Delete Theme…
 menu-shortcut-add = Add Shortcut…
 menu-shortcut-remove = Remove Shortcut
 menu-shortcuts-reset-all = Reset All Shortcuts to Default
@@ -262,3 +278,7 @@ menu-shortcut-reset = Reset to Default
 
 menu-hex-copy-text = Copy as Text
 menu-hex-go-to = Go to Offset…
+
+menu-clear-recent = Clear Recent…
+menu-remove-from-recent = Remove from Recent
+menu-recent-rename = Rename…

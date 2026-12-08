@@ -67,6 +67,8 @@ preview-markdown-link-open-failed = Couldn’t open the link: { $error }
 preview-markdown-cache-folder-invalid = Invalid cache folder
 preview-markdown-download-failed = Download failed
 preview-markdown-drop-restructures = Can’t move here: this would change the document structure
+preview-markdown-insert-above = Insert Block Above
+preview-markdown-insert-below = Insert Block Below
 
 ## Markdown table toolbar
 
@@ -99,6 +101,7 @@ preview-table-unfreeze = Unfreeze Top Row
 preview-browser-open = Open in Browser
 preview-browser-unsaved = Opened in the browser. It shows the last saved version; you have unsaved changes.
 preview-browser-failed = Couldn’t open the browser: { $error }
+preview-browser-none = No default browser is set
 
 ## Word document preview
 

@@ -58,7 +58,7 @@ fn blame_maps_every_line_to_its_commit() {
              {a} 2 2\n\tline two\n\
              {zero} 3 3 1\nauthor Not Committed Yet\nauthor-time 1800000000\nauthor-tz -0530\nsummary Version of f from -\nfilename f\n\tnew line\n"
     );
-    let blame = parse_blame(&text);
+    let blame = parse_blame(text.as_bytes());
     assert_eq!(blame.lines, [0, 0, 1]);
     assert_eq!(blame.commits[0].author, "Ann");
     assert_eq!(blame.commits[0].summary, "First");
@@ -66,6 +66,89 @@ fn blame_maps_every_line_to_its_commit() {
     assert!(!blame.commits[0].uncommitted);
     assert!(blame.commits[1].uncommitted);
     assert_eq!(blame.commits[1].offset, -(5 * 3600 + 30 * 60));
+    assert_eq!(blame.origin(0).map(|(_, line)| line), Some(1));
+    assert_eq!(blame.origin(1).map(|(_, line)| line), Some(2));
+    assert_eq!(blame.origin(2), None);
+}
+
+#[test]
+fn blame_tracks_paths_when_the_same_commit_appears_under_two_names() {
+    let oid = "a".repeat(40);
+    let parent = "b".repeat(40);
+    let text = format!(
+        "{oid} 5 1 2\nauthor Ann\nprevious {parent} first old.rs\nfilename first.rs\n\ta\n\
+         {oid} 6 2\nfilename first.rs\n\tb\n\
+         {oid} 3 3 1\nprevious {parent} second old.rs\nfilename second.rs\n\tc\n"
+    );
+    let blame = parse_blame(text.as_bytes());
+    let position = |line| {
+        let (file, original) = blame.origin(line).unwrap();
+        (file.path.as_path(), original)
+    };
+    assert_eq!(position(0), (Path::new("first.rs"), 5));
+    assert_eq!(position(1), (Path::new("first.rs"), 6));
+    assert_eq!(position(2), (Path::new("second.rs"), 3));
+    assert_eq!(
+        blame.origin(2).unwrap().0.previous,
+        Some((parent, "second old.rs".into()))
+    );
+}
+
+#[test]
+fn blame_patch_compares_renamed_files_and_selects_the_matching_hunk() {
+    let Some(git) = real_git() else { return };
+    let dir = crate::test_util::scratch("blame-patch-rename");
+    init_repo(&dir);
+    set_identity(&dir, "Blame Test", "blame@example.com");
+    let git_in = |args: &[&str]| {
+        let output = fixture_command(&dir).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    git_in(&["config", "core.quotePath", "true"]);
+    let cancel = Cancel::default();
+    let old_path = "原 文件.txt";
+    let new_path = "新 文件.txt";
+    let text: String = (1..=24)
+        .map(|i| format!("original line {i:02}\n"))
+        .collect();
+    std::fs::write(dir.join(old_path), &text).unwrap();
+    git_in(&["add", "--", old_path]);
+    git_in(&["commit", "-qm", "root"]);
+    git_in(&["mv", "--", old_path, new_path]);
+    let next = text
+        .replace("original line 04", "modified near top")
+        .replace("original line 19", "modified near bottom");
+    std::fs::write(dir.join(new_path), next).unwrap();
+    git_in(&["commit", "-qam", "rename and edit"]);
+    let blame = git
+        .blame_revision(&dir, &dir.join(new_path), "HEAD", &cancel)
+        .unwrap();
+    let patch = |line: usize| {
+        let (file, _) = blame.origin(line).unwrap();
+        let oid = &blame.commits[blame.lines[line] as usize].oid;
+        git.blame_patch(&dir, oid, file, &cancel).unwrap().unwrap()
+    };
+    let (file, original) = blame.origin(3).unwrap();
+    assert_eq!(original, 4);
+    assert_eq!(file.path, Path::new(new_path));
+    assert_eq!(file.previous.as_ref().unwrap().1, Path::new(old_path));
+    let diff = patch(3);
+    let upper = diff.preview(4).unwrap();
+    let lower = diff.preview(19).unwrap();
+    assert!(upper.modified && !upper.truncated);
+    assert!(upper.lines.contains(&"-original line 04"));
+    assert!(upper.lines.contains(&"+modified near top"));
+    assert!(!upper.lines.contains(&"+modified near bottom"));
+    assert!(lower.lines.contains(&"-original line 19"));
+    assert!(lower.lines.contains(&"+modified near bottom"));
+    assert!(diff.preview(12).is_none());
+    let root_patch = patch(11);
+    let (_, original) = blame.origin(11).unwrap();
+    let root_preview = root_patch.preview(original).unwrap();
+    assert!(!root_preview.modified && root_preview.truncated);
+    assert_eq!(root_preview.lines.len(), 8);
+    assert!(root_preview.lines.contains(&"+original line 12"));
+    remove_repo(&dir).unwrap();
 }
 
 /// 合并冲突的处理：状态里识别出「合并中」和冲突的文件，文件里识别出冲突标记；在文件里
@@ -75,7 +158,7 @@ fn blame_maps_every_line_to_its_commit() {
 #[test]
 fn merge_conflicts_resolve_and_commit() {
     let shell = Shell::with_vars(std::env::vars_os().collect());
-    let Ok(git) = Git::find(&shell) else {
+    let Some(git) = git_with_shell(shell) else {
         return;
     };
     let dir = crate::test_util::scratch("merge");
@@ -97,10 +180,8 @@ fn merge_conflicts_resolve_and_commit() {
             .success()
     };
     let sh = |args: &[&str]| assert!(git_in(args), "git {args:?}");
-    sh(&["init", "-q", "-b", "main"]);
-    sh(&["config", "user.name", "t"]);
-    sh(&["config", "user.email", "t@t"]);
-    sh(&["config", "commit.gpgsign", "false"]);
+    init_repo(&dir);
+    set_identity(&dir, "t", "t@t");
     let m = dir.join("m.rs");
     std::fs::write(&m, "top\nbase\nbottom\n").unwrap();
     sh(&["add", "."]);
@@ -138,7 +219,7 @@ fn merge_conflicts_resolve_and_commit() {
     let status = git.status(&root, &cancel).unwrap();
     assert_eq!(status.operation, None);
     assert!(status.entries.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = remove_repo(&dir);
 }
 
 #[cfg(unix)]
@@ -146,20 +227,7 @@ fn merge_conflicts_resolve_and_commit() {
 fn partial_commits_keep_other_staged_files_and_the_execute_bit() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut vars: Vec<_> = std::env::vars_os().collect();
-    for (k, v) in [
-        ("GIT_AUTHOR_NAME", "t"),
-        ("GIT_AUTHOR_EMAIL", "t@t"),
-        ("GIT_COMMITTER_NAME", "t"),
-        ("GIT_COMMITTER_EMAIL", "t@t"),
-        ("GIT_CONFIG_COUNT", "1"),
-        ("GIT_CONFIG_KEY_0", "commit.gpgsign"),
-        ("GIT_CONFIG_VALUE_0", "false"),
-    ] {
-        vars.push((k.into(), v.into()));
-    }
-    let shell = Shell::with_vars(vars);
-    let Ok(git) = Git::find(&shell) else {
+    let Some(git) = real_git() else {
         return;
     };
     let dir = crate::test_util::scratch("git-partial-index");
@@ -174,10 +242,8 @@ fn partial_commits_keep_other_staged_files_and_the_execute_bit() {
         assert!(out.status.success(), "git {args:?}");
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
-    sh(&["init", "-q", "-b", "main"]);
-    sh(&["config", "user.name", "t"]);
-    sh(&["config", "user.email", "t@t"]);
-    sh(&["config", "commit.gpgsign", "false"]);
+    init_repo(&root);
+    set_identity(&root, "t", "t@t");
     let script = root.join("run.sh");
     std::fs::write(&script, "1\n2\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -199,25 +265,12 @@ fn partial_commits_keep_other_staged_files_and_the_execute_bit() {
     assert_eq!(sh(&["diff", "--cached", "--name-only"]), "");
     assert!(sh(&["ls-tree", "HEAD", "run.sh"]).starts_with("100755 "));
     assert_eq!(sh(&["show", "HEAD:run.sh"]), "1\n2\n3");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = remove_repo(&dir);
 }
 
 #[test]
 fn partial_commits_failed_commits_and_missing_contents() {
-    let mut vars: Vec<_> = std::env::vars_os().collect();
-    for (k, v) in [
-        ("GIT_AUTHOR_NAME", "t"),
-        ("GIT_AUTHOR_EMAIL", "t@t"),
-        ("GIT_COMMITTER_NAME", "t"),
-        ("GIT_COMMITTER_EMAIL", "t@t"),
-        ("GIT_CONFIG_COUNT", "1"),
-        ("GIT_CONFIG_KEY_0", "commit.gpgsign"),
-        ("GIT_CONFIG_VALUE_0", "false"),
-    ] {
-        vars.push((k.into(), v.into()));
-    }
-    let shell = Shell::with_vars(vars);
-    let Ok(git) = Git::find(&shell) else {
+    let Some(git) = real_git() else {
         return;
     };
     let dir = crate::test_util::scratch("git-unborn");
@@ -233,7 +286,7 @@ fn partial_commits_failed_commits_and_missing_contents() {
             .success();
         assert!(ok, "git {args:?}");
     };
-    sh(&["init", "-q", "-b", "main"]);
+    init_repo(&root);
     let cancel = Cancel::default();
 
     // 还没有提交过：文件不在 `HEAD` 里，不算失败；只暂存一部分时同样可以提交，也可以取消暂存。
@@ -314,7 +367,7 @@ fn partial_commits_failed_commits_and_missing_contents() {
     git.trust(&root, risks.fingerprint);
     assert!(git.head_content(&root, &t, &cancel).is_err());
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = remove_repo(&dir);
 }
 
 /// 转到：提交号（可以缩写）、分支名和标签名都解析成完整的提交号；修改上次提交之后，原来的
@@ -337,7 +390,7 @@ fn revisions_resolve_to_commits_and_amended_ones_are_outside_the_log() {
         assert!(output.status.success(), "git {args:?}");
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     };
-    sh(&["init", "-q", "-b", "main"]);
+    init_repo(&dir);
     sh(&["commit", "-q", "--allow-empty", "-m", "first"]);
     sh(&["tag", "-a", "v1", "-m", "v1"]);
     let first = sh(&["rev-parse", "HEAD"]);
@@ -378,7 +431,7 @@ fn revisions_resolve_to_commits_and_amended_ones_are_outside_the_log() {
     let commits = git.log_stream(&root, &query).unwrap().next(10).unwrap();
     let oids: Vec<_> = commits.iter().map(|c| c.oid.as_str()).collect();
     assert_eq!(oids, [old.as_str(), new.as_str(), first.as_str()]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = remove_repo(&dir);
 }
 
 /// 筛选文字形如提交号时同时按提交号查找：解析出的提交排在最前面，说明同样匹配时不重复。
@@ -400,7 +453,7 @@ fn log_filter_also_finds_a_commit_by_its_hash() {
         assert!(output.status.success(), "git {args:?}");
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     };
-    sh(&["init", "-q", "-b", "main"]);
+    init_repo(&dir);
     // 提交说明使用十六进制数以外的字母，查找文字不会碰巧出现在别的提交的提交号里。
     for i in 0..4 {
         sh(&["commit", "-q", "--allow-empty", "-m", &format!("x{i}")]);
@@ -446,7 +499,7 @@ fn log_filter_also_finds_a_commit_by_its_hash() {
     // 无法解析的提交号取 40 位：没有提交以它开头，7 位提交号的提交说明里也不含这 40 位。
     assert_eq!(subjects("x3", 10), ["x3"]);
     assert_eq!(subjects(&"f".repeat(40), 10), Vec::<String>::new());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = remove_repo(&dir);
 }
 
 /// 日志从同一个运行中的 `git log` 分批读取，顺序与一次读取全部时相同；
@@ -470,7 +523,7 @@ fn log_streams_read_batches_from_one_git() {
             .success();
         assert!(ok, "git {args:?}");
     };
-    sh(&["init", "-q", "-b", "main"]);
+    init_repo(&dir);
     for i in 0..5 {
         sh(&["commit", "-q", "--allow-empty", "-m", &format!("c{i}")]);
     }
@@ -499,7 +552,7 @@ fn log_streams_read_batches_from_one_git() {
     let mut stream = git.log_stream(&root, &missing).unwrap();
     assert!(stream.next(10).is_err());
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = remove_repo(&dir);
 }
 
 /// 储藏的说明以储藏时的分支开头：「On 分支:」是带说明的，「WIP on 分支:」是没写说明的。
@@ -523,4 +576,118 @@ fn a_stash_knows_the_branch_it_was_made_on() {
         Some("(no branch)")
     );
     assert_eq!(stash("autostash").branch(), None);
+}
+
+/// `cat-file --batch-check` 的输出：文件给出大小；没有该文件、名称含空格时也认得出，目录和
+/// 子模块不是文件内容。
+#[test]
+fn batch_check_lines_give_file_sizes() {
+    let output = b"aaaa blob 12\nHEAD:a b.txt missing\nbbbb tree 40\ncccc blob 0\n";
+    assert_eq!(
+        super::contents::parse_batch_check(output, 4),
+        Ok(vec![Some(12), None, None, Some(0)])
+    );
+    // 行数不够：输出被截断，不当作全部读到。
+    assert!(super::contents::parse_batch_check(b"aaaa blob 12\n", 2).is_err());
+}
+
+/// `cat-file --batch` 的输出：每个版本是一行说明和该长度的内容，内容可以含换行符和任意字节。
+#[test]
+fn batch_output_splits_into_contents() {
+    use super::contents::parse_batch;
+    let output = b"aaaa blob 4\nx\ny\n\nHEAD:gone missing\nbbbb blob 2\n\x00\xff\n";
+    assert_eq!(
+        parse_batch(output, 3),
+        Ok(vec![
+            VersionContent::Bytes(b"x\ny\n".to_vec()),
+            VersionContent::Absent,
+            VersionContent::Bytes(vec![0, 0xff]),
+        ])
+    );
+    assert!(parse_batch(b"aaaa blob 9\nshort\n", 1).is_err());
+}
+
+/// 一次读取多个版本，与逐个读取仓库中保存的内容（`git cat-file blob`）相同：改动、新增、删除、
+/// 改名（名称含空格）、二进制和检出时转换换行的文件，以及版本里没有的文件；超过限制的不读取。
+#[test]
+fn reading_many_versions_matches_reading_each() {
+    let Some(git) = real_git() else {
+        return;
+    };
+    let dir = crate::test_util::scratch("git-contents");
+    let root = winc_config::files::canonicalize(&dir).unwrap();
+    init_repo(&root);
+    set_identity(&root, "t", "t@t");
+    let git_in = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::fs::write(root.join(".gitattributes"), "*.crlf text eol=crlf\n").unwrap();
+    std::fs::write(root.join("a.txt"), "1\n2\n").unwrap();
+    std::fs::write(root.join("gone.txt"), "gone\n").unwrap();
+    std::fs::write(root.join("old name.txt"), "moved\n").unwrap();
+    std::fs::write(root.join("lines.crlf"), "one\ntwo\n").unwrap();
+    git_in(&["add", "-A"]);
+    git_in(&["commit", "-q", "-m", "first"]);
+    std::fs::write(root.join("a.txt"), "1\n2\n3\n").unwrap();
+    std::fs::write(root.join("data.bin"), [0u8, 1, 2, 0xff]).unwrap();
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    git_in(&["mv", "old name.txt", "new name.txt"]);
+    git_in(&["add", "-A"]);
+    git_in(&["commit", "-q", "-m", "second"]);
+
+    let cancel = Cancel::default();
+    let names = [
+        "a.txt",
+        "gone.txt",
+        "old name.txt",
+        "new name.txt",
+        "lines.crlf",
+    ];
+    let names = names.into_iter().chain(["data.bin", "none.txt"]);
+    let wanted: Vec<(&str, PathBuf)> = (names.map(|n| root.join(n)))
+        .flat_map(|path| [("HEAD~1", path.clone()), ("HEAD", path)])
+        .collect();
+    let wanted: Vec<(&str, &Path)> = (wanted.iter())
+        .map(|(rev, p)| (*rev, p.as_path()))
+        .collect();
+    let many = git.contents_at(&root, &wanted, u64::MAX, &cancel).unwrap();
+    for ((rev, path), got) in wanted.iter().zip(&many) {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let spec = format!("{rev}:{name}");
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["cat-file", "blob", &spec])
+            .output()
+            .unwrap();
+        let each = match out.status.success() {
+            true => VersionContent::Bytes(out.stdout),
+            false => VersionContent::Absent,
+        };
+        assert_eq!(*got, each, "{rev}:{name}");
+    }
+    // 不套用检出时的转换：换行保持仓库中的 LF。
+    let crlf = wanted
+        .iter()
+        .position(|(rev, p)| *rev == "HEAD" && p.ends_with("lines.crlf"));
+    assert_eq!(
+        many[crlf.unwrap()],
+        VersionContent::Bytes(b"one\ntwo\n".to_vec())
+    );
+
+    // 大于限制的不读取，记下大小。
+    let a = root.join("a.txt");
+    let small = git.contents_at(&root, &[("HEAD", &a)], 4, &cancel).unwrap();
+    assert_eq!(small, [VersionContent::TooLarge(6)]);
+    let _ = remove_repo(&dir);
 }

@@ -4,6 +4,28 @@
 
 use super::*;
 
+/// 内联提示中一部分文字的命中范围。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InlayHit {
+    /// 提示中一部分文字的命中范围；整条提示只有一部分时为整个小块。
+    pub(crate) rect: Rect,
+    /// 该部分所在的提示。
+    pub(crate) spot: InlaySpot,
+}
+
+/// 内联提示中的一部分：读取该提示所需的位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct InlaySpot {
+    /// 提示所在的文档。
+    pub(crate) doc: DocumentId,
+    /// 提示所在的行（从 0 起）。
+    pub(crate) line: usize,
+    /// 提示在 `Document::inlays` 给出的该行提示中的序号（从 0 起）。
+    pub(crate) nth: usize,
+    /// 这一部分在提示的各部分中的序号（从 0 起）。
+    pub(crate) part: usize,
+}
+
 /// 诊断下划线或问题圆点的命中范围，以及读取该诊断所需的位置。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DiagnosticHit {
@@ -13,7 +35,7 @@ pub(crate) struct DiagnosticHit {
     pub(crate) doc: DocumentId,
     /// 诊断所在的行（从 0 起）。
     pub(crate) line: usize,
-    /// 诊断在 `Document::lsp_diagnostics` 给出的该行诊断中的序号（从 0 起）。
+    /// 诊断在 `Document::diagnostics` 给出的该行诊断中的序号（从 0 起）。
     pub(crate) nth: usize,
     /// 是否为行号栏的问题圆点：圆点代表整行的诊断，下划线只代表它所标的一条及与之重叠的诊断。
     pub(crate) gutter: bool,
@@ -35,11 +57,24 @@ pub(crate) struct DiagnosticCardHit {
     pub(crate) at: usize,
 }
 
+/// 「在文件中查找」预览区中代码的一帧几何，横向滚动用。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SearchPreview {
+    /// 代码所在的区域（不含行号）。
+    pub area: Rect,
+    /// 此刻的横向滚动量（逻辑像素）。
+    pub scroll: f32,
+    /// 最大的横向滚动量（逻辑像素）：最长的一行刚好露出时；放得下时为 0。
+    pub max: f32,
+}
+
 /// 本帧绘制时记录的可点击范围与位置。
 #[derive(Default)]
 pub struct Hits {
     /// 可见诊断的命中范围。提示内容在悬停时按位置从文档中读取。
     pub(crate) lsp_diagnostics: Vec<DiagnosticHit>,
+    /// 可见内联提示各部分的命中范围。
+    pub(crate) inlays: Vec<InlayHit>,
     /// 快速修复灯泡的点击区域。
     pub(crate) lsp_actions: Option<Rect>,
     /// 语言提示卡片（签名、悬停说明或诊断说明）的位置。
@@ -63,6 +98,8 @@ pub struct Hits {
     pub(crate) long_lines: Vec<(Rect, usize)>,
     /// 光标所在行末尾的当前行追溯标注的可点击区域和行号，绘制时记录。
     pub(crate) inline_blame: Option<(Rect, usize)>,
+    /// 行尾追溯的悬停卡片，绘制时记录。
+    pub(crate) blame_card: Option<crate::app::git::blame::BlameCardHit>,
     /// 提交视图中的可点击区域，绘制时更新。
     pub(crate) commit: Vec<(Rect, CommitTarget)>,
     /// 侧栏搜索空状态中「打开目录」按钮的位置。
@@ -81,6 +118,10 @@ pub struct Hits {
     pub(crate) tree_tools: Vec<(Rect, TreeTool)>,
     /// 工具栏收起后「⋯」按钮的位置；所有按钮都放得下时为 `None`。
     pub(crate) tree_more: Option<Rect>,
+    /// 鼠标所在的文件树行的位置，文件详情的悬停提示对着它；不在文件树的行上时为 `None`。
+    pub(crate) tree_hovered: Option<Rect>,
+    /// 用提示框显示长名称时，鼠标所在、放不下名称的那一行和完整路径。
+    pub(crate) name_tip: Option<(Rect, String)>,
     /// 合并显示的目录在屏幕上的横向范围，绘制时测量。
     ///
     /// 各项依次为所在行的下标、左右边界（逻辑像素）和目录路径。
@@ -146,6 +187,8 @@ pub struct Hits {
     pub(crate) selection_tools: Vec<(Rect, crate::app::preview::markdown::toolbar::Tool)>,
     /// 上一帧绘制的链接地址补全列表的卡片；没有画出列表时为 `None`。
     pub(crate) suggest_card: Option<Rect>,
+    /// 上一帧绘制的「在文件中查找」预览区的代码，横向滚动按它限制范围；没有画出时为 `None`。
+    pub(crate) search_preview: Option<SearchPreview>,
     /// 上一帧绘制的链接地址补全列表的各行：位置和行号。
     pub(crate) suggest: Vec<(Rect, usize)>,
     /// 上一帧在补全列表旁绘制的候选说明卡片；没有画出时为 `None`。
@@ -187,6 +230,7 @@ impl Hits {
     pub(crate) fn clear(&mut self) {
         let Hits {
             lsp_diagnostics,
+            inlays,
             lsp_actions,
             lsp_card,
             lsp_diagnostic_card,
@@ -198,6 +242,7 @@ impl Hits {
             folded,
             long_lines,
             inline_blame,
+            blame_card,
             commit,
             search_open_folder,
             conflict_card,
@@ -207,6 +252,8 @@ impl Hits {
             crumbs,
             tree_tools,
             tree_more,
+            tree_hovered,
+            name_tip,
             tree_segments,
             picker_parts,
             tabs,
@@ -236,6 +283,7 @@ impl Hits {
             markdown_toc_blocks,
             markdown_numbers,
             suggest_card,
+            search_preview,
             suggest,
             suggest_doc,
             selection_card,
@@ -250,6 +298,7 @@ impl Hits {
             http_runs,
         } = self;
         lsp_diagnostics.clear();
+        inlays.clear();
         *lsp_actions = None;
         *lsp_card = None;
         *lsp_diagnostic_card = None;
@@ -261,6 +310,7 @@ impl Hits {
         *markdown_numbers = 0.0;
         start.clear();
         *suggest_card = None;
+        *search_preview = None;
         *suggest_doc = None;
         *selection_card = None;
         selection_tools.clear();
@@ -269,6 +319,7 @@ impl Hits {
         folded.clear();
         long_lines.clear();
         *inline_blame = None;
+        *blame_card = None;
         commit.clear();
         *search_open_folder = None;
         *conflict_card = None;
@@ -278,6 +329,8 @@ impl Hits {
         crumbs.clear();
         tree_tools.clear();
         *tree_more = None;
+        *tree_hovered = None;
+        *name_tip = None;
         tree_segments.clear();
         picker_parts.clear();
         tabs.clear();

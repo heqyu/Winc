@@ -282,6 +282,22 @@ impl App {
         }
     }
 
+    /// 从磁盘重新加载：重新扫描打开的目录和附加的目录，按磁盘核对全部已打开的文档（外部改过的
+    /// 重新读取，有未保存修改的提示冲突），刷新 `⌘P` 的文件表、全局搜索结果、运行配置和 Git
+    /// 状态；中断的监视重新启动。
+    ///
+    /// 与监视报告丢失通知时的处理相同，用于补上监视漏掉的变化；读取在后台进行，不重建窗口。
+    pub(in crate::app) fn reload_from_disk(&mut self) {
+        self.restart_exited_watcher();
+        self.watch_extra_folders();
+        self.apply_changes(Changes {
+            rescan: true,
+            git: true,
+            ..Changes::default()
+        });
+        self.flash(winc_i18n::t!("workspace-reloaded-from-disk"));
+    }
+
     /// 按 `changes` 更新界面。
     ///
     /// - 文件树：重读受影响的目录。
@@ -309,7 +325,7 @@ impl App {
         } else {
             self.results_touched(&changes.paths);
         }
-        self.git_paths_changed(&changes.paths, changes.rescan, changes.git);
+        self.git_paths_changed(&changes);
         self.overlays.picker.index.apply(changes);
 
         self.relayout();
@@ -348,6 +364,16 @@ impl App {
                 let _ = sender.send((*id, *ticket, DiskBack::Checked(metadata.ok())));
             }
         });
+    }
+
+    /// 按 `paths` 在后台重读文件树中受影响的已缓存目录；没有受影响的目录时不做任何事。
+    pub(in crate::app) fn rescan_tree_paths(&mut self, paths: &[PathBuf]) {
+        if let Some(ws) = &self.editor.workspace {
+            let scan = ws.scan(Some(paths));
+            if !scan.dirs().is_empty() {
+                self.spawn_scan(scan, None);
+            }
+        }
     }
 
     /// 在后台重读文件树中全部已缓存的目录，读好换入后在界面线程上调用 `after`。
@@ -494,6 +520,7 @@ impl App {
         let mut rereads = Vec::new();
         let mut reencoded = Vec::new();
         let mut taken = Vec::new();
+        let mut reloaded = Vec::new();
         let active = self.editor.active().map(|d| d.id);
 
         while let Ok((id, ticket, back)) = self.disk.rereads.results.1.try_recv() {
@@ -513,6 +540,7 @@ impl App {
                         DiskSync::Reread(reread) => rereads.push((id, reread)),
                         DiskSync::Done(DiskChange::Reloaded) => {
                             report.reloaded.push(doc.name().into_owned());
+                            reloaded.push(id);
                         }
                         DiskSync::Done(DiskChange::Conflict) => {
                             report.marked = true;
@@ -543,7 +571,10 @@ impl App {
             let at_end = doc.selection.is_empty()
                 && doc.text().line_of(doc.selection.head) + 1 == doc.text().line_count();
             match doc.apply_reread(read) {
-                Ok(DiskChange::Reloaded) => report.reloaded.push(doc.name().into_owned()),
+                Ok(DiskChange::Reloaded) => {
+                    report.reloaded.push(doc.name().into_owned());
+                    reloaded.push(id);
+                }
                 Ok(DiskChange::Appended) => {
                     report.changed = true;
                     if at_end {
@@ -567,6 +598,12 @@ impl App {
         }
         for (id, read) in taken {
             self.finish_take_disk_version(id, read);
+        }
+        // 重读的内容正是命令看到的那一版时（命令自己改写了文件），装回它的报错。
+        for id in reloaded {
+            if let Some(index) = self.editor.index_of(id) {
+                self.run_problems_opened(index);
+            }
         }
         self.sync_lsp_documents();
         self.report_disk(report);

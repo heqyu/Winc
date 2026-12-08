@@ -31,8 +31,7 @@ fn workspace(name: &str) -> Workspace {
     std::fs::write(member.join("src/lib.rs"), "fn member() {}\n").unwrap();
     let script = dir.join("fake-ls");
     let trace = dir.join("messages.jsonl");
-    std::fs::write(&script, SERVER).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    winc_backend::testing::write_script(&script, SERVER);
     let uri = winc_lsp::file_uri(&dir.join("short.rs")).unwrap();
     let command = format!(
         "\"{}\" \"{uri}\" \"{}\" every",
@@ -43,6 +42,9 @@ fn workspace(name: &str) -> Workspace {
         root: dir.clone(),
         program: script,
         args: vec![uri.into(), trace.clone().into_os_string(), "every".into()],
+        options: None,
+        user_options: None,
+        env: Vec::new(),
     };
     Workspace {
         dir,
@@ -57,7 +59,7 @@ fn window(winc: &mut Winc, ws: &Workspace, folder: &Path, file: &Path) -> Window
     let key = winc.add_detached(blank_app(false));
     let app = winc.app(key);
     app.config.lsp_enabled = Some(true);
-    (app.config.lsp_commands).insert("rust".into(), ws.command.clone());
+    (app.config.lsp_commands).insert("rust".into(), vec![ws.command.clone()]);
     app.open_path(folder);
     app.open_path(file);
     let id = app.editor.active().unwrap().id;
@@ -238,9 +240,19 @@ fn switching_the_module_off_stops_servers_in_every_window() {
 fn quitting_waits_for_language_servers_to_exit() {
     let (mut winc, ws, a, _) = shared_windows("lsp-windows-quit");
     winc.set_active(a);
-    winc.app(a).request_quit();
+    // 放弃修改后退出：之后窗口隐藏、失去焦点，自动保存不得写入放弃的内容。
+    let file = ws.dir.join("short.rs");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let app = winc.app(a);
+    app.config.hot_exit = Some(false);
+    app.config.auto_save = Some(winc_config::AutoSave::OnFocusChange);
+    app.run(Command::Insert("x".into()));
+    app.request_quit();
+    app.answer_save_prompt(SaveChoice::Discard);
     let (_, exit) = winc.settle_for_test();
     assert!(!exit, "关闭握手完成之前不结束事件循环");
+    winc.app(a).focus_changed(false);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
     let until = Instant::now() + TIMEOUT;
     loop {
         winc.poll_lsp_for_test();
@@ -279,7 +291,7 @@ fn a_file_open_in_two_windows_is_served_in_one_and_handed_over_on_close() {
     let b = winc.add_detached(blank_app(false));
     let app = winc.app(b);
     app.config.lsp_enabled = Some(true);
-    (app.config.lsp_commands).insert("rust".into(), ws.command.clone());
+    (app.config.lsp_commands).insert("rust".into(), vec![ws.command.clone()]);
     app.open_path(&file);
     let id = app.editor.active().unwrap().id;
     app.probe_lsp(id, false);
@@ -491,7 +503,7 @@ fn a_silenced_project_is_not_served_by_an_outer_server() {
     let app = winc.app(b);
     app.state.lsp_ignored.push(member.clone());
     app.config.lsp_enabled = Some(true);
-    (app.config.lsp_commands).insert("rust".into(), ws.command.clone());
+    (app.config.lsp_commands).insert("rust".into(), vec![ws.command.clone()]);
     app.open_path(&member);
     app.open_path(&member.join("src/lib.rs"));
     let id = app.editor.active().unwrap().id;

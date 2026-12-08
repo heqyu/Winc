@@ -214,6 +214,40 @@ fn drop_text_moves_or_copies_the_selection() {
 }
 
 #[test]
+fn open_line_starts_a_line_below_or_above_without_splitting() {
+    // （原文，选区，是否在下方，结果，光标）
+    let cases = [
+        // 光标不在行尾：照样开在下方，行尾的冒号多缩进一级。
+        (
+            "    if x:",
+            Selection::point(6),
+            true,
+            "    if x:\n        ",
+            18,
+        ),
+        ("    a\nb", Selection::new(1, 7), true, "    a\nb\n", 8),
+        (
+            "a\n    bc",
+            Selection::point(8),
+            false,
+            "a\n    \n    bc",
+            6,
+        ),
+        ("ab", Selection::new(0, 2), false, "\nab", 0),
+    ];
+    for (text, selection, below, out, caret) in cases {
+        let (after, sel, _) = run(text, selection, |t, s| {
+            Some(open_line(t, s, below, &OPTIONS))
+        });
+        assert_eq!(
+            (after.as_str(), sel),
+            (out, Selection::point(caret)),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn copy_lines_up_and_down() {
     let opts = OPTIONS;
     let mut text = Rope::from_str("ab\ncd\n");
@@ -676,6 +710,50 @@ fn a_group_is_one_undo_unit_whatever_the_kinds_and_intervals() {
     assert_eq!(rope.to_string(), "x\none three");
     assert_eq!(restored.selection, Selection::point(2));
     assert_eq!(history.undo_bytes, history.undo[0].bytes);
+}
+
+/// 整体替换在分组中也是独立的撤销单元，占用计入撤销栈；撤销、重做都报告它的版本号，有了新的
+/// 修改、不能再重做或超过撤销栈的上限之后不再保留。
+#[test]
+fn a_replacement_stays_its_own_undo_unit() {
+    let mut rope = Rope::from_str("abc");
+    let mut history = History::default();
+    history.begin_group();
+    replaced(&mut history, &mut rope, 3, 0, "d", EditKind::Other);
+    let bytes = history.undo_bytes;
+    history.push(Transaction::replaced(
+        Selection::new(0, 4),
+        Selection::point(0),
+        100,
+    ));
+    assert_eq!(history.undo_bytes, bytes + 100);
+    let version = history.version();
+    replaced(&mut history, &mut rope, 0, 0, "x", EditKind::Other);
+    history.end_group();
+    assert_eq!(history.undo.len(), 3);
+
+    assert_eq!(history.undo(&mut rope).unwrap().replaced, None);
+    let restored = history.undo(&mut rope).unwrap();
+    assert_eq!(
+        (restored.replaced, restored.selection),
+        (Some(version), Selection::new(0, 4))
+    );
+    assert_eq!(history.redo(&mut rope).unwrap().replaced, Some(version));
+    assert!(history.holds(version));
+    history.undo(&mut rope).unwrap();
+    replaced(&mut history, &mut rope, 0, 0, "y", EditKind::Other);
+    assert!(!history.holds(version));
+
+    // 计入撤销栈的上限：超过时与其他事务一样从最早的丢弃。
+    history.push(Transaction::replaced(
+        Selection::point(0),
+        Selection::point(0),
+        100,
+    ));
+    let version = history.version();
+    replaced(&mut history, &mut rope, 0, 0, "z", EditKind::Other);
+    history.trim(50);
+    assert!(!history.holds(version));
 }
 
 #[test]

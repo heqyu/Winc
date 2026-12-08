@@ -23,8 +23,8 @@ impl App {
     pub(in crate::app) fn menu_check(&self, command: MenuCommand) -> Option<bool> {
         // 设置中的默认语言：当前的设置打勾。
         let target = self.overlays.context_menu.as_ref().map(|menu| &menu.target);
-        if let Some(&MenuTarget::LspServer(id)) = target {
-            return Some(self.lsp_menu_checked(id, command));
+        if let Some(&MenuTarget::LspServer(id, slot)) = target {
+            return Some(self.lsp_menu_checked(id, slot, command));
         }
         if let Some(MenuTarget::DefaultLanguage) = target {
             let chosen = self.default_language().map(|language| language.id);
@@ -42,6 +42,11 @@ impl App {
         if let MenuCommand::RunSelect(i) = command {
             let current = self.run.current();
             return Some(current.is_some_and(|c| self.run.list.get(i) == Some(c)));
+        }
+        if let MenuCommand::MergeBlame(part) = command {
+            let id = self.editor.active()?.id;
+            let panes = self.review_panes(id)?;
+            return Some(*panes.blamed.get(part)?);
         }
         if command == MenuCommand::ToggleBlame {
             let doc = self.editor.active();
@@ -89,6 +94,9 @@ impl App {
         if command == MenuCommand::CommitReformat {
             return Some(self.state.commit_reformat);
         }
+        if command == MenuCommand::CommitFix {
+            return Some(self.state.commit_fix);
+        }
         if command == MenuCommand::TerminalMaximize {
             return Some(self.terminal.dock(self.terminal_action_dock()).maximized);
         }
@@ -97,9 +105,6 @@ impl App {
         }
         // 日志的作者筛选：现在用着的那一项。
         let query = self.log_view().map(|v| &v.query);
-        if let MenuCommand::FormBase(i) = command {
-            return Some(self.form_base_chosen(i));
-        }
         if let MenuCommand::FormRemote(i) = command {
             return Some(self.form_remote_chosen(i));
         }
@@ -198,6 +203,9 @@ impl App {
                 winc_config::WorktreeOpen::ALL.get(i)
                     == Some(&self.config.git_open_worktree.unwrap_or_default())
             }
+            MenuCommand::StartupView(i) => {
+                winc_config::StartupView::ALL.get(i) == Some(&self.startup_view())
+            }
             MenuCommand::PullMode(i) => {
                 winc_config::PullMode::ALL.get(i) == Some(&self.config.git_pull.unwrap_or_default())
             }
@@ -215,6 +223,10 @@ impl App {
             MenuCommand::DropFolder(i) => {
                 winc_config::FolderDrop::ALL.get(i)
                     == Some(&self.config.drop_folder.unwrap_or_default())
+            }
+            MenuCommand::TreeSortOrder(i) => {
+                winc_config::TreeSortOrder::ALL.get(i)
+                    == Some(&self.config.tree_sort_order.unwrap_or_default())
             }
             MenuCommand::AutoSave(i) => {
                 winc_config::AutoSave::ALL.get(i)
@@ -234,6 +246,7 @@ impl App {
                 winc_config::SmoothCaret::ALL.get(i)
                     == Some(&self.config.smooth_caret_movement.unwrap_or_default())
             }
+            MenuCommand::ProxyMode(mode) => self.proxy_mode() == mode,
             MenuCommand::DefaultShell(i) => {
                 let configured = self.configured_shell().map(|shell| shell.command);
                 let listed = i.and_then(|i| self.terminal.shells.get(i));
@@ -242,8 +255,9 @@ impl App {
             MenuCommand::DefaultShellCustom => self.configured_shell().is_some_and(|configured| {
                 (self.terminal.shells.iter()).all(|shell| shell.command != configured.command)
             }),
-            MenuCommand::SplitPreviewPosition(left) => {
-                (self.config.split_preview_left == Some(true)) == left
+            MenuCommand::SplitPreviewPosition(position) => self.split_position() == position,
+            MenuCommand::OutlinePosition(position) => {
+                self.config.outline_position.unwrap_or_default() == position
             }
             MenuCommand::TerminalPosition(right) => self.terminal_right() == right,
             MenuCommand::TerminalTabPosition(right) => {

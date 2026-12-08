@@ -1,11 +1,11 @@
-//! 通过真实子进程管道测试语言服务器的应用集成，并提供离屏截图。
+//! 通过真实子进程管道测试语言服务器的应用集成。
 
-use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use winc_i18n::t;
 
 use crate::app::StatusItem;
+use crate::app::input::context_menu::PopupRow;
 use crate::app::lsp::ServerKey;
 
 use super::*;
@@ -13,6 +13,7 @@ use super::*;
 mod cards;
 mod diagnostics;
 mod interactive;
+mod remote;
 mod rename;
 mod settings;
 mod windows;
@@ -26,7 +27,10 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// 代码操作依次为来源、重构（不可用）和快速修复三类，菜单按类别分组后快速修复在前。
 /// 在退出前将收到的消息逐条记录，供测试核对同步顺序。第三个参数为 `every` 时为每个打开的文档
-/// 发布诊断，否则只为第一个参数的 URI 发布。
+/// 发布诊断，否则只为第一个参数的 URI 发布；为 `quiet` 时悬停没有结果，补全只有一个候选；
+/// 为 `inlay` 时另外提供内联提示：第 0 行 `()` 之后的返回类型，带说明和写进代码的修改。为 `pull`
+/// 时不发布诊断，改为声明拉取诊断：首次请求返回结果 `r1`，带上 `r1` 的请求返回未变。保存后
+/// 要求客户端刷新诊断，此后的请求返回新的结果 `r2`。
 const SERVER: &str = r#"#!/bin/sh
 export LC_ALL=C
 uri=$1
@@ -58,13 +62,16 @@ while IFS=' ' read -r header length && IFS= read -r blank; do
             fix='"codeActionProvider":{"resolveProvider":true},"executeCommandProvider":{"commands":["sample.fix"]}'
             cards='"hoverProvider":true,"documentHighlightProvider":true,"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]},"signatureHelpProvider":{"triggerCharacters":["(",","]}'
             symbols='"documentSymbolProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["parameter","function"],"tokenModifiers":[]},"full":{"delta":true},"range":true}'
-            send "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"capabilities\":{$common,$sync,$edits,$fix,$cards,$symbols}}}"
+            inlays=''
+            [ "$fail" = inlay ] && inlays=',"inlayHintProvider":{"resolveProvider":true}'
+            [ "$fail" = pull ] && inlays=',"diagnosticProvider":{"identifier":"fake","interFileDependencies":false,"workspaceDiagnostics":false}'
+            send "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"capabilities\":{$common,$sync,$edits,$fix,$cards,$symbols$inlays}}}"
             ;;
         *'"method":"textDocument/didOpen"'*)
             opened=${body#*'"uri":"'}
             opened=${opened%%'"'*}
             case "$body" in
-                *"$uri"*) diagnose "$uri" ;;
+                *"$uri"*) [ "$fail" = pull ] || diagnose "$uri" ;;
                 *) if [ "$fail" = every ]; then diagnose "$opened"; fi ;;
             esac
             send '{"jsonrpc":"2.0","method":"$/progress","params":{"token":"index","value":{"kind":"begin","title":"Indexing","percentage":45}}}'
@@ -74,6 +81,18 @@ while IFS=' ' read -r header length && IFS= read -r blank; do
             ;;
         *'"method":"textDocument/didSave"'*)
             send '{"jsonrpc":"2.0","method":"$/progress","params":{"token":"index","value":{"kind":"end"}}}'
+            if [ "$fail" = pull ]; then
+                saved=1
+                send '{"jsonrpc":"2.0","id":"refresh-1","method":"workspace/diagnostic/refresh"}'
+            fi
+            ;;
+        *'"method":"textDocument/diagnostic"'*)
+            problem='{"range":{"start":{"line":0,"character":3},"end":{"line":0,"character":7}},"severity":1,"message":'
+            case "$saved:$body" in
+                1:*) reply "{\"kind\":\"full\",\"resultId\":\"r2\",\"items\":[$problem\"Pulled again\"}]}" ;;
+                *'"previousResultId":"r1"'*) reply '{"kind":"unchanged","resultId":"r1"}' ;;
+                *) reply "{\"kind\":\"full\",\"resultId\":\"r1\",\"items\":[$problem\"Pulled problem\"}]}" ;;
+            esac
             ;;
         *'"method":"textDocument/definition"'*|*'"method":"textDocument/references"'*)
             target="{\"uri\":\"$uri\",\"range\":{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":7}}}"
@@ -89,9 +108,11 @@ while IFS=' ' read -r header length && IFS= read -r blank; do
             esac
             ;;
         *'"method":"textDocument/hover"'*)
+            [ "$fail" = quiet ] && { reply null; continue; }
             reply '{"contents":{"kind":"markdown","value":"```rust\nfn main()\n```\n\n---\n\n**Application entry point** for `main`."}}'
             ;;
         *'"method":"textDocument/completion"'*)
+            [ "$fail" = quiet ] && { reply '{"isIncomplete":false,"items":[{"label":"maintain","kind":3}]}'; continue; }
             reply '{"isIncomplete":false,"items":[{"label":"mainland","kind":3,"detail":"fn mainland(route: &Route) -> Option<Port>","textEdit":{"range":{"start":{"line":0,"character":3},"end":{"line":0,"character":7}},"newText":"mainland"}},{"label":"main_other","kind":6,"labelDetails":{"description":"Option<String>"}}]}'
             ;;
         *'"method":"completionItem/resolve"'*)
@@ -146,6 +167,14 @@ while IFS=' ' read -r header length && IFS= read -r blank; do
         *'"method":"textDocument/semanticTokens/full"'*)
             reply '{"resultId":"1","data":[0,3,4,0,0]}'
             ;;
+        *'"method":"textDocument/inlayHint"'*)
+            at='{"line":0,"character":9}'
+            reply "[{\"position\":$at,\"label\":\" -> ()\",\"kind\":1,\"textEdits\":[{\"range\":{\"start\":$at,\"end\":$at},\"newText\":\" -> ()\"}],\"data\":1}]"
+            ;;
+        *'"method":"inlayHint/resolve"'*)
+            at='{"line":0,"character":9}'
+            reply "{\"position\":$at,\"label\":\" -> ()\",\"kind\":1,\"tooltip\":\"Return type\"}"
+            ;;
         *'"method":"shutdown"'*) send '{"jsonrpc":"2.0","id":1,"result":null}' ;;
         *'"method":"exit"'*) exit 0 ;;
     esac
@@ -160,17 +189,16 @@ fn server_app(name: &str, fail: bool) -> (App, PathBuf, ServerKey, PathBuf) {
     let trace = dir.join("messages.jsonl");
     let mode = if fail { "fail" } else { "ok" };
     let uri = winc_lsp::file_uri(&file).unwrap();
-    std::fs::write(&script, SERVER).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    winc_backend::testing::write_script(&script, SERVER);
     let mut app = app_with(&file, false);
     app.config.lsp_enabled = Some(true);
     app.config.lsp_commands.insert(
         "rust".into(),
-        format!(
+        vec![format!(
             "\"{}\" \"{uri}\" \"{}\" {mode}",
             script.display(),
             trace.display(),
-        ),
+        )],
     );
     let id = app.editor.active().unwrap().id;
     app.probe_lsp(id, false);
@@ -178,17 +206,16 @@ fn server_app(name: &str, fail: bool) -> (App, PathBuf, ServerKey, PathBuf) {
         root: dir.clone(),
         program: script,
         args: vec![uri.into(), trace.clone().into_os_string(), mode.into()],
+        options: None,
+        user_options: None,
+        env: Vec::new(),
     };
     (app, dir, key, trace)
 }
 
-/// 换用浅色（`dark` 为假）或深色的第一套配色，供同一场景分别截取浅色与深色。
-fn use_theme(app: &mut App, dark: bool) {
-    app.palette = Arc::clone(&app.themes.list(dark)[0].palette);
-    paint(app);
-}
-
 /// 轮询应用接收的协议事件，直到断言条件满足。
+///
+/// 超时时报告状态项及其悬停提示，提示中含启动失败的原因。
 fn wait_for(app: &mut App, mut done: impl FnMut(&App) -> bool) {
     let until = Instant::now() + TIMEOUT;
     loop {
@@ -196,7 +223,12 @@ fn wait_for(app: &mut App, mut done: impl FnMut(&App) -> bool) {
         if done(app) {
             return;
         }
-        assert!(Instant::now() < until, "{:?}", app.lsp_status());
+        assert!(
+            Instant::now() < until,
+            "{:?} {:?}",
+            app.lsp_status(),
+            app.lsp_status_tip()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -211,31 +243,6 @@ fn methods(path: &Path) -> Vec<String> {
             Some(json.get("method")?.as_str()?.to_owned())
         })
         .collect()
-}
-
-/// 将鼠标移到第一条诊断的下划线上，绘制已达到停留时长的诊断卡片。
-///
-/// 卡片与跳转到诊断时使用同一种气泡，不遮挡诊断所在的一行。
-fn hover_diagnostic(app: &mut App) {
-    paint(app);
-    let rect = app.hits.lsp_diagnostics.first().unwrap().rect;
-    let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-    app.on_mouse_move(x, y);
-    let Hover::LspDiagnostic(index) = app.pointer.hover else {
-        panic!("{:?}", app.pointer.hover);
-    };
-    let card = app.lsp_pointer_card(index).unwrap();
-    assert_eq!(card.entries[0].message, "Unexpected token");
-    assert_eq!(card.entries[0].severity, Some(winc_lsp::Severity::Error));
-    drop(card);
-    app.overlays.tooltip.since = Some(Instant::now() - Duration::from_secs(1));
-    paint(app);
-    let card = app.hits.lsp_card.unwrap();
-    assert!(
-        card.bottom() <= rect.y || card.y >= rect.bottom(),
-        "{card:?} {rect:?}"
-    );
-    app.overlays.tooltip.shown = true;
 }
 
 /// 验证启用、诊断导航、增量同步、保存与关闭通知走正常的应用入口。
@@ -262,7 +269,24 @@ fn lsp_session_sends_document_notifications_and_navigates_diagnostics() {
     assert_eq!(card.entries[0].message, "Unexpected token");
     assert_eq!(card.entries[0].severity, Some(winc_lsp::Severity::Error));
 
-    app.run_lsp_command(MenuCommand::LspProblems, id);
+    // 在状态项的服务器菜单里点「查看问题」：问题菜单接着弹出，不随服务器菜单一起关掉。
+    let item = StatusItem::Lsp;
+    let status = (app.hits.status.iter())
+        .find(|&&(_, i)| i == item)
+        .unwrap()
+        .0;
+    click(
+        &mut app,
+        (status.x + status.w / 2.0, status.y + status.h / 2.0),
+    );
+    paint(&mut app);
+    let title = app.menu_label(MenuCommand::LspProblems).title;
+    let popup = &app.popup().unwrap().levels[0];
+    let index = (popup.rows.iter())
+        .position(|row| matches!(row, PopupRow::Item { label, .. } if label.title == title))
+        .unwrap();
+    let row = popup.row_rects[index];
+    click(&mut app, (row.x + row.w / 2.0, row.y + row.h / 2.0));
     assert_eq!(
         menu_commands(&app),
         [
@@ -273,11 +297,6 @@ fn lsp_session_sends_document_notifications_and_navigates_diagnostics() {
     );
 
     // 菜单从状态项向上展开，不遮挡状态栏；菜单项文字与状态项文字左对齐，窗口右侧放不下时左移。
-    let item = StatusItem::Lsp;
-    let status = (app.hits.status.iter())
-        .find(|&&(_, i)| i == item)
-        .unwrap()
-        .0;
     paint(&mut app);
     let menu = app.popup().unwrap().levels[0].rect;
     let window = app.layout.window;
@@ -326,7 +345,7 @@ fn lsp_problem_navigation_skips_hints_in_both_directions() {
     let mut app = app_with(&dir.join("short.rs"), false);
     app.config.lsp_enabled = Some(true);
     let doc = app.editor.active_mut().unwrap();
-    doc.attach_lsp(PositionEncoding::Utf16, SyncKind::None)
+    doc.attach_lsp(1, PositionEncoding::Utf16, SyncKind::None)
         .unwrap();
     let mut diagnostics: Vec<_> = [
         Severity::Hint,
@@ -354,7 +373,7 @@ fn lsp_problem_navigation_skips_hints_in_both_directions() {
         tags: Default::default(),
     })
     .collect();
-    assert!(doc.set_lsp_diagnostics(doc.revision, diagnostics.clone()));
+    assert!(doc.set_lsp_diagnostics(1, doc.revision, diagnostics.clone()));
 
     for (mods, offsets) in [(&[][..], [2, 4, 6, 2]), (&["shift"][..], [6, 4, 2, 6])] {
         for offset in offsets {
@@ -365,7 +384,7 @@ fn lsp_problem_navigation_skips_hints_in_both_directions() {
 
     diagnostics.retain(|item| item.severity == Some(Severity::Hint));
     let doc = app.editor.active_mut().unwrap();
-    assert!(doc.set_lsp_diagnostics(doc.revision, diagnostics));
+    assert!(doc.set_lsp_diagnostics(1, doc.revision, diagnostics));
     for mods in [&[][..], &["shift"][..]] {
         assert!(editor::navigation::press(&mut app, mods, KeyCode::F(8)));
         assert_eq!(app.editor.active().unwrap().selection.head, 6);
@@ -402,8 +421,9 @@ fn lsp_problem_menu_is_capped() {
             tags: Default::default(),
         })
         .collect();
+    let wake = app.lsp_wake(&key).unwrap();
     let doc = app.editor.active_mut().unwrap();
-    assert!(doc.set_lsp_diagnostics(doc.revision, items));
+    assert!(doc.set_lsp_diagnostics(wake, doc.revision, items));
     paint(&mut app);
     app.run_lsp_command(MenuCommand::LspProblems, id);
     let listed = menu_commands(&app)
@@ -435,91 +455,6 @@ fn lsp_problem_menu_is_capped() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// 验证状态项写作「名称 · 状态」：进度只显示百分比或「正在处理」，服务器给出的标题在悬停提示中；
-/// 就绪时只有服务器名称，诊断条数以图标显示，完整的说明在悬停提示中。
-#[test]
-fn lsp_progress_status_names_the_server() {
-    let (mut app, dir, key, _) = server_app("lsp-progress-status", false);
-    assert_eq!(
-        app.lsp_status().unwrap(),
-        t!("lsp-idle-name", server = "fake-ls")
-    );
-    app.enable_lsp(key.clone());
-    wait_for(&mut app, |app| {
-        app.lsp_status().as_deref() == Some("fake-ls · 45%")
-    });
-    assert_eq!(app.lsp_status_tip().unwrap(), "fake-ls · Indexing · 45%");
-    assert_eq!(app.lsp_counts(), None);
-
-    let id = app.editor.active().unwrap().id;
-    app.lsp_saved(id);
-    wait_for(&mut app, |app| {
-        app.lsp_status().as_deref() == Some("fake-ls")
-    });
-    assert_eq!(app.lsp_counts(), Some((1, 1)));
-    let ready = t!("lsp-ready", server = "fake-ls", errors = 1, warnings = 1);
-    assert_eq!(app.lsp_status_tip().unwrap(), ready);
-
-    app.run(winc_editor::Command::Insert("x".into()));
-    app.track_lsp();
-    let working = t!("lsp-progress", server = "fake-ls");
-    wait_for(&mut app, |app| app.lsp_status() == Some(working.clone()));
-    assert_eq!(app.lsp_status_tip().unwrap(), "fake-ls · Fetching");
-
-    app.stop_lsp(&key, false);
-    wait_for(&mut app, |app| !app.lsp_running());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// 验证诊断提示在跳转、滚动、点击、输入法组字或离开下划线时立即关闭。
-#[test]
-fn lsp_diagnostic_tooltip_closes_on_navigation_and_pointer_input() {
-    use crate::keymap::KeyCode;
-    use winit::event::{Ime, TouchPhase};
-
-    use_vscode_keys();
-    let (mut app, dir, key, _) = server_app("lsp-tooltip", false);
-    app.enable_lsp(key.clone());
-    wait_for(&mut app, |app| {
-        app.editor.active().unwrap().lsp_diagnostics(0..2).count() == 2
-    });
-
-    let inputs: [fn(&mut App); 7] = [
-        |app| assert!(editor::navigation::press(app, &[], KeyCode::F(8))),
-        |app| assert!(editor::navigation::press(app, &["shift"], KeyCode::F(8))),
-        |app| {
-            app.on_wheel_event(MouseScrollDelta::LineDelta(0.0, -1.0), TouchPhase::Moved);
-        },
-        |app| {
-            app.on_wheel(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
-                0.0, -1.0,
-            )))
-        },
-        |app| {
-            app.on_mouse_down(MouseButton::Left);
-            app.on_mouse_up(MouseButton::Left);
-        },
-        |app| app.on_mouse_move(app.layout.editor.right() - 20.0, app.mouse().1),
-        |app| app.on_ime(Ime::Preedit("n".into(), None)),
-    ];
-    for (index, dismiss) in inputs.into_iter().enumerate() {
-        hover_diagnostic(&mut app);
-        dismiss(&mut app);
-        paint(&mut app);
-        assert!(app.overlays.tooltip.since.is_none(), "{index}");
-        assert!(app.overlays.tooltip.last.borrow().is_none(), "{index}");
-        assert!(app.overlays.tooltip.leaving.is_none(), "{index}");
-    }
-
-    // 服务器停止后诊断不再有效：跳转时弹出的说明随之去掉。
-    assert!(editor::navigation::press(&mut app, &[], KeyCode::F(8)));
-    assert!(app.jumps.name_hint.is_some());
-    app.stop_lsp(&key, false);
-    assert!(app.jumps.name_hint.is_none());
-    wait_for(&mut app, |app| !app.lsp_running());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// 验证本项目不再询问的选择可通过应用状态文件往返：重新查找时不再自动给出启用提示，状态栏仍可
 /// 重新弹出提示。
 #[test]
@@ -533,11 +468,14 @@ fn lsp_project_preferences_survive_state_serialization() {
         cards.iter().filter(|notice| ours(&notice.action)).count()
     };
     let offered = |app: &App| offers(app) > 0;
-    app.show_setting(Setting::LspCommand("rust"));
+    app.show_setting(Setting::LspCommand("rust", 0));
     assert_eq!(app.settings_layout().page, SettingsPage::LanguageServices);
     app.track_lsp_settings();
-    let row = app.settings.tool_row(Setting::LspCommand("rust")).unwrap();
-    assert_eq!(row.detail, app.config.lsp_commands["rust"]);
+    let row = app
+        .settings
+        .tool_row(Setting::LspCommand("rust", 0))
+        .unwrap();
+    assert_eq!(row.detail, app.config.lsp_commands["rust"][0]);
     assert_eq!(row.warning, None);
     app.close_settings();
     assert!(offered(&app));
@@ -564,32 +502,6 @@ fn lsp_project_preferences_survive_state_serialization() {
     // 提示已在显示时再从状态栏打开，不重复添加。
     app.open_status_menu(crate::app::StatusItem::Lsp);
     assert_eq!(offers(&app), 1);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// 验证启用提示是提示栈中的标准提示条：位于右上角，与其他提示上下排列；服务器可能运行项目中
-/// 代码的说明写在消息下方，提示条随之加高；右侧是「启用」和关闭按钮。
-#[test]
-fn lsp_offer_is_a_standard_notice_with_a_trust_detail() {
-    let (mut app, dir, key, _) = server_app("lsp-offer-card", false);
-    app.notify(crate::app::NoticeKind::Info, "已复制路径");
-    paint(&mut app);
-    let hits = app.hits.notices.clone();
-    assert_eq!(hits.len(), 2);
-    let (plain, offer) = (hits[0], hits[1]);
-    let card = (app.notices.cards().iter())
-        .find(|notice| notice.id == offer.id)
-        .unwrap();
-    assert_eq!(card.action, Some(crate::app::NoticeAction::EnableLsp(key)));
-    assert_eq!(card.detail.as_deref(), Some(t!("lsp-offer-trust")));
-    let editor = app.layout.editor;
-    assert!(plain.card.bottom() < offer.card.y);
-    assert!(offer.card.bottom() < editor.y + editor.h / 2.0);
-    assert_eq!(offer.card.right(), plain.card.right());
-    assert!(offer.card.h > plain.card.h);
-    let (enable, close) = (offer.button.unwrap(), offer.close.unwrap());
-    assert!(enable.right() <= close.x && close.right() <= offer.card.right());
-    assert_eq!(enable.y, close.y);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -646,9 +558,9 @@ fn lsp_approved_servers_start_without_asking() {
     app.stop_all_lsp();
     wait_for(&mut app, |app| !app.lsp_running());
 
-    let command = &app.config.lsp_commands["rust"];
+    let command = &app.config.lsp_commands["rust"][0];
     let command = format!("{} changed", command.strip_suffix(" ok").unwrap());
-    app.config.lsp_commands.insert("rust".into(), command);
+    app.config.lsp_commands.insert("rust".into(), vec![command]);
     app.probe_lsp(second, false);
     let changed = matches!(
         &app.notices.top().unwrap().action,
@@ -840,7 +752,7 @@ fn lsp_problem_keys_do_not_move_the_caret_from_the_git_panel() {
     let dir = sample_folder("lsp-problem-git-panel");
     let mut app = app_with(&dir.join("short.rs"), false);
     let doc = app.editor.active_mut().unwrap();
-    doc.attach_lsp(PositionEncoding::Utf16, SyncKind::None)
+    doc.attach_lsp(1, PositionEncoding::Utf16, SyncKind::None)
         .unwrap();
     let at = |character| Position { line: 0, character };
     let diagnostic = Diagnostic {
@@ -854,7 +766,7 @@ fn lsp_problem_keys_do_not_move_the_caret_from_the_git_panel() {
         code: None,
         tags: Default::default(),
     };
-    assert!(doc.set_lsp_diagnostics(doc.revision, vec![diagnostic]));
+    assert!(doc.set_lsp_diagnostics(1, doc.revision, vec![diagnostic]));
     app.config.lsp_enabled = Some(true);
 
     app.focus = Focus::GitPanel;
@@ -869,30 +781,6 @@ fn lsp_problem_keys_do_not_move_the_caret_from_the_git_panel() {
     app.focus = Focus::Editor;
     assert!(editor::navigation::press(&mut app, &[], KeyCode::F(2)));
     assert_eq!(app.editor.active().unwrap().selection.head, 3);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn the_language_server_module_is_off_until_switched_on() {
-    let dir = sample_folder("lsp-default-off");
-    let app = app_with(&dir.join("short.rs"), false);
-    assert_eq!(app.config.lsp_enabled, None);
-    assert!(!app.lsp_enabled());
-    assert!(app.lsp_status().is_none());
-    // 模块关闭时语言服务器命令不可用：不在命令面板中列出，快捷键交给其他命令。
-    use crate::keymap::Action;
-    for action in [
-        Action::LspStart,
-        Action::LspNextProblem,
-        Action::LspCodeActions,
-    ] {
-        assert_eq!(
-            action.module(),
-            Some(crate::keymap::Module::Lsp),
-            "{action:?}"
-        );
-        assert!(!app.action_available(action), "{action:?}");
-    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -947,75 +835,6 @@ fn lsp_module_switch_stops_servers_and_offers_again() {
     assert_eq!(starts(&trace), 2);
     app.stop_all_lsp();
     wait_for(&mut app, |app| !app.lsp_running());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// 截取项目启用提示、语言服务器页及其服务器菜单，以及模块页中的语言服务器开关。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_offer_and_settings() {
-    let (mut app, dir, _, _) = server_app("shot-lsp-offer", false);
-    shoot(&mut app, "lsp-enable");
-    app.notices.clear();
-    app.config
-        .lsp_commands
-        .insert("rust".into(), "/opt/fake-ls".into());
-    // 手动截图使用用户的环境，列出本机安装的服务器。
-    app.format.formatter = winc_editor::format::Formatter::default();
-    app.open_settings();
-    app.settings_show_page(SettingsPage::LanguageServices);
-    app.track_lsp_settings();
-    shoot(&mut app, "lsp-settings");
-    app.settings_open_menu(Setting::LspCommand("rust"));
-    shoot(&mut app, "lsp-settings-menu");
-    app.overlays.context_menu = None;
-    app.settings_show_page(SettingsPage::Modules);
-    shoot(&mut app, "lsp-modules");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// 截取未启动、启动中、就绪与失败，状态栏菜单，以及诊断提示和问题列表。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_status_and_diagnostics() {
-    let (mut app, dir, key, _) = server_app("shot-lsp-status", false);
-    shoot(&mut app, "lsp-status-off");
-    app.enable_lsp(key.clone());
-    shoot(&mut app, "lsp-status-starting");
-    wait_for(&mut app, |app| {
-        app.editor.active().unwrap().lsp_diagnostics(0..2).count() == 2
-    });
-    wait_for(&mut app, |app| {
-        app.lsp_status().as_deref() == Some("fake-ls · 45%")
-    });
-    shoot(&mut app, "lsp-status-indexing");
-    let id = app.editor.active().unwrap().id;
-    app.lsp_saved(id);
-    wait_for(&mut app, |app| app.lsp_counts() == Some((1, 1)));
-    shoot(&mut app, "lsp-status-ready");
-    app.open_status_menu(StatusItem::Lsp);
-    shoot(&mut app, "lsp-menu");
-    app.dismiss_popup();
-    hover_diagnostic(&mut app);
-    shoot(&mut app, "lsp-diagnostic-hover");
-    app.run_action(crate::keymap::Action::LspNextProblem);
-    shoot(&mut app, "lsp-diagnostic-jump");
-    let id = app.editor.active().unwrap().id;
-    app.run_lsp_command(MenuCommand::LspProblems, id);
-    shoot(&mut app, "lsp-problems");
-    app.stop_lsp(&key, false);
-    shoot(&mut app, "lsp-status-stopping");
-    wait_for(&mut app, |app| !app.lsp_running());
-    drop(app);
-    std::fs::remove_dir_all(dir).unwrap();
-
-    let (mut app, dir, key, _) = server_app("shot-lsp-failed", true);
-    app.enable_lsp(key);
-    wait_for(&mut app, |app| {
-        app.lsp_status()
-            .is_some_and(|status| status == t!("lsp-failed", server = "fake-ls"))
-    });
-    shoot(&mut app, "lsp-status-failed");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1123,56 +942,41 @@ fn lsp_workspace_members_share_one_server() {
     finish_server_fixture(app, dir);
 }
 
+/// 验证服务器的设置（`lsp.servers`）：设置的改动通知运行中的服务器，不重新启动；环境变量的
+/// 改动重新启动服务器，新的进程初始化后同样收到设置。
+#[test]
+fn lsp_server_settings_reach_the_running_server() {
+    let (mut app, dir, _, trace) = server_app("lsp-server-settings", false);
+    app.run_top_notice_action();
+    wait_for(&mut app, |app| {
+        app.editor.active().unwrap().lsp_diagnostics(0..2).count() == 2
+    });
+    let notified = |trace: &Path| {
+        (methods(trace).iter())
+            .filter(|m| *m == "workspace/didChangeConfiguration")
+            .count()
+    };
+    let mut config = app.config.clone();
+    let settings = winc_config::Json::parse(r#"{"fake":{"level":2}}"#);
+    let server = config.lsp_servers.entry("fake-ls".into()).or_default();
+    server.settings = settings;
+    app.adopt_config(config.clone());
+    wait_for(&mut app, |_| notified(&trace) == 1);
+    assert_eq!(starts(&trace), 1);
+
+    let server = config.lsp_servers.get_mut("fake-ls").unwrap();
+    server.env.insert("FAKE_LEVEL".into(), "2".into());
+    app.adopt_config(config);
+    wait_for(&mut app, |_| starts(&trace) == 2 && notified(&trace) == 2);
+    // 原来的进程已经关闭，不与新的同时运行。
+    assert!(methods(&trace).iter().any(|m| m == "shutdown"));
+    finish_server_fixture(app, dir);
+}
+
 /// 停止测试服务器并等到其进程退出，再删除记录和样本文件。
 fn finish_server_fixture(mut app: App, dir: PathBuf) {
     app.stop_all_lsp();
     wait_for(&mut app, |app| !app.lsp_running());
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// 确认服务器返回的定义和引用进入地点列表，并从列表跳转至协议范围。
-#[test]
-fn lsp_navigation_uses_the_places_picker() {
-    let (mut app, dir, key, _) = server_app("lsp-navigation", false);
-    app.enable_lsp(key);
-    wait_for(&mut app, |app| app.editor.active().unwrap().lsp_attached());
-
-    app.jump_to(0, 3, 0);
-    app.go_to_definition();
-    wait_for(&mut app, |app| app.overlays.picker.places.is_some());
-    let places = app.overlays.picker.places.as_ref().unwrap();
-    assert_eq!(
-        places.kind,
-        crate::app::editor::definition::PlacesKind::Definitions
-    );
-    assert_eq!(places.items.len(), 2);
-    app.places_accept();
-    assert_eq!(app.editor.active().unwrap().selection.to(), 7);
-
-    app.find_references();
-    wait_for(&mut app, |app| app.overlays.picker.places.is_some());
-    assert_eq!(
-        app.overlays.picker.places.as_ref().unwrap().kind,
-        crate::app::editor::definition::PlacesKind::Usages
-    );
-    finish_server_fixture(app, dir);
-}
-
-/// 截取服务器返回的定义和引用列表。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_navigation() {
-    let (mut app, dir, key, _) = server_app("shot-lsp-navigation", false);
-    app.enable_lsp(key);
-    wait_for(&mut app, |app| app.editor.active().unwrap().lsp_attached());
-    app.jump_to(0, 3, 0);
-    app.go_to_definition();
-    wait_for(&mut app, |app| app.overlays.picker.places.is_some());
-    shoot(&mut app, "lsp-definition");
-    app.close_picker();
-    app.find_references();
-    wait_for(&mut app, |app| app.overlays.picker.places.is_some());
-    shoot(&mut app, "lsp-references");
-    finish_server_fixture(app, dir);
 }

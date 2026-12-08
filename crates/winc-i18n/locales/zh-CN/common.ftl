@@ -1,11 +1,13 @@
 ## 多个领域共用的文案：通用按钮和选项。
 
+common-button-mnemonic = { $title }({ $key })
 common-cancel = 取消
 common-dont-ask = 不再询问
 common-open = 打开
 common-save = 保存
 common-save-as-label = 存储为：
 common-list-separator = 、
+common-open-with-default-app = 用默认应用打开
 common-reveal-in-finder = 在访达中显示
 common-reveal-in-folder = { $platform ->
     [windows] 在文件资源管理器中显示

@@ -218,6 +218,11 @@ fn column_selection_skips_short_lines_and_types_on_each_line() {
     run(&mut d, Command::Insert("-".into()));
     assert_eq!(text(&d), "a-d\na-\n\na-d");
 
+    // 框整个在行尾右侧：每行在自己的行尾放一个光标。
+    let mut d = doc("1\n22\n\n333", &[0]);
+    d.select_columns((0, 8), (3, 8), 4);
+    assert_eq!(heads(&d), [1, 4, 5, 9]);
+
     // 宽度为 0 的框：每行一个光标，向上框选时主光标在上面一行。
     let mut d = doc("ab\nab\nab", &[0]);
     d.select_columns((2, 1), (0, 1), 4);
@@ -271,25 +276,6 @@ fn alt_click_adds_and_removes_cursors() {
     assert!(d.collapse_selections());
     assert_eq!(heads(&d), [5]);
     assert!(!d.collapse_selections());
-}
-
-#[test]
-fn cursors_go_to_the_end_of_every_selected_line() {
-    let mut d = doc("ab\ncd\nef\ngh", &[0]);
-    // 选区结束在第 2 行中间：前两行放在行尾，最后一行放在选区末端。
-    d.selection = Selection::new(1, 7);
-    assert!(d.add_cursors_to_line_ends());
-    assert_eq!(heads(&d), [2, 5, 7]);
-    assert_eq!(d.selection, Selection::point(7));
-    run(&mut d, Command::Insert(";".into()));
-    assert_eq!(text(&d), "ab;\ncd;\ne;f\ngh");
-
-    // 结束在行首的那一行不放；都是单行光标时什么也不变。
-    let mut d = doc("ab\ncd\nef", &[0]);
-    d.selection = Selection::new(0, 6);
-    assert!(d.add_cursors_to_line_ends());
-    assert_eq!(heads(&d), [2, 5]);
-    assert!(!d.add_cursors_to_line_ends());
 }
 
 #[test]

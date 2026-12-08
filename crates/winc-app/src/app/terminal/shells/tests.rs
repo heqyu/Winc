@@ -62,38 +62,34 @@ fn windows_lists_programs_on_the_path_git_bash_and_wsl_distros() {
 }
 
 #[test]
-fn git_bash_is_found_from_git_on_the_path_or_the_default_folders() {
+fn git_bash_is_found_from_the_path_the_registry_or_the_default_folders() {
     let vars = |key: &str| match key {
         "ProgramFiles" => Some(r"C:\Program Files".to_owned()),
         "LocalAppData" => Some(r"C:\Users\me\AppData\Local".to_owned()),
         _ => None,
     };
     let path = [r"C:\Windows".to_owned(), r"D:\Tools\Git\cmd\".to_owned()];
-    // `PATH` 中 `cmd` 目录里的 git.exe 指向安装目录，优先于默认目录。
+    // 注册表中登记的安装：第一个已被移走，第二个还在。
+    let installed = || [r"E:\Old Git".to_owned(), r"E:\Git".to_owned()];
+    // `PATH` 中 `cmd` 目录里的 git.exe 指向安装目录，优先于登记的和默认的目录。
     let files = [
         r"D:\Tools\Git\cmd\git.exe",
         r"D:\Tools\Git\bin\bash.exe",
+        r"E:\Git\bin\bash.exe",
         r"C:\Program Files\Git\bin\bash.exe",
     ];
     let exists = |path: &str| files.contains(&path);
-    let found = git_bash(&path, vars, exists);
+    let found = git_bash(&path, vars, installed(), exists);
     assert_eq!(found.as_deref(), Some(r"D:\Tools\Git\bin\bash.exe"));
-    // `PATH` 中没有 Git 时查找默认目录：全局安装、当前用户安装。
+    // `PATH` 中没有 Git 时查找登记的目录，跳过已被移走的那个，优先于默认目录。
+    let found = git_bash(&[], vars, installed(), exists);
+    assert_eq!(found.as_deref(), Some(r"E:\Git\bin\bash.exe"));
+    // 都没有时查找默认目录：全局安装、当前用户安装。
     let files = [r"C:\Users\me\AppData\Local\Programs\Git\bin\bash.exe"];
     let exists = |path: &str| files.contains(&path);
-    let found = git_bash(&path, vars, exists);
+    let found = git_bash(&path, vars, installed(), exists);
     assert_eq!(found.as_deref(), Some(files[0]));
-    assert_eq!(git_bash(&path, vars, |_: &str| false), None);
-}
-
-#[test]
-fn the_wsl_list_is_utf16_without_docker() {
-    let text = "\u{feff}Ubuntu-22.04\r\ndocker-desktop\r\ndocker-desktop-data\r\nMy Distro\r\n\r\n";
-    let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    assert_eq!(parse_wsl_list(&bytes), ["Ubuntu-22.04", "My Distro"]);
-    assert!(parse_wsl_list(b"").is_empty());
-    let shells = windows_shells(|_: &str| false, None, Vec::new(), &["My Distro".to_owned()]);
-    assert_eq!(shells[0].command, "wsl.exe -d \"My Distro\"");
+    assert_eq!(git_bash(&path, vars, installed(), |_: &str| false), None);
 }
 
 #[test]
@@ -181,12 +177,13 @@ fn msys2_shells_start_as_login_shells_in_ucrt64() {
         |_: &str| false,
         Some(r"C:\Git\bin\bash.exe"),
         shells,
-        &["Ubuntu".to_owned()],
+        &["My Distro".to_owned()],
     );
     assert_eq!(
         names(&all),
-        ["Git Bash", "MSYS2", "MSYS2 fish", "Ubuntu (WSL)"]
+        ["Git Bash", "MSYS2", "MSYS2 fish", "My Distro (WSL)"]
     );
+    assert_eq!(all[3].command, "wsl.exe -d \"My Distro\"");
     // 路径有空白时加引号。
     let files = [r"C:\Users\me\scoop\apps\msys2\current\usr\bin\env.exe"];
     assert!(msys2_shells(vars, |path: &str| files.contains(&path)).is_empty());

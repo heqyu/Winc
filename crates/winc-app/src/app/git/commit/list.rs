@@ -44,6 +44,18 @@ impl App {
         )
     }
 
+    /// 返回改动列表第 `row` 行的目录或文件相对仓库根目录的路径；组标题返回 `None`。
+    pub(crate) fn commit_row_path(&self, row: usize) -> Option<String> {
+        let root = self.git.root.as_deref()?;
+        let path = match self.commit_rows().get(row)? {
+            CommitRow::Dir { dir, .. } => return Some(dir.to_string_lossy().into_owned()),
+            CommitRow::File { index, .. } => &self.git.status.as_ref()?.entries.get(*index)?.path,
+            CommitRow::Group(_) => return None,
+        };
+        winc_backend::relative_lossy(path, root)
+            .or_else(|| Some(path.to_string_lossy().into_owned()))
+    }
+
     /// 返回改动列表缓存所用的仓库状态和布局版本。
     pub(crate) fn commit_rows_version(&self) -> (u64, u64) {
         (self.git.generation, self.git.commit.layout)
@@ -247,6 +259,18 @@ impl App {
         selection
     }
 
+    /// 更改列表中的选区，包括「显示全部仓库」时选中的其他仓库文件。
+    pub(in crate::app) fn selected_commit_paths(&self) -> Vec<PathBuf> {
+        if let Some((_, path)) = &self.git.commit.other_selected
+            && self.commit_shows_others()
+            && self.other_selection().is_some()
+        {
+            vec![path.clone()]
+        } else {
+            self.commit_selection()
+        }
+    }
+
     /// 第 `row` 行（目录）下面的各个文件，收起的子目录里的也算；不是目录时为空。
     pub(crate) fn commit_dir_files(&self, row: usize) -> Vec<PathBuf> {
         let rows = self.commit_rows();
@@ -263,6 +287,7 @@ impl App {
 
     /// 只选中 `files`（不打开预览），第一个成为当前行和扩展选区的起点。
     pub(crate) fn select_commit_files(&mut self, files: Vec<PathBuf>) {
+        self.git.commit.other_selected = None;
         let first = files.first().cloned();
         self.git.commit.marked = files.into_iter().map(|path| (path, None)).collect();
         self.git.commit.cursor = None;
@@ -337,6 +362,7 @@ impl App {
 
     /// 开始多选：原来只选中一个文件时，先把它连同所在的组放进选区。
     fn begin_commit_multi_selection(&mut self) {
+        self.git.commit.other_selected = None;
         if self.git.commit.marked.is_empty()
             && let Some(current) = self.git.commit.selected.clone()
         {
@@ -416,6 +442,7 @@ impl App {
         let Some(current) = current else {
             return;
         };
+        self.git.commit.other_selected = None;
         marked.insert(current.clone(), rows.group_of(to));
         self.git.commit.anchor = file_at(from).or(Some(current.clone()));
         self.git.commit.marked = marked;

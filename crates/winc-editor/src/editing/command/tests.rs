@@ -64,12 +64,12 @@ fn auto_pairs_and_skips() {
 fn each_auto_pair_switch_controls_insertion_skipping_and_backspace() {
     use AutoPair::*;
     let ascii = [
-        (Parentheses, '(', ')', "a.py"),
-        (SquareBrackets, '[', ']', "a.py"),
-        (Braces, '{', '}', "a.py"),
-        (DoubleQuotes, '"', '"', "a.py"),
-        (SingleQuotes, '\'', '\'', "a.py"),
-        (Backticks, '`', '`', "a.js"),
+        (Brackets, '(', ')', "a.py"),
+        (Brackets, '[', ']', "a.py"),
+        (Brackets, '{', '}', "a.py"),
+        (Quotes, '"', '"', "a.py"),
+        (Quotes, '\'', '\'', "a.py"),
+        (Quotes, '`', '`', "a.js"),
     ];
     let cjk = CJK_PAIRS.map(|(open, close)| (Cjk, open, close, "a.md"));
     for (pair, open, close, file) in ascii.into_iter().chain(cjk) {
@@ -129,13 +129,13 @@ fn each_auto_pair_switch_controls_insertion_skipping_and_backspace() {
 #[test]
 fn multiple_cursors_use_the_same_auto_pair_settings() {
     let mut options = AutoPairs::default();
-    options.set(AutoPair::Parentheses, Some(false));
+    options.set(AutoPair::Brackets, Some(false));
     let mut d = doc("a.py", "x\ny", 1);
     d.set_selections(vec![Selection::point(1), Selection::point(3)], 0);
     d.execute_with_auto_pairs(Command::Insert("(".into()), 10, 4, options);
     assert_eq!(text(&d), "x(\ny(");
-    d.execute_with_auto_pairs(Command::Insert("[".into()), 10, 4, options);
-    assert_eq!(text(&d), "x([]\ny([]");
+    d.execute_with_auto_pairs(Command::Insert("\"".into()), 10, 4, options);
+    assert_eq!(text(&d), "x(\"\"\ny(\"\"");
 }
 
 #[test]
@@ -238,6 +238,45 @@ fn quote_rules_follow_language() {
     let mut d = doc("a.py", "", 0);
     type_str(&mut d, "\"\"\"");
     assert_eq!(text(&d), "\"\"\"");
+}
+
+/// 在 `file` 的内容 `content` 中，从位置 `pos` 起输入 `s`，返回输入后的内容。
+fn typed(file: &str, content: &str, pos: usize, s: &str) -> String {
+    let mut d = doc(file, content, pos);
+    type_str(&mut d, s);
+    text(&d)
+}
+
+/// 字符串前缀之后的引号是起始引号，照常补全、成对删除；前缀须是引号前的完整单词。
+#[test]
+fn quotes_pair_after_string_prefixes() {
+    assert_eq!(typed("a.py", "x = f", 5, "\""), "x = f\"\"");
+    assert_eq!(typed("a.py", "x = Rb", 6, "'"), "x = Rb''");
+    assert_eq!(typed("a.cpp", "s = u8", 6, "\""), "s = u8\"\"");
+    assert_eq!(backspace("a.py", "x = rb''", 7), ("x = rb".to_owned(), 6));
+    // 前缀只是单词的结尾，或不是该语言的前缀：引号仍是撇号。
+    assert_eq!(typed("a.py", "elif", 4, "\""), "elif\"");
+    assert_eq!(typed("a.py", "x = fb", 6, "'"), "x = fb'");
+}
+
+/// 括号在字符串中结束引号之前也补全；引号开始字符串，或在注释、字符字面量中时不补全。
+#[test]
+fn brackets_pair_before_the_quote_that_ends_the_string() {
+    assert_eq!(typed("a.json", "[\"a\"]", 3, "("), "[\"a()\"]");
+    assert_eq!(typed("a.py", "x = f\"{a}\"", 9, "["), "x = f\"{a}[]\"");
+    // 跨行的字符串：所在行的行首状态现推算。
+    assert_eq!(
+        typed("a.py", "x = \"\"\"\nab\"\"\"", 10, "("),
+        "x = \"\"\"\nab()\"\"\""
+    );
+    assert_eq!(
+        typed("a.rs", "let s = r#\"\"#;", 11, "{"),
+        "let s = r#\"{}\"#;"
+    );
+    assert_eq!(typed("a.txt", "a \"\"", 3, "("), "a \"()\"");
+    assert_eq!(typed("a.py", "f(\"a\")", 2, "("), "f((\"a\")");
+    assert_eq!(typed("a.py", "# \"\"", 3, "("), "# \"(\"");
+    assert_eq!(typed("a.c", "c = ''", 5, "("), "c = '('");
 }
 
 #[test]

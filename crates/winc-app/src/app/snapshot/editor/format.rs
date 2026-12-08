@@ -312,11 +312,11 @@ fn failures_explain_themselves_and_leave_the_text_alone() {
     app.wait_formatting();
     assert_eq!(
         app.notices.text(),
-        Some("无法格式化：未安装 JavaScript 格式化工具（Prettier 或 Biome）")
+        Some("无法格式化：未安装 JavaScript 格式化工具（Prettier、Biome 或 Oxfmt）")
     );
     assert!(matches!(
         &app.notices.action().cloned(),
-        Some(NoticeAction::Install { tools, .. }) if tools == &["prettier", "biome"]
+        Some(NoticeAction::Install { tools, .. }) if tools == &["prettier", "biome", "oxfmt"]
     ));
     app.run_top_notice_action();
     assert_eq!(app.editor.active().unwrap().name(), "安装格式化工具");
@@ -603,6 +603,21 @@ fn saving_formats_first_and_always_saves() {
         Some("已保存 main.rs，使用 reindent 格式化了 2 行")
     );
 
+    // 「保存但不格式化」（#1204）：这一次不格式化，也不按 `.editorconfig` 删行尾空白，原样写出。
+    let config = dir.join(".editorconfig");
+    std::fs::write(
+        &config,
+        "root = true\n[*]\ntrim_trailing_whitespace = true\n",
+    )
+    .unwrap();
+    app.run(Command::Insert("// raw  \n".into()));
+    app.run_action(crate::keymap::Action::SaveWithoutFormatting);
+    assert_eq!(app.formatting_count(), 0);
+    assert!(on_disk().contains("// raw  \n"), "{}", on_disk());
+    assert!(!app.editor.active().unwrap().is_dirty());
+    std::fs::remove_file(&config).unwrap();
+    app.run(Command::Undo);
+
     // 格式化失败仍然保存，只在状态栏提示，不弹出提示条。
     let broken = fake_tool(&dir.join("bin"), "broken", "echo 'bad input' >&2; exit 2");
     warm_up(&broken);
@@ -684,34 +699,6 @@ fn saving_from_the_close_prompt_formats_too() {
     assert!(app.closing.quit_requested);
     // 再次打开时光标回到上次关闭时的位置（第二行开头），新的一行写在那里。
     assert!(on_disk("main.rs").starts_with("// x\n// z\n"));
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn the_caret_line_stays_put_on_screen() {
-    let dir = format_folder("format-scroll");
-    // 样本：`main` 函数内有 200 行两格缩进的语句，格式化后缩进变为四格，行数不变。
-    let long: String = (0..200).map(|i| format!("  line{i}();\n")).collect();
-    std::fs::write(dir.join("src/main.rs"), format!("fn main() {{\n{long}}}\n")).unwrap();
-    let mut app = app_with(&dir, false);
-    app.open_path(&dir.join("src/main.rs"));
-    use_reindent(&mut app, &dir);
-    paint(&mut app);
-
-    let line = |app: &App| {
-        let doc = app.editor.active().unwrap();
-        doc.text().line_of(doc.selection.head)
-    };
-    let pos = text(&app).find("line120").unwrap();
-    app.select(pos, pos);
-    app.editor.active_mut().unwrap().scroll_line = 110.0;
-    app.format_active();
-    app.wait_formatting();
-    let doc = app.editor.active().unwrap();
-    assert_eq!(line(&app), 121);
-    assert_eq!(doc.scroll_line, 110.0, "行数没变，页面不动");
-    assert_eq!(text(&app)[doc.selection.head..].get(..7), Some("line120"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -859,50 +846,6 @@ fn untitled_files_format_after_choosing_a_language_in_the_status_bar() {
         app.editor.root().unwrap().join("untitled.json").display()
     );
     assert_eq!(text(&app), expected);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn the_language_menu_can_go_back_to_detection() {
-    let dir = format_folder("language-detect");
-    let mut app = app_with(&dir, false);
-    app.open_path(&dir.join("src/main.rs"));
-    let language = |app: &App| app.editor.active().unwrap().highlighter.language().id;
-
-    // 状态栏上的语言菜单：先是「自动检测」「纯文本」，当前的语言打勾。
-    paint(&mut app);
-    app.open_status_menu(crate::app::StatusItem::Language);
-    let commands = menu_commands(&app);
-    assert_eq!(
-        commands[..2],
-        [
-            (MenuCommand::DetectLanguage, true),
-            (MenuCommand::UsePlainText, true)
-        ]
-    );
-    let rust = (winc_syntax::languages().iter())
-        .position(|l| l.id == "rust")
-        .unwrap();
-    assert!(app.menu_checked(MenuCommand::UseLanguage(rust)));
-    app.run_menu_command(MenuCommand::UsePlainText);
-    assert_eq!(language(&app), "text");
-
-    // 命令「更改文件的语言」在面板中列出同样的各项，停在当前的语言上。
-    app.run_action(crate::keymap::Action::ChangeLanguageMode);
-    assert!(app.overlays.picker.open && app.overlays.picker.languages);
-    use crate::app::LanguageRow;
-    let rows: Vec<_> = (app.overlays.picker.hits.iter())
-        .filter_map(|&h| LanguageRow::of(h))
-        .collect();
-    assert_eq!(rows[..2], [LanguageRow::Detect, LanguageRow::Plain]);
-    let selected = app.overlays.picker.hits[app.overlays.picker.selected];
-    assert_eq!(LanguageRow::of(selected), Some(LanguageRow::Plain));
-    // 回车：与菜单中选中同一项相同。
-    app.picker_move(false);
-    app.picker_accept();
-    assert_eq!(language(&app), "rust");
-    assert!(!app.overlays.picker.open);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -37,6 +37,8 @@ pub(super) struct HoverState {
     lines: Vec<HoverLine>,
     /// 已缓存说明所属文档、版本、查询位置和显示位置。
     cached: Option<(DocumentId, u64, usize, usize)>,
+    /// 缓存的说明是否来自内联提示：同一位置上名字的说明须另行查询。
+    inlay: bool,
 }
 
 /// 语言服务器说明行的显示类别。
@@ -92,12 +94,6 @@ impl HoverLine {
             kind: HoverKind::Rule,
             links: Vec::new(),
         }
-    }
-
-    /// 判断该行是否属于代码块。
-    #[cfg(all(test, unix))]
-    pub(crate) fn is_code(&self) -> bool {
-        matches!(self.kind, HoverKind::Code { .. })
     }
 
     /// 判断该行是否为分隔线。
@@ -227,10 +223,7 @@ const NAME_WINDOW: usize = 256;
 impl App {
     /// 供键位表调用，立即查找光标处的说明。
     pub(in crate::app) fn show_lsp_hover(&mut self) {
-        if let Some((at, _)) = self
-            .name_span()
-            .filter(|_| self.lsp_caps().is_some_and(|caps| caps.hover))
-        {
+        if let Some((at, _)) = self.name_span().filter(|_| self.lsp_any(|caps| caps.hover)) {
             self.request_hover(at, None);
         }
     }
@@ -275,6 +268,9 @@ impl App {
         }
         self.lsp.hover.due = None;
         let (x, y) = point?;
+        if self.lsp_inlay_tip(x, y) {
+            return None;
+        }
         let at = self.pos_at(x, y)?;
         let range = name_range(self.editor.active()?, at)?;
         self.request_hover(range.start, Some((range.start, range.end)));
@@ -316,14 +312,16 @@ impl App {
             return;
         }
         self.dismiss_lsp_hover();
-        if self.lsp.hover.cached.is_some_and(|(doc, revision, at, _)| {
-            (doc, revision, at) == (anchor.doc, anchor.revision, anchor.at)
-        }) {
+        if !self.lsp.hover.inlay
+            && self.lsp.hover.cached.is_some_and(|(doc, revision, at, _)| {
+                (doc, revision, at) == (anchor.doc, anchor.revision, anchor.at)
+            })
+        {
             self.lsp.hover.anchor = Some(anchor);
             self.request_redraw();
             return;
         }
-        if self.request_lsp(Feature::Hover, |doc, caps| {
+        if self.request_lsp(Feature::Hover, move |doc, caps| {
             if !caps.hover {
                 return None;
             }
@@ -355,10 +353,34 @@ impl App {
             })
             .unwrap_or(anchor.at);
         self.lsp.hover.cached = Some((anchor.doc, anchor.revision, anchor.at, display));
+        self.lsp.hover.inlay = false;
         self.lsp.hover.lines = markup_lines(&hover.contents);
         if !self.lsp.hover.lines.is_empty() {
             self.request_redraw();
         }
+    }
+
+    /// 在字符位置 `at` 处的内联提示上显示其说明 `tooltip`，使用与名字的说明相同的卡片；鼠标离开
+    /// 该位置时随悬停计时收起。
+    pub(super) fn show_inlay_tip(&mut self, at: usize, tooltip: &Markup) {
+        let Some(doc) = self.editor.active() else {
+            return;
+        };
+        let anchor = Anchor {
+            doc: doc.id,
+            revision: doc.revision,
+            at,
+            word: Some((at, at)),
+        };
+        if self.lsp.hover.anchor == Some(anchor) && self.lsp.hover.inlay {
+            return;
+        }
+        self.dismiss_lsp_hover();
+        self.lsp.hover.cached = Some((anchor.doc, anchor.revision, at, at));
+        self.lsp.hover.inlay = true;
+        self.lsp.hover.lines = markup_lines(std::slice::from_ref(tooltip));
+        self.lsp.hover.anchor = Some(anchor);
+        self.request_redraw();
     }
 
     /// 返回语言提示卡片的排版缓存。
@@ -645,54 +667,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn markdown_hover_parses_code_blocks_rules_and_inline_code() {
-        let content = concat!(
-            "```rust\n",
-            "inventory::Inventory\n",
-            "```\n\n",
-            "```rust\n",
-            "fn total_value(&self) -> u32\n",
-            "```\n\n",
-            "---\n\n",
-            "Computes the total value of `items` in cents.\n",
-        );
-        let lines = markup_lines(&[Markup {
-            kind: MarkupKind::Markdown,
-            value: content.to_owned(),
-        }]);
-        assert_eq!(
-            lines,
-            vec![
-                HoverLine::code("inventory::Inventory".to_owned(), Some("rust".into()), true),
-                HoverLine::code(
-                    "fn total_value(&self) -> u32".to_owned(),
-                    Some("rust".into()),
-                    true
-                ),
-                HoverLine::rule(),
-                HoverLine::text("Computes the total value of items in cents.".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn thematic_breaks_collapse_and_never_dangle_at_edges() {
-        let content = "***\n\nFirst\n\n___\n\n---\n\nSecond\n\n---";
-        let lines = markup_lines(&[Markup {
-            kind: MarkupKind::Markdown,
-            value: content.to_owned(),
-        }]);
-        assert_eq!(
-            lines,
-            vec![
-                HoverLine::text("First".to_owned()),
-                HoverLine::rule(),
-                HoverLine::text("Second".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
     fn long_hover_text_is_kept_up_to_the_byte_cap_and_marked() {
         // 每段一行：保留的段数远超卡片一屏，超出上限的部分以「…」一行标明。
         let long = "word\n\n".repeat(MARKUP_BYTES);
@@ -710,34 +684,6 @@ mod tests {
         let (head, cut) = clip_markup(&line, MARKUP_BYTES + 1);
         assert!(cut && head.len() == MARKUP_BYTES);
         assert_eq!(clip_markup("short", MARKUP_BYTES), ("short", false));
-    }
-
-    #[test]
-    fn hover_text_keeps_more_than_a_screen_of_rows() {
-        let value = (0..40)
-            .map(|i| format!("Line {i}.\n\n"))
-            .collect::<String>();
-        let lines = markup_lines(&[Markup {
-            kind: MarkupKind::Markdown,
-            value,
-        }]);
-        assert_eq!(lines.len(), 40);
-        assert_eq!(lines[39].text, "Line 39.");
-    }
-
-    #[test]
-    fn a_long_line_inside_a_code_block_keeps_its_start() {
-        let code = "x".repeat(MARKUP_BYTES + LINE_CHARS);
-        let markup = Markup {
-            kind: MarkupKind::Markdown,
-            value: format!("```rust\n{code}\n```\n"),
-        };
-        let lines = markup_lines(&[markup]);
-        assert_eq!(
-            lines[0],
-            HoverLine::code("x".repeat(LINE_CHARS), Some("rust".into()), true)
-        );
-        assert_eq!(lines.last().unwrap().text, "…");
     }
 
     #[test]

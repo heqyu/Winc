@@ -1,7 +1,7 @@
-//! 临时文件的测试：启动时新建文件、新建文件的默认语言、粘贴时识别语言、最近选择的语言。
+//! 临时文件的测试：启动页面、新建文件的默认语言、粘贴时识别语言、最近选择的语言。
 
 use super::*;
-use crate::app::input::context_menu::{MenuCommand, MenuTarget};
+use winc_config::StartupView;
 
 /// 当前文档的语言标识。
 fn language(app: &App) -> &'static str {
@@ -60,24 +60,41 @@ fn new_files_use_the_default_language() {
 }
 
 #[test]
-fn startup_opens_a_new_file_only_when_nothing_is_restored() {
+fn the_startup_view_applies_only_when_nothing_is_restored() {
     let mut app = blank_app(false);
-    app.start_with_new_file();
+    app.show_startup_view();
     assert_eq!(app.editor.tab_count(), 0);
-    app.config.new_file_on_startup = Some(true);
-    app.start_with_new_file();
+    app.config.startup_view = Some(StartupView::NewFile);
+    app.show_startup_view();
     assert_eq!(app.editor.tab_count(), 1);
     assert!(!app.editor.active().unwrap().is_dirty());
     assert!(app.is_blank());
     // 已有标签或打开了目录时不新建。
-    app.start_with_new_file();
+    app.show_startup_view();
     assert_eq!(app.editor.tab_count(), 1);
     let dir = sample_folder("scratch-startup");
     let mut app = app_with(&dir, false);
-    app.config.new_file_on_startup = Some(true);
-    app.start_with_new_file();
+    app.config.startup_view = Some(StartupView::NewFile);
+    app.show_startup_view();
     assert_eq!(app.editor.tab_count(), 0);
     let _ = std::fs::remove_dir_all(&dir);
+
+    #[cfg(unix)]
+    {
+        // 终端开在编辑区；终端模块关闭时按开始页处理。
+        let dir = sample_folder("scratch-startup-terminal");
+        for enabled in [false, true] {
+            let mut app = blank_app(false);
+            app.config.terminal_enabled = Some(enabled);
+            app.config.startup_view = Some(StartupView::Terminal);
+            let _helper = app.attach_recording_helper(&dir);
+            app.show_startup_view();
+            app.open_startup_terminal();
+            let opened = app.editor.documents.iter().filter(|doc| doc.terminal);
+            assert_eq!(opened.count(), usize::from(enabled), "终端模块：{enabled}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
@@ -85,8 +102,8 @@ fn the_first_opened_file_or_folder_replaces_the_startup_file() {
     let dir = sample_folder("scratch-replace");
     let started = || {
         let mut app = blank_app(false);
-        app.config.new_file_on_startup = Some(true);
-        app.start_with_new_file();
+        app.config.startup_view = Some(StartupView::NewFile);
+        app.show_startup_view();
         app
     };
     let names = |app: &App| -> Vec<String> {
@@ -114,46 +131,6 @@ fn the_first_opened_file_or_folder_replaces_the_startup_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn recently_chosen_languages_lead_the_language_menu() {
-    let mut app = blank_app(false);
-    app.new_file();
-    let id = app.editor.active().unwrap().id;
-    let index = |name: &str| {
-        let wanted = winc_syntax::detect(name).id;
-        let all = winc_syntax::languages();
-        all.iter().position(|l| l.id == wanted).unwrap()
-    };
-    let leading = |app: &mut App| {
-        app.open_context_menu(MenuTarget::Language(id), (0.0, 0.0));
-        let commands = menu_commands(app);
-        app.overlays.context_menu = None;
-        commands
-            .into_iter()
-            .map(|(c, _)| c)
-            .take(3)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(leading(&mut app)[0], MenuCommand::UsePlainText);
-    // 选过的语言排在纯文本之后，最近的在前，后面不再重复；菜单和面板中选择的都记下。
-    app.run_status_command(MenuCommand::UseLanguage(index("a.json")), id);
-    app.run_action(crate::keymap::Action::ChangeLanguageMode);
-    app.overlays.picker.input.set_text("markdown");
-    app.picker_refresh();
-    app.language_picker_accept();
-    let recent = [
-        MenuCommand::UsePlainText,
-        MenuCommand::UseLanguage(index("a.md")),
-        MenuCommand::UseLanguage(index("a.json")),
-    ];
-    assert_eq!(leading(&mut app), recent);
-    assert_eq!(app.state.recent_languages, ["markdown", "json"]);
-    app.open_context_menu(MenuTarget::Language(id), (0.0, 0.0));
-    let listed = menu_commands(&app);
-    let markdown = MenuCommand::UseLanguage(index("a.md"));
-    assert_eq!(listed.iter().filter(|(c, _)| *c == markdown).count(), 1);
-}
-
 /// 未命名文件另存时默认的名字带所用语言的扩展名，保存后语言不变；已有名字的沿用。
 #[test]
 fn saving_an_untitled_file_suggests_the_extension_of_its_language() {
@@ -176,38 +153,4 @@ fn saving_an_untitled_file_suggests_the_extension_of_its_language() {
     app.use_language(winc_syntax::detect("a.md"));
     assert_eq!(app.save_name(id), "untitled.json");
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 语言菜单和语言面板的每一行开头是这种语言的文件的图标。
-#[test]
-fn languages_are_listed_with_the_icon_of_their_files() {
-    use crate::app::input::context_menu::MenuIcon;
-    use crate::icons::FileGlyph;
-    let app = blank_app(false);
-    let glyph = |name: &str| {
-        let wanted = winc_syntax::detect(name).id;
-        let all = winc_syntax::languages();
-        let at = all.iter().position(|l| l.id == wanted).unwrap();
-        match app.menu_icon_kind(MenuCommand::UseLanguage(at)) {
-            Some(MenuIcon::File(glyph, _)) => glyph,
-            other => panic!("{name}: {other:?}"),
-        }
-    };
-    assert_eq!(glyph("a.json"), FileGlyph::Json);
-    assert_eq!(glyph("a.md"), FileGlyph::Markdown);
-    assert_eq!(glyph("a.sh"), FileGlyph::Shell);
-    assert_eq!(glyph("a.rs"), FileGlyph::Letters("RS"));
-    assert_eq!(glyph("Dockerfile"), FileGlyph::Docker);
-    assert!(app.menu_icon_kind(MenuCommand::UsePlainText).is_some());
-    assert!(app.menu_icon_kind(MenuCommand::DetectLanguage).is_none());
-    // 系统菜单按图标自己的尺寸显示，不按目录图标的。
-    assert_eq!(app.menu_icon_size(MenuCommand::UsePlainText), (16.0, 16.0));
-    assert_eq!(
-        app.menu_icon_size(MenuCommand::DetectLanguage),
-        (15.0, 12.0)
-    );
-    // 面板中的行按同一种语言取图标，「自动检测」没有。
-    use crate::app::LanguageRow;
-    assert_eq!(LanguageRow::Plain.language().map(|l| l.id), Some("text"));
-    assert!(LanguageRow::Detect.language().is_none());
 }

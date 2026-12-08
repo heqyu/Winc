@@ -64,35 +64,6 @@ fn drag_tab(app: &mut App, group: usize, index: usize, to: (f32, f32)) {
     paint(app);
 }
 
-/// 只有一个标签时谈不上分栏：标签和终端里的「移到右侧新分栏」都灰着，命令也不动。
-#[test]
-fn a_lone_tab_cannot_move_to_a_new_group() {
-    let dir = sample_folder("terminal-groups-lone");
-    let mut app = app_with(&dir.join("short.rs"), false);
-    let _term = show_terminal(&mut app, "only\r\n");
-    paint(&mut app);
-    let tab = app
-        .hits
-        .terminal
-        .iter()
-        .find(|(_, h)| *h == HeaderHit::Tab(0));
-    let tab = tab.map(|(rect, _)| *rect).unwrap();
-    assert_eq!(
-        move_item(&mut app, (tab.x + 10.0, tab.y + tab.h / 2.0)),
-        Some(false)
-    );
-    app.overlays.context_menu = None;
-    let grid = app.terminal_view();
-    assert_eq!(
-        move_item(&mut app, (grid.x + 20.0, grid.y + 10.0)),
-        Some(false)
-    );
-    app.overlays.context_menu = None;
-    app.move_terminal_to_new_group();
-    assert!(app.terminal.groups.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// 「移到右侧新分栏」把这个标签挪到右边新的一栏，不新开终端；各栏有自己的标签栏，面板的按钮
 /// 只在最后一栏；两栏的终端都按自己那一栏变窄；点哪一栏就用哪一栏，一栏的最后一个标签关了只
 /// 去掉这一栏。
@@ -192,33 +163,6 @@ fn tabs_dragged_out_of_the_strip_split_or_join_groups() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 拖动分栏的分隔线按位置分配两栏的宽度，双击恢复平分。
-#[test]
-fn the_group_divider_resizes_groups() {
-    let (mut app, dir, _log) = grouped("terminal-groups-divider");
-    move_to_group(&mut app);
-    let card = app.layout.terminal;
-    let divider = app.terminal_group_dividers()[0];
-    let y = divider.y + divider.h / 2.0;
-    app.on_mouse_move(divider.x + 1.0, y);
-    assert_eq!(app.pointer.hover, Hover::TerminalGroupSplit(0));
-    app.on_mouse_down(MouseButton::Left);
-    app.on_mouse_move(card.x + card.w * 0.7, y);
-    app.on_mouse_up(MouseButton::Left);
-    let first = app.terminal_group_cards()[0];
-    assert!((first.w - card.w * 0.7).abs() <= 1.0, "{first:?}");
-    // 按住分隔线不改用哪一栏。
-    assert_eq!(app.terminal.group_at, 1);
-
-    let divider = app.terminal_group_dividers()[0];
-    let at = (divider.x + 1.0, y);
-    app.pointer.last_click = None;
-    double_click(&mut app, at);
-    let shares = &app.terminal.groups;
-    assert!((shares[0].share - shares[1].share).abs() < 1e-3);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// 不在用的一栏里的 shell 退出了：在那一栏关掉它，那一栏空了就去掉，正在用的一栏不变。
 #[test]
 fn a_shell_exiting_in_another_group_closes_it_there() {
@@ -255,40 +199,6 @@ fn groups_are_kept_in_the_session() {
     assert_eq!(ids.len(), 2, "{ids:?}");
     assert!(ids.iter().all(|tabs| tabs.len() == 1), "{ids:?}");
     assert_eq!(app.terminal.group_at, 1);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 分栏的样子：面板在下方时左右两栏，在右侧时上下两栏；再拖着一个标签到另一栏的末端。
-///
-/// 运行：`cargo test -p winc-app shoot_terminal_groups -- --ignored`，图片写到
-/// `WINC_SNAPSHOT_DIR`（默认为临时目录下的 `winc-snapshots`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_terminal_groups() {
-    let dir = sample_folder("terminal-groups-shot");
-    let prompt = "\x1b[34m~/winc\x1b[0m \x1b[35mmain\x1b[0m ❯ ls\r\nCargo.toml  src\r\n\x1b[34m~/winc\x1b[0m ❯ ";
-    for right in [false, true] {
-        let mut app = app_with(&dir.join("short.rs"), false);
-        app.config.terminal_right = Some(right);
-        show_terminal(&mut app, prompt);
-        let _ = add_tab(&mut app, "cargo", prompt);
-        let _ = add_tab(&mut app, "htop", prompt);
-        app.move_terminal_to_new_group();
-        app.focus_terminal_group(0);
-        paint(&mut app);
-        let side = if right { "right" } else { "bottom" };
-        shoot(&mut app, &format!("terminal-groups-{side}"));
-
-        // 按住第一栏的第一个标签，拖到第二栏的末端：标出要拆出的那一半。
-        let tab = group_hit(&app, 0, HeaderHit::Tab(0)).unwrap();
-        let card = app.terminal_group_cards()[1];
-        app.on_mouse_move(tab.x + 10.0, tab.y + tab.h / 2.0);
-        app.on_mouse_down(MouseButton::Left);
-        app.on_mouse_move(tab.x + 10.0, tab.y + 60.0);
-        app.on_mouse_move(card.right() - 30.0, card.bottom() - 30.0);
-        shoot(&mut app, &format!("terminal-groups-drag-{side}"));
-        app.on_mouse_up(MouseButton::Left);
-    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

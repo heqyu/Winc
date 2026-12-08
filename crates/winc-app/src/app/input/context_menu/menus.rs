@@ -46,9 +46,8 @@ pub fn indent_menu(size_title: &str, editable: bool) -> Vec<MenuEntry> {
 /// 返回状态栏编码菜单的菜单项：两个子菜单「通过编码重新打开」「通过编码保存」，内容是各种编码；
 /// 「Unicode 转义」只在 `properties` 为真（`.properties` 文件）时列出。
 ///
-/// `reopen` 返回能否按某种编码重新打开（未命名的文档都不能，大文件只能用 UTF-8），`hex` 表示能否
-/// 改按十六进制查看（有对应的文件就能）；`save` 返回能否改用某种编码保存（只读的文档都不能，大
-/// 文件只能用 UTF-8）。
+/// `reopen` 返回能否按某种编码重新打开，`hex` 表示能否改按十六进制查看，`save` 返回能否改用
+/// 某种编码保存。
 pub fn encoding_menu(
     properties: bool,
     reopen: impl Fn(Encoding) -> bool,
@@ -147,16 +146,16 @@ pub fn document_language_menu(named: bool, recent: &[String]) -> Vec<MenuEntry> 
 
 /// 去掉 `menu` 中只能在本机执行的项，并合并因此相邻的分隔线。
 ///
-/// 远端主机上的文件无法交给本机的文件管理器，除非它所在的目录挂载在本机（`mounted`，见配置项
-/// `remote.localFolders`），此时显示的是本机上的那一份；`terminal` 为 `false`（终端模块关闭）时
-/// 「在终端中打开」只能启动本机的终端程序，同样去掉。
+/// 远端主机上的文件无法交给本机的文件管理器和默认应用，除非它所在的目录挂载在本机（`mounted`，
+/// 见配置项 `remote.localFolders`），此时作用于本机上的那一份；`terminal` 为 `false`（终端模块
+/// 关闭）时「在终端中打开」只能启动本机的终端程序，同样去掉。
 pub fn without_local_only(menu: Vec<MenuEntry>, terminal: bool, mounted: bool) -> Vec<MenuEntry> {
-    use MenuCommand::{LocationReveal, OpenInTerminal, Reveal};
+    use MenuCommand::{LocationReveal, OpenInTerminal, OpenWithDefaultApp, Reveal};
 
     let mut kept: Vec<MenuEntry> = Vec::with_capacity(menu.len());
     for entry in menu {
         let dropped = match &entry {
-            MenuEntry::Item(Reveal | LocationReveal, _) => !mounted,
+            MenuEntry::Item(OpenWithDefaultApp | Reveal | LocationReveal, _) => !mounted,
             MenuEntry::Item(OpenInTerminal, _) => !terminal,
             MenuEntry::Separator => matches!(kept.last(), None | Some(MenuEntry::Separator)),
             _ => false,
@@ -189,7 +188,7 @@ pub fn tree_menu(
     if kind.is_some() {
         menu.push(Item(OpenInNewWindow, true));
     }
-    menu.push(Item(Reveal, true));
+    menu.extend([Item(OpenWithDefaultApp, true), Item(Reveal, true)]);
     menu.push(Item(OpenInTerminal, true));
     if kind != Some(EntryKind::File) {
         menu.push(Item(FindInFolder, true));
@@ -262,19 +261,35 @@ pub fn tree_selection_menu(files: usize, remote: bool) -> Vec<MenuEntry> {
     menu
 }
 
+/// 标签栏菜单中与文件有关的各项是否可用。
+#[derive(Clone, Copy, Default)]
+pub struct TabFileActions {
+    /// 菜单作用的标签中有可以保存的文档。
+    pub save: bool,
+    /// 右键点击的文档可以选择新的保存路径。
+    pub save_as: bool,
+    /// 标签就是磁盘上的文件：可以用默认应用打开、在文件树中显示。
+    pub opened: bool,
+    /// 有可复制的路径：文件本身，或差异所比较的文件。
+    pub copy: bool,
+    /// 可复制的路径在打开的目录里。
+    pub relative: bool,
+    /// 系统文件管理器能显示它。
+    pub reveal: bool,
+}
+
 /// 返回标签栏菜单的菜单项：右键点的是第 `first` 到第 `last` 个标签（从 0 起，只点击了一个标签时
 /// 两者相同；多选时是选中的最左、最右一个），其中 `selected` 个是菜单作用的（多选时选中的
 /// 个数，否则是 1），共 `count` 个。
 ///
-/// `has_path` 表示该文档有路径，`in_workspace` 表示该文档在已打开的目录内，`any_saved`
-/// 表示是否有没有未保存修改的标签。
+/// `any_saved` 表示是否有不含未保存修改的标签，`movable` 表示作用的标签都可以移到新窗口。
 pub fn tab_menu(
     (first, last): (usize, usize),
     selected: usize,
     count: usize,
-    has_path: bool,
-    in_workspace: bool,
+    file: TabFileActions,
     any_saved: bool,
+    movable: bool,
 ) -> Vec<MenuEntry> {
     use MenuCommand::*;
     use MenuEntry::{Item, Separator};
@@ -287,17 +302,22 @@ pub fn tab_menu(
         Item(CloseSaved, any_saved),
         Item(CloseAll, true),
         Separator,
+        Item(Save, file.save),
+        Item(SaveAs, file.save_as),
+        Separator,
         Item(SplitRight, true),
         Item(SplitDown, true),
         Item(MoveToSplitRight, count > 1),
         Item(MoveToSplitDown, count > 1),
+        Item(MoveToNewWindow, movable),
         Separator,
-        Item(CopyPath, has_path),
-        Item(CopyRelativePath, in_workspace),
-        Item(CopyFileName, has_path),
+        Item(CopyPath, file.copy),
+        Item(CopyRelativePath, file.relative),
+        Item(CopyFileName, file.copy),
         Separator,
-        Item(Reveal, has_path),
-        Item(RevealInTree, in_workspace),
+        Item(OpenWithDefaultApp, file.opened),
+        Item(Reveal, file.reveal),
+        Item(RevealInTree, file.opened && file.relative),
     ]
 }
 
@@ -321,6 +341,8 @@ pub struct CommitActions {
     /// 菜单在日志中弹出；否则在提交历史中弹出，没有比较、转到等依赖日志的项，
     /// 改为第一项「在日志中显示」。
     pub in_log: bool,
+    /// 远程仓库有网页：可以在浏览器中打开这个提交、复制它的网页链接。
+    pub web: bool,
 }
 
 /// 日志或提交历史里一个提交的右键菜单（见 [`CommitActions::in_log`]），分组和顺序：打开说明中
@@ -365,6 +387,11 @@ pub fn log_commit_menu(
         Item(LogCopyShortOid, true),
         Item(LogCopyMessage, true),
         Item(LogCopyPatch, true),
+    ]);
+    if actions.web {
+        menu.extend([Item(LogOpenInBrowser, true), Item(LogCopyWebLink, true)]);
+    }
+    menu.extend([
         Item(LogCherryPick, enabled && foreign),
         Separator,
         Item(LogCheckout, enabled),
@@ -451,9 +478,9 @@ fn ref_submenus(
 /// 日志详情里一个改动文件的右键菜单：显示这次的差异、打开工作区里的文件、显示文件历史，
 /// 在文件树、文件管理器中显示，复制路径、相对路径和文件名。
 ///
-/// `exists` 为 `false`（文件已不在磁盘上）时，打开、定位的几项灰显。`in_workspace` 表示
-/// 文件在打开的目录里。
-pub fn log_file_menu(exists: bool, in_workspace: bool) -> Vec<MenuEntry> {
+/// `exists` 决定工作区的文件能否打开，`in_workspace` 表示它在打开的目录里；`reveal`
+/// 表示本机文件管理器能否显示它。
+pub fn log_file_menu(exists: bool, in_workspace: bool, reveal: bool) -> Vec<MenuEntry> {
     use MenuCommand::*;
     use MenuEntry::{Item, Separator};
 
@@ -464,7 +491,7 @@ pub fn log_file_menu(exists: bool, in_workspace: bool) -> Vec<MenuEntry> {
         Item(FileHistory, true),
         Separator,
         Item(RevealInTree, exists && in_workspace),
-        Item(Reveal, exists),
+        Item(Reveal, reveal),
         Separator,
         Item(CopyPath, true),
         Item(CopyRelativePath, in_workspace),
@@ -472,45 +499,42 @@ pub fn log_file_menu(exists: bool, in_workspace: bool) -> Vec<MenuEntry> {
     ]
 }
 
-/// 新建工作树对话框「基于」的菜单项：当前分支，然后是其余的本地分支、远程分支两组。
-pub fn form_base_menu(branches: &[winc_editor::git::Branch]) -> Vec<MenuEntry> {
-    use MenuCommand::*;
-    use MenuEntry::{Item, Separator};
-
-    let mut menu = vec![Item(FormBase(0), true)];
-    for remote in [false, true] {
-        let group: Vec<usize> = (0..branches.len())
-            .filter(|&i| branches[i].remote == remote && !branches[i].current)
-            .collect();
-        if group.is_empty() {
-            continue;
-        }
-        menu.push(Separator);
-        menu.push(Item(GitHeading(remote), false));
-        menu.extend(group.into_iter().map(|i| Item(FormBase(i + 1), true)));
+/// 返回「加入 .gitignore」「加入 .git/info/exclude」两个子菜单，各列出范围 `kinds`；`kinds`
+/// 为空（不是未跟踪的文件或目录）时返回空。
+pub fn ignore_menus(kinds: &[crate::app::git::commit::IgnoreKind]) -> Vec<MenuEntry> {
+    use winc_editor::git::IgnoreFile;
+    if kinds.is_empty() {
+        return Vec::new();
     }
-    menu
+    let files = [
+        (IgnoreFile::Gitignore, t!("menu-git-ignore")),
+        (IgnoreFile::Exclude, t!("menu-git-exclude")),
+    ];
+    let submenu = |(file, title): (IgnoreFile, &str)| {
+        let items = kinds
+            .iter()
+            .map(|&kind| MenuEntry::Item(MenuCommand::GitIgnore(file, kind), true));
+        MenuEntry::Submenu(title.to_owned(), items.collect())
+    };
+    files.into_iter().map(submenu).collect()
 }
 
-/// 返回提交视图里一个文件的菜单项：显示差异、打开文件，回滚、储藏、加入 `.gitignore`，在文件
-/// 树中显示、在文件管理器中显示，复制路径、相对路径和文件名。
+/// 返回提交视图里一个文件的菜单项：显示差异、打开文件，回滚、储藏、加入忽略规则，在文件树中
+/// 显示、在文件管理器中显示，复制路径、相对路径和文件名。
 ///
-/// `exists` 表示文件还在磁盘上，删掉的文件不能打开、不能在文件管理器中显示；`in_workspace`
-/// 表示它在打开的目录里。`ignore` 是可以加入 `.gitignore` 的各种范围，只有未跟踪的文件才有；
-/// 为空时没有这个子菜单。
+/// `exists`、`in_workspace` 和 `reveal` 的含义同 [`log_file_menu`]。`ignore` 是可以加入
+/// 忽略规则的各种范围（见 [`ignore_menus`]）。
 pub fn commit_file_menu(
     exists: bool,
     in_workspace: bool,
+    reveal: bool,
     ignore: &[crate::app::git::commit::IgnoreKind],
 ) -> Vec<MenuEntry> {
     use MenuCommand::*;
-    use MenuEntry::{Item, Separator, Submenu};
+    use MenuEntry::{Item, Separator};
 
     let mut changes = vec![Item(GitRollbackFile, true), Item(GitStashFiles, true)];
-    if !ignore.is_empty() {
-        let kinds = ignore.iter().map(|&kind| Item(GitIgnore(kind), true));
-        changes.push(Submenu(t!("menu-git-ignore").to_owned(), kinds.collect()));
-    }
+    changes.extend(ignore_menus(ignore));
     let mut menu = vec![
         Item(GitShowDiff, true),
         Item(GitOpenFile, exists),
@@ -520,7 +544,7 @@ pub fn commit_file_menu(
     menu.extend([
         Separator,
         Item(RevealInTree, exists && in_workspace),
-        Item(Reveal, exists),
+        Item(Reveal, reveal),
         Separator,
         Item(CopyPath, true),
         Item(CopyRelativePath, in_workspace),
@@ -554,10 +578,11 @@ pub fn commit_selection_menu(any_exists: bool) -> Vec<MenuEntry> {
 /// 在文件树中显示，匹配行是复制这一行的文字；最后是替换（`replace`：替换输入展开着）和从结果中
 /// 移除。
 ///
-/// `row` 是（`file`，`dir`，`named`）：`file` 表示右键点着的是目录或文件行，`dir` 表示是目录行
-/// （以树形显示时），`named` 表示这一行有路径（未命名文档的文件行没有，不列出与路径有关的项）。
-/// 有路径的结果都来自打开的文件，相对路径、在文件树中显示总是可用。
-pub fn search_result_menu((file, dir, named): (bool, bool, bool), replace: bool) -> Vec<MenuEntry> {
+/// `row` 是（`file`，`dir`，`named`，`inside`）：`file` 表示右键点着的是目录或文件行，`dir` 表示
+/// 是目录行（以树形显示时），`named` 表示这一行有路径（未命名文档的文件行没有，不列出与路径有关
+/// 的项），`inside` 表示路径在打开的目录中；不在时相对路径、在文件树中显示不可用。
+pub fn search_result_menu(row: (bool, bool, bool, bool), replace: bool) -> Vec<MenuEntry> {
+    let (file, dir, named, inside) = row;
     use MenuCommand::*;
     use MenuEntry::{Item, Separator};
 
@@ -568,10 +593,10 @@ pub fn search_result_menu((file, dir, named): (bool, bool, bool), replace: bool)
     match (file, named) {
         (true, true) => menu.extend([
             Item(CopyPath, true),
-            Item(CopyRelativePath, true),
+            Item(CopyRelativePath, inside),
             Item(CopyFileName, true),
             Separator,
-            Item(RevealInTree, true),
+            Item(RevealInTree, inside),
             Separator,
         ]),
         (true, false) => {}
@@ -719,8 +744,9 @@ pub fn diff_menu(right: bool, on_hunk: bool, blame: bool) -> Vec<MenuEntry> {
     menu
 }
 
-/// 返回项目名菜单的菜单项：最近的目录（不含当前目录；按住 `⌥` 时是「在新窗口中打开」），之后是「新
-/// 建窗口」「打开目录…」「关闭目录」；有 WSL 发行版时另有「打开 WSL 目录」子菜单。
+/// 返回项目名菜单的菜单项：最近的目录（不含当前目录；按住 `⌥` 时是「在新窗口中打开」），未列全
+/// 时末尾是「更多…」，之后是「新建窗口」「打开目录…」「关闭目录」；有 WSL 发行版时另有「打开
+/// WSL 目录」子菜单。
 ///
 /// `recent`、`current` 为最近列表的长度和当前目录的位置，`opened` 表示是否已打开目录。`hosts` 为
 /// `ssh` 配置中的主机数，远程模块关闭时为 `None`；有主机时「连接到 SSH 主机」是按主机列出的子
@@ -735,7 +761,8 @@ pub fn project_menu(
 ) -> Vec<MenuEntry> {
     use MenuEntry::{Alternate, Item, Separator, Submenu};
 
-    let mut menu: Vec<MenuEntry> = (0..recent)
+    let listed = recent.min(winc_config::RECENT_IN_MENU);
+    let mut menu: Vec<MenuEntry> = (0..listed)
         .filter(|&i| Some(i) != current)
         .flat_map(|i| {
             [
@@ -744,6 +771,9 @@ pub fn project_menu(
             ]
         })
         .collect();
+    if recent > listed {
+        menu.push(Item(MenuCommand::MoreRecent, true));
+    }
     if !menu.is_empty() {
         menu.push(Separator);
     }
@@ -813,6 +843,14 @@ pub(in crate::app) fn tool_setting(task: Task, id: &'static str) -> Setting {
     }
 }
 
+/// 系统菜单在第一项上方留出的空白（逻辑像素）。
+///
+/// 弹出位置是第一项的左上角，因此菜单外框比内容高出此值。5 为 macOS 26 上的实测值。
+const MENU_TOP_PADDING: f32 = 5.0;
+
+/// 按钮下方弹出的菜单与按钮的间距（逻辑像素，取自调参），所有按钮菜单（包括「⋯」）共用。
+const MENU_GAP: f32 = 4.0;
+
 /// 返回在按钮下方弹出菜单时传给系统的位置：菜单外框的上沿与按钮相距 [`MENU_GAP`]，左边与按钮对齐。
 pub(in crate::app) fn menu_below(button: Rect) -> (f32, f32) {
     (button.x, button.bottom() + MENU_GAP + MENU_TOP_PADDING)
@@ -879,6 +917,14 @@ pub fn background_menu() -> Vec<MenuEntry> {
     vec![
         MenuEntry::Item(MenuCommand::BackgroundChoose, true),
         MenuEntry::Item(MenuCommand::BackgroundNone, true),
+    ]
+}
+
+/// 返回提交信息提示词菜单的菜单项；`custom` 为假时没有可恢复的内容。
+pub fn commit_prompt_menu(custom: bool) -> Vec<MenuEntry> {
+    vec![
+        MenuEntry::Item(MenuCommand::CommitPromptEdit, true),
+        MenuEntry::Item(MenuCommand::CommitPromptReset, custom),
     ]
 }
 
@@ -1093,5 +1139,60 @@ pub fn move_group_command(right: bool) -> MenuCommand {
     match right {
         true => MenuCommand::MoveTerminalDown,
         false => MenuCommand::MoveTerminalRight,
+    }
+}
+
+/// 菜单中的一行：一条命令（带是否可用），分隔线，或悬停时展开的子菜单。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuEntry {
+    /// 一条命令，布尔值表示是否可用。
+    Item(MenuCommand, bool),
+    /// 按住 `⌥` 时代替前一项显示的命令（系统菜单的备选项），布尔值表示是否可用。
+    Alternate(MenuCommand, bool),
+    /// 分隔线。
+    Separator,
+    /// 子菜单，参数为标题和子项。
+    Submenu(String, Vec<MenuEntry>),
+}
+
+impl MenuEntry {
+    /// 菜单 `entries` 里第 `tag` 个命令：按显示顺序从 1 起数，子菜单里的也数进去，分隔线和子
+    /// 菜单的标题不算；0 和超出的编号是「没有」。
+    ///
+    /// 系统菜单上每一项的编号（`NSMenuItem` 的 tag）就是该序号（`App::prepare_menu` 按同样
+    /// 的顺序编）。选中以后按弹出时记下的这份菜单（[`ContextMenu`]）找回命令，编号只在这一个
+    /// 菜单里有意义。
+    pub fn command_at(entries: &[MenuEntry], tag: isize) -> Option<MenuCommand> {
+        fn walk(entries: &[MenuEntry], seen: &mut isize, tag: isize) -> Option<MenuCommand> {
+            for entry in entries {
+                match entry {
+                    MenuEntry::Item(command, _) | MenuEntry::Alternate(command, _) => {
+                        *seen += 1;
+                        if *seen == tag {
+                            return Some(*command);
+                        }
+                    }
+                    MenuEntry::Submenu(_, items) => {
+                        if let Some(command) = walk(items, seen, tag) {
+                            return Some(command);
+                        }
+                    }
+                    MenuEntry::Separator => {}
+                }
+            }
+            None
+        }
+        walk(entries, &mut 0, tag)
+    }
+
+    /// `entries`（含子菜单）中是否包含可用的 `command`。
+    pub(super) fn offers(entries: &[MenuEntry], command: MenuCommand) -> bool {
+        entries.iter().any(|entry| match entry {
+            MenuEntry::Item(c, enabled) | MenuEntry::Alternate(c, enabled) => {
+                *c == command && *enabled
+            }
+            MenuEntry::Submenu(_, items) => MenuEntry::offers(items, command),
+            MenuEntry::Separator => false,
+        })
     }
 }

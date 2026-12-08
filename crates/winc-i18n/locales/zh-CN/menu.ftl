@@ -3,6 +3,16 @@
 menu-edit = 编辑
 menu-emoji-symbols = 表情与符号
 menu-settings = 设置…
+menu-about = 关于 { $name }
+menu-services = 服务
+menu-hide = 隐藏 { $name }
+menu-hide-others = 隐藏其他
+menu-show-all = 全部显示
+menu-quit = 退出 { $name }
+menu-file = 文件
+menu-find = 查找
+menu-view = 视图
+menu-help = 帮助
 menu-install-command = 安装 winc 命令…
 menu-release-notes = 更新日志
 menu-check-updates = 检查更新
@@ -47,6 +57,7 @@ menu-copy-reference-unsaved = 文件尚未保存，无路径可复制
 menu-tool-auto-format-desc = 优先使用项目配置的工具，其次使用已安装的工具
 menu-tool-auto-fix-desc = 仅使用项目配置的修复工具
 menu-tool-not-installed = { $name }（未安装）
+menu-tool-status-unknown = { $name }（安装状态未知）
 
 ## 日志中的提交菜单
 
@@ -57,8 +68,6 @@ menu-log-reset-branch = 将「{ $branch }」重置到此提交
 menu-log-reset-soft-desc = 更改全部保留在暂存区
 menu-log-reset-mixed-desc = 更改保留在工作区，不暂存
 menu-log-reset-hard-desc = 丢弃所有未提交的更改
-menu-form-base-current-branch = { $branch }（当前分支）
-menu-form-base-current-commit = 当前提交
 
 ## 分支菜单
 
@@ -101,6 +110,9 @@ menu-compare-with-clipboard = 与剪贴板比较
 menu-compare-selection-with-clipboard = 所选内容与剪贴板比较
 menu-compare-with-saved = 与已保存的版本比较
 menu-compare-with-branch = 与分支比较…
+menu-compare-with-tab = 与「{ $name }」比较
+menu-compare-with-active-tab = 与当前标签比较
+menu-compare-with-other-tab = 与其他标签比较
 menu-download = 下载…
 menu-reveal-in-tree = 在文件树中显示
 menu-tree-collapse-all = 折叠所有目录
@@ -155,15 +167,15 @@ menu-log-tags = 标签
 menu-git-roll-back = 回滚
 menu-git-stash-files = 储藏…
 menu-git-ignore = 加入 .gitignore
+menu-git-exclude = 加入 .git/info/exclude
 menu-git-ignore-file = 此文件
+menu-git-ignore-directory = 此目录
 menu-git-ignore-extension = 此扩展名的全部文件
 menu-git-ignore-folder = 所在的目录
 menu-git-roll-back-change = 回滚此处更改
 menu-git-file-history = 显示文件历史
 menu-git-blame = 逐行追溯
 menu-git-stash = 储藏更改…
-menu-git-local-branches = 本地分支
-menu-git-remote-branches = 远程分支
 menu-log-checkout = 签出提交
 menu-log-new-worktree = 在新工作树中签出此提交
 menu-log-cherry-pick = 拣选到当前分支
@@ -177,6 +189,8 @@ menu-log-interactive-rebase = 从此处交互式变基…
 menu-log-reword = 编辑提交说明…
 menu-log-fixup = 修正到此提交…
 menu-log-squash-into = 压缩到此提交…
+menu-log-squash-commits = 压缩提交…
+menu-log-squash-count = 压缩 { $count } 个提交…
 menu-log-drop-commit = 删除提交…
 menu-log-undo-commit = 撤销提交…
 menu-log-push-up-to = 推送此前所有提交…
@@ -214,6 +228,7 @@ menu-commit-sort-name = 按名称排序
 menu-commit-sort-status = 按状态排序
 menu-commit-view = 显示与排序
 menu-commit-discard-all = 放弃所有更改…
+menu-commit-discard-checked = 放弃已勾选的更改…
 menu-commit-check-all = 全部勾选
 menu-commit-uncheck-all = 全部取消勾选
 menu-commit-commits = 提交
@@ -245,6 +260,7 @@ menu-set-read-only-all = 全部设为只读
 menu-clear-read-only-all = 全部取消只读
 menu-shortcut-change = 更改快捷键…
 menu-edit-theme = 编辑主题
+menu-delete-theme = 删除主题…
 menu-shortcut-add = 添加快捷键…
 menu-shortcut-remove = 移除快捷键
 menu-shortcuts-reset-all = 恢复全部默认快捷键
@@ -252,3 +268,7 @@ menu-shortcut-reset = 恢复默认
 
 menu-hex-copy-text = 按文字复制
 menu-hex-go-to = 转到偏移…
+
+menu-clear-recent = 清空最近列表…
+menu-remove-from-recent = 从最近列表中移除
+menu-recent-rename = 重命名…

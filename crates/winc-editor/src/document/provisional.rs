@@ -98,8 +98,11 @@ impl Document {
             marks: &mut self.marks,
             parked: &mut self.parked,
             lsp: &mut self.lsp,
+            run: &mut self.run,
         };
-        if let Some(first) = self.history.end_provisional(&mut text) {
+        let result = self.history.end_provisional(&mut text);
+        drop(text);
+        if let Some(first) = result {
             self.after_change(first);
             self.redetect_line_ending();
             self.selection = self.selection.clamped(self.text.end_pos());

@@ -7,7 +7,7 @@ use std::cell::{Cell, Ref, RefCell};
 use std::ops::Range;
 
 use winc_core::Lines;
-use winc_lsp::{CodeAction, Diagnostic, Severity};
+use winc_lsp::{Diagnostic, Severity};
 
 use super::actions::ActionGroup;
 use super::features::{Feature, Lane};
@@ -69,6 +69,8 @@ pub(crate) struct DiagnosticCard {
     pub(crate) entries: Vec<CardEntry>,
     /// 超出上限而未列出的条数。
     pub(crate) hidden: usize,
+    /// 其中是否有语言服务器发布的诊断。只有运行命令得到的诊断时不查询代码操作。
+    pub(crate) server: bool,
 }
 
 impl DiagnosticCard {
@@ -77,12 +79,10 @@ impl DiagnosticCard {
     ///
     /// 级别相同的诊断保持起点顺序。未标明级别的诊断按警告排列，与行号栏的圆点一致。
     pub(crate) fn collect(doc: &Document, line: usize, span: Option<Range<usize>>) -> Option<Self> {
-        let mut found: Vec<_> = doc
-            .lsp_diagnostics(line..line + 1)
-            .filter(|(range, _)| {
-                (span.as_ref()).is_none_or(|s| range.start <= s.end && range.end >= s.start)
-            })
-            .collect();
+        let inside = |(range, _): &(Range<usize>, &Diagnostic)| {
+            (span.as_ref()).is_none_or(|s| range.start <= s.end && range.end >= s.start)
+        };
+        let mut found: Vec<_> = doc.diagnostics(line..line + 1).filter(inside).collect();
         found.sort_by_key(|(_, item)| order(item.severity));
         let first = found.first()?;
         Some(Self {
@@ -93,6 +93,9 @@ impl DiagnosticCard {
                 .map(|(_, item)| CardEntry::new(item))
                 .collect(),
             hidden: found.len().saturating_sub(CARD_ENTRIES),
+            server: doc
+                .lsp_diagnostics(line..line + 1)
+                .any(|item| inside(&item)),
         })
     }
 
@@ -188,8 +191,8 @@ pub(super) struct CardState {
     zone: Cell<Option<Rect>>,
     /// 卡片位置上代码操作的查询依据：文档、版本和字符偏移。
     probe: Option<(DocumentId, u64, usize)>,
-    /// 查询结果：服务器的唤醒标识与按菜单顺序排列的操作；尚未应答时为 `None`。
-    found: Option<(u64, Vec<CodeAction>)>,
+    /// 查询结果：按菜单顺序排列的操作；尚未应答时为 `None`。
+    found: Option<super::actions::Found>,
     /// 各条诊断的排版缓存：0 为指针所指的卡片，1 为跳转后的卡片。
     entries: [RefCell<EntryLayout>; 2],
 }
@@ -206,7 +209,7 @@ impl App {
         let doc = self.editor.active().filter(|doc| doc.id == hit.doc)?;
         let span = match hit.gutter {
             true => None,
-            false => Some(doc.lsp_diagnostics(hit.line..hit.line + 1).nth(hit.nth)?.0),
+            false => Some(doc.diagnostics(hit.line..hit.line + 1).nth(hit.nth)?.0),
         };
         let key = CardKey {
             doc: doc.id,
@@ -255,8 +258,8 @@ impl App {
     /// 光标正好在卡片位置时使用光标处的查询结果，否则使用卡片自己的查询；尚未应答时为假。
     pub(crate) fn lsp_quick_fix_ready(&self, card: &DiagnosticCard) -> bool {
         self.card_actions(card.doc, card.revision, card.at)
-            .is_some_and(|(_, actions)| {
-                actions.iter().any(|action| {
+            .is_some_and(|actions| {
+                actions.iter().any(|(_, action)| {
                     action.disabled.is_none() && ActionGroup::of(action) == ActionGroup::QuickFix
                 })
             })
@@ -268,7 +271,7 @@ impl App {
         doc: DocumentId,
         revision: u64,
         at: usize,
-    ) -> Option<&(u64, Vec<CodeAction>)> {
+    ) -> Option<&super::actions::Found> {
         self.caret_actions_at(doc, revision, at).or_else(|| {
             (self.lsp.card.probe == Some((doc, revision, at)))
                 .then_some(self.lsp.card.found.as_ref())
@@ -277,20 +280,20 @@ impl App {
     }
 
     /// 返回当前显示的诊断卡片所在的文档、版本和位置：跳转后的提示气泡优先，其次是指针所指的
-    /// 诊断。
+    /// 诊断。卡片中没有服务器诊断时返回 `None`。
     fn shown_card(&self) -> Option<(DocumentId, u64, usize)> {
         let doc = self.editor.active()?;
         let hint = (self.jumps.name_hint.as_ref())
             .filter(|hint| hint.fade_out.is_none())
             .and_then(|hint| hint.card.as_ref());
         if let Some(card) = hint.filter(|card| card.doc == doc.id) {
-            return Some((card.doc, card.revision, card.at));
+            return card.server.then_some((card.doc, card.revision, card.at));
         }
         let Hover::LspDiagnostic(index) = self.pointer.hover else {
             return None;
         };
         let card = self.lsp_pointer_card(index)?;
-        Some((card.doc, card.revision, card.at))
+        card.server.then_some((card.doc, card.revision, card.at))
     }
 
     /// 卡片显示期间查询其位置上的代码操作。光标正好在卡片位置时由光标处的查询负责，不另行查询。
@@ -305,7 +308,8 @@ impl App {
         self.lsp.card.probe = wanted;
         self.lsp.card.found = None;
         if let Some((_, _, at)) = wanted
-            && !self.request_lsp(Feature::CardActions(at), |doc, caps| {
+            && !self.request_lsp(Feature::CardActions(at), move |doc, caps| {
+                caps.interactive.code_actions.then_some(())?;
                 super::actions::actions_request(doc, caps, at..at)
             })
         {
@@ -316,15 +320,14 @@ impl App {
     /// 保存卡片位置上的代码操作；卡片位置已经改变时丢弃。
     pub(super) fn lsp_card_actions_result(
         &mut self,
-        wake: u64,
         (doc, revision, at): (DocumentId, u64, usize),
-        mut actions: Vec<CodeAction>,
+        mut actions: super::actions::Found,
     ) {
         if self.lsp.card.probe != Some((doc, revision, at)) {
             return;
         }
         super::actions::sort_actions(&mut actions);
-        self.lsp.card.found = Some((wake, actions));
+        self.lsp.card.found = Some(actions);
         self.request_redraw();
     }
 
@@ -337,7 +340,7 @@ impl App {
             return;
         };
         let found = self.card_actions(doc, revision, at).cloned();
-        self.dismiss_lsp_tooltip();
+        self.dismiss_hover_card();
         self.dismiss_lsp_hover();
         self.dismiss_hint();
         self.focus = crate::app::Focus::Editor;
@@ -350,6 +353,3 @@ impl App {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

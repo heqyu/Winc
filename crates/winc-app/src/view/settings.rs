@@ -14,16 +14,16 @@ use crate::app::DialogCache;
 use crate::app::Focus;
 use crate::icons::Direction;
 use crate::layout::{
-    ProductParts, Setting, SettingControl, SettingRow, SettingsLayout, SettingsPage, SettingsPart,
-    StepperParts, THEME_CHOICES, settings_thumb, theme_segment, theme_thumb, theme_tile,
+    ActionButton, ProductParts, Setting, SettingControl, SettingRow, SettingsLayout, SettingsPage,
+    SettingsPart, StepperParts, THEME_CHOICES, settings_thumb, theme_segment, theme_thumb,
+    theme_tile,
 };
 use winc_config::ThemeChoice;
 use winc_i18n::t;
 
-/// 返回设置浮层的布局：绘制期间渲染器不在 `App` 中，说明文字改用 `frame` 量宽度。
+/// 返回设置浮层的布局：绘制期间渲染器不在 `App` 中，文字改用 `frame` 量宽度。
 fn layout(app: &App, frame: &mut Frame<'_>) -> SettingsLayout {
-    let size = app.fonts.ui_small;
-    app.settings_layout_with(&mut |text: &str| frame.measure(Font::ui(size), text))
+    app.settings_layout_with(&mut |text, kind| frame.measure(app.settings_font(kind), text))
 }
 
 /// 绘制设置浮层：遮罩、卡片、分类栏、标题和当前页的内容。
@@ -117,7 +117,15 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>, layout: &SettingsLayout) {
     frame.rect_corners(layout.nav, [r, 0.0, 0.0, r], p.group_bg, layout.card);
 
     let search_caret = draw_search(app, frame, layout);
-    draw_nav(app, frame, layout);
+    frame.within(layout.nav_body, |frame| draw_nav(app, frame, layout));
+    // 分类放不下时，列表右侧的滚动条与正文的相同：滚动时或鼠标移到右边缘时显示。
+    let thumb = settings_thumb(layout.nav_body, layout.nav_scroll, layout.nav_max_scroll);
+    let area = thumb.map(|_| layout.nav_body);
+    let look = app.scrollbar_look(ScrollArea::SettingsNav, 0, layout.nav_scroll, area);
+    if let Some(thumb) = thumb {
+        let color = look.color(app.palette.scrollbar, app.palette.scrollbar_active);
+        frame.rounded(thumb, 2.0, color);
+    }
     draw_header(app, frame, layout);
 
     // 滚动内容被限制在标题下方的区域内：滚到上方的行不会压在标题上，滚到下方的行不会绘制到
@@ -328,7 +336,9 @@ fn draw_row(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
     let selected = app.settings.keyboard
         && app.settings.selected == row.setting
         && matches!(app.focus, Focus::Settings | Focus::Setting);
-    let action = row.setting.control() == SettingControl::Action;
+    let editing = matches!(&app.settings.editing, Some((s, _)) if *s == row.setting);
+    // 「添加请求头…」输入时与其他输入框的行相同：左侧名称，右侧输入框。
+    let action = row.setting.control() == SettingControl::Action && !editing;
     let hovered = app.settings.hover == Some(SettingsPart::Action(row.setting));
     if action && (hovered || selected) {
         let color = if selected {
@@ -347,16 +357,12 @@ fn draw_row(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
         );
     }
     if action {
-        let icon = (row.row.x + 14.0, icon_center_y(app, row.row, app.fonts.ui));
-        icons::plus(frame, icon, 9.0, p.accent, clip);
-        let text = row.setting.label();
-        ui_text(frame, app, row.row.x + 26.0, row.row, text, p.accent, clip);
+        draw_action(app, frame, row, clip.intersect(row.row));
         return None;
     }
 
     let x = row.row.x + SETTINGS_INSET;
     let room = crate::layout::description_room(row.row, row.control);
-    let editing = matches!(&app.settings.editing, Some((s, _)) if *s == row.setting);
     // 字体名无法识别时，用红色小字写在输入框左侧。
     let error = match &app.settings.error {
         Some((setting, error)) if *setting == row.setting => Some(error.clone()),
@@ -365,17 +371,19 @@ fn draw_row(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
     let tall = row.row.h >= SETTINGS_ROW_TALL;
     match row.setting.control() {
         // 主题的缩略图排满整行，名称是上面的组标题。
-        SettingControl::ThemeList | SettingControl::Product => {}
+        SettingControl::ThemeList | SettingControl::Product | SettingControl::Preview => {}
         _ if tall => {
             let (top, bottom) = two_lines(row.row);
             let end = ui_text(frame, app, x, top, row.setting.label(), p.text, clip);
             draw_reset(app, frame, row.setting, (end, top), clip);
             let bottom = Rect::new(x, bottom.y, room, bottom.h);
             match row.setting {
-                // 正在编辑命令时，原有的状态和警告不再显示，改为提示如何确认；命令无法使用时
-                // 改为原因。
-                Setting::FormatCommand(_) | Setting::FixCommand(_) | Setting::LspCommand(_)
-                    if editing =>
+                // 编辑时用确认提示或错误原因代替设置说明。
+                Setting::FormatCommand(_)
+                | Setting::FixCommand(_)
+                | Setting::LspCommand(..)
+                | Setting::Proxy
+                    if editing || (row.setting == Setting::Proxy && error.is_some()) =>
                 {
                     let (hint, color) = match &error {
                         Some(error) => (error.as_str(), p.error),
@@ -384,7 +392,7 @@ fn draw_row(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
                     let hint = ellipsize(frame, hint, app.fonts.ui_small, room);
                     ui_text_small(frame, app, x, bottom, &hint, color, clip);
                 }
-                Setting::FormatCommand(_) | Setting::FixCommand(_) | Setting::LspCommand(_) => {
+                Setting::FormatCommand(_) | Setting::FixCommand(_) | Setting::LspCommand(..) => {
                     draw_tool_detail(app, frame, row.setting, bottom)
                 }
                 // Git 模块开着但用不了：说明换成原因。
@@ -446,6 +454,7 @@ fn draw_row(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
         SettingControl::Command => {
             let (text, dim) = match app.settings.tool_row(row.setting) {
                 Some(r) => (r.tool.clone(), r.unset),
+                None if row.setting == Setting::Proxy => (app.proxy_text(), false),
                 None if row.setting == Setting::TerminalShell => match app.configured_shell() {
                     Some(shell) => (shell.name, false),
                     None => (t!("settings-terminal-shell-default").to_owned(), false),
@@ -465,9 +474,16 @@ fn draw_row(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
             draw_switch(app, frame, row, clip);
             None
         }
+        SettingControl::Action if editing => draw_field(app, frame, row, clip),
         SettingControl::Action | SettingControl::Search => None,
         SettingControl::Link => {
             draw_link(app, frame, row, clip);
+            None
+        }
+        SettingControl::Preview => {
+            if let Some(theme) = &app.settings.theme_preview {
+                draw_import_preview(app, frame, row.row, clip, theme);
+            }
             None
         }
         SettingControl::Product => {
@@ -504,10 +520,13 @@ fn draw_row(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
             None
         }
         SettingControl::Button => {
-            // 不支持应用内更新时说明行已写明原因，不显示按钮；正在检查、下载时按钮变淡。
-            if app.updates_supported() {
-                let enabled = app.can_check_updates();
-                let label = t!("settings-check-now");
+            // 不支持应用内更新时说明行已写明原因，不显示按钮；正在检查、下载时按钮变淡。找到
+            // 新版本以后按钮接着更新（见 `App::update_action`）。
+            use crate::app::UpdateAction;
+            let action = app.update_action();
+            if action != UpdateAction::None {
+                let enabled = !matches!(action, UpdateAction::Busy | UpdateAction::Downloading);
+                let label = action.label();
                 let role = ButtonRole::Normal;
                 draw_action_button(app, frame, row.control, label, role, enabled, hovered);
             }
@@ -525,6 +544,92 @@ fn draw_row(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) 
             draw_theme_grid(app, frame, row, clip);
             None
         }
+    }
+}
+
+/// 绘制组下方的文字按钮，放不下的标签从末尾截断。
+fn draw_action(app: &App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect) {
+    let button = ActionButton::new(row.setting, &app.settings.listed);
+    let rect = row.row;
+    let size = app.fonts.ui;
+    let color = app.palette.accent;
+    if button.plus {
+        let center = (rect.x + SETTINGS_INSET, icon_center_y(app, rect, size));
+        icons::plus(frame, center, ActionButton::PLUS, color, clip);
+    }
+
+    let x = rect.x + button.text_inset();
+    let room = rect.right() - SETTINGS_INSET - x;
+    let label = truncate_end(frame, button.label, size, room);
+    ui_text(frame, app, x, rect, &label, color, clip);
+}
+
+/// 使用导入后实际采用的配色绘制代码、行号和选区。预览不修改窗口或编辑器的主题。
+fn draw_import_preview(
+    app: &App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    clip: Rect,
+    theme: &crate::theme::vscode::Import,
+) {
+    let p = &theme.palette;
+    let area = row.inset(SETTINGS_INSET, 4.0);
+    let title = Rect::new(area.x, area.y, area.w, 20.0);
+    ui_text(
+        frame,
+        app,
+        area.x,
+        title,
+        &theme.name,
+        app.palette.text,
+        clip,
+    );
+    let code = Rect::new(area.x, title.bottom() + 2.0, area.w, 48.0);
+    frame.rect_clipped(code, RADIUS_ROW, p.editor_bg, clip);
+    let mut line = Rect::new(code.x + 8.0, code.y + 4.0, code.w - 16.0, 20.0);
+    let font = Font::ui(app.fonts.ui_small);
+    for (i, parts) in [
+        &[("// sample", p.syntax_comment)][..],
+        &[
+            ("function ", p.syntax_keyword),
+            ("greet", p.syntax_function),
+            ("() { ", p.syntax_text),
+            ("return ", p.syntax_keyword),
+            ("\"hi\"", p.syntax_string),
+            ("; }", p.syntax_text),
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui_text_small(
+            frame,
+            app,
+            line.x,
+            line,
+            if i == 0 { "1" } else { "2" },
+            if i == 0 {
+                p.gutter_text
+            } else {
+                p.gutter_text_current
+            },
+            clip,
+        );
+        let mut x = line.x + 24.0;
+        for &(word, color) in parts {
+            if word == "\"hi\"" {
+                let selection = Rect::new(x, line.y, frame.measure(font, word), line.h);
+                frame.rect_clipped(selection, 0.0, p.selection, clip);
+            }
+            x = ui_text_small(frame, app, x, line, word, color, clip);
+        }
+        line.y += line.h;
+    }
+    if theme.skipped > 0 {
+        let note = t!("theme-import-skipped", count = theme.skipped);
+        let at = Rect::new(area.x, code.bottom() + 2.0, area.w, 20.0);
+        let note = ellipsize(frame, &note, app.fonts.ui_small, area.w);
+        ui_text_small(frame, app, area.x, at, &note, app.palette.text_muted, clip);
     }
 }
 
@@ -757,13 +862,28 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
         Setting::FormatCommand(_) | Setting::FixCommand(_) => {
             (None, t!("settings-command-placeholder"))
         }
-        Setting::LspCommand(_) => (None, t!("settings-lsp-command-placeholder")),
+        Setting::LspCommand(..) => (None, t!("settings-lsp-command-placeholder")),
         Setting::TerminalShell => (None, t!("settings-terminal-shell-placeholder")),
+        Setting::Proxy => (None, t!("settings-proxy-placeholder")),
+        Setting::AiHeader(name) => (app.config.ai_headers.get(name).cloned(), ""),
+        Setting::AddAiHeader => (None, t!("settings-ai-header-placeholder")),
         Setting::GitPath => (app.config.git_path.clone(), t!("settings-git-path-auto")),
         Setting::LatexPath => (app.config.latex_path.clone(), latex_auto.as_str()),
+        Setting::MarkdownImageFolder => (
+            app.config.markdown_image_folder.clone(),
+            t!("settings-markdown-image-folder-default"),
+        ),
+        Setting::MarkdownImageName => (
+            app.config.markdown_image_name.clone(),
+            t!("settings-markdown-image-name-default"),
+        ),
         Setting::EditorRulers => (
             crate::app::rulers_text(&app.config.editor_rulers),
             t!("settings-editor-rulers-none"),
+        ),
+        Setting::FilesExclude => (
+            crate::app::exclude_text(&app.config.files_exclude),
+            t!("settings-files-exclude-none"),
         ),
         Setting::AiBaseUrl => (
             app.config.ai_base_url.clone(),

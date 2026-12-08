@@ -3,8 +3,8 @@
 //! 已在运行的 winc 持有 [`AppLock`]（每个用户只有一个），等待连接的位置由 `app_socket_path`
 //! 或 `app_pipe_name` 决定，后者只在 Windows 上使用。Unix 套接字放在只有当前用户能创建的目录中，
 //! 命名管道拒绝来自其他主机的连接。消息格式为一行版本号，第 2 版在其后另有一行激活令牌（见
-//! [`LaunchTokens`]），第 3 版另带要比较的文件，格式见 [`encode`]。没有激活令牌、也没有要比较的
-//! 文件时发送第 1 版消息。
+//! [`LaunchTokens`]），第 3 版添加带种类的项目，第 4 版的位置可以带范围，第 5 版要求等待（见
+//! [`Launch::wait`]），格式见 [`encode`]。没有激活令牌、带种类的项目和范围时发送第 1 版消息。
 //!
 //! 持有 [`AppLock`] 的进程正在退出时回 `busy`，连接失败时新进程自己打开目标。
 
@@ -15,7 +15,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cli::{Diff, Target};
+use winc_editor::goto::TargetPos;
+
+use crate::cli::{Diff, Merge, Target};
 
 /// 消息的第一行：协议名和版本。第 1 版不带激活令牌。
 const HELLO: &str = "winc-open 1\n";
@@ -23,16 +25,27 @@ const HELLO: &str = "winc-open 1\n";
 const HELLO_TOKEN: &str = "winc-open 2\n";
 /// 带要比较的文件的消息（第 3 版）的第一行，下一行是令牌（没有时为空行）。
 const HELLO_DIFF: &str = "winc-open 3\n";
+/// 位置带范围的消息（第 4 版）的第一行，下一行是令牌（没有时为空行）。
+const HELLO_POS: &str = "winc-open 4\n";
+
+/// 要求等待的消息（第 5 版）的第一行，下一行是令牌（没有时为空行）。
+const HELLO_WAIT: &str = "winc-open 5\n";
 
 /// 新启动的 winc 交来的内容。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Launch {
-    /// 要打开的目录和文件；与 `diffs` 都为空时把当前窗口切到前台。
+    /// 要打开的目录和文件；与 `folders`、`diffs` 都为空时把当前窗口切到前台。
     pub targets: Vec<Target>,
+    /// 要加到本机项目窗口的目录（`--add`）。
+    pub folders: Vec<PathBuf>,
     /// 要比较的文件（`--diff`）。
     pub diffs: Vec<Diff>,
+    /// 要三路合并的文件（`--merge`）；结果文件同时列在 `targets` 中。
+    pub merges: Vec<Merge>,
     /// 新进程收到的激活令牌（见 [`LaunchTokens`]）；没有时为 `None`。
     pub token: Option<String>,
+    /// 新进程要等 `targets` 的标签全部关闭（`--wait`）：对方收下后保持连接，关闭后才断开。
+    pub wait: bool,
 }
 
 /// Wayland 合成器交给新进程的激活令牌所在的环境变量。
@@ -107,6 +120,21 @@ pub fn app_socket_path() -> Option<PathBuf> {
     private_file("app", "sock")
 }
 
+/// 返回只属于本进程的套接字路径：本进程不是接收启动请求的那一个时，自己终端中的 `winc --wait`
+/// 连到这里。
+#[cfg(unix)]
+fn own_socket_path() -> Option<PathBuf> {
+    private_file(&std::process::id().to_string(), "sock")
+}
+
+/// 本进程终端中的 `winc --wait` 连接的地址。
+static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 返回本进程正在监听的地址；没有监听时返回 `None`。
+pub(crate) fn own_address() -> Option<&'static Path> {
+    OWN.get().map(PathBuf::as_path)
+}
+
 /// 返回当前用户私有目录中名为 `winc-{name}.{extension}` 的文件路径。
 ///
 /// 套接字（`extension` 为 `sock`）的路径长度超出系统的限制时返回 `None`。
@@ -170,18 +198,91 @@ fn private_dir(dir: &Path) -> bool {
     dir.is_dir()
 }
 
+/// 目标的位置是否超出第 1 至 3 版能表示的（行号，列号）：带范围，或行号从末尾倒数。
+fn ranged(target: &Target) -> bool {
+    target
+        .pos
+        .is_some_and(|pos| pos.line < 1 || pos.end.is_some())
+}
+
+/// 把位置写成第 4 版的字段 `行:列:结束行:结束列`：行号、列号从 1 起，没有的一项留空；没有位置
+/// 时为空。
+fn encode_pos(pos: Option<TargetPos>) -> String {
+    let Some(pos) = pos else {
+        return String::new();
+    };
+    let text = |n: Option<usize>| n.map(|n| n.to_string()).unwrap_or_default();
+    let (end_line, end_col) = pos
+        .end
+        .map_or((None, None), |(line, col)| (Some(line), col));
+    let (col, end_line, end_col) = (text(pos.col), text(end_line), text(end_col));
+    format!("{}:{col}:{end_line}:{end_col}", pos.line)
+}
+
+/// 还原 [`encode_pos`] 写出的字段；格式不对时返回 `None`。
+fn decode_pos(field: &[u8]) -> Option<Option<TargetPos>> {
+    if field.is_empty() {
+        return Some(None);
+    }
+    let parts: Vec<&str> = std::str::from_utf8(field).ok()?.split(':').collect();
+    let [line, col, end_line, end_col] = parts[..] else {
+        return None;
+    };
+    let number = |text: &str| -> Option<Option<usize>> {
+        match text {
+            "" => Some(None),
+            text => text.parse().ok().filter(|&n| n > 0).map(Some),
+        }
+    };
+    let end = match (number(end_line)?, number(end_col)?) {
+        (Some(line), col) => Some((line, col)),
+        (None, None) => None,
+        (None, Some(_)) => return None,
+    };
+    Some(Some(TargetPos {
+        line: line.parse().ok().filter(|&n: &i64| n != 0)?,
+        col: number(col)?,
+        end,
+    }))
+}
+
+/// 返回去掉范围和倒数行号的 `launch`，交给不支持第 4 版的较早版本。
+fn without_ranges(launch: &Launch) -> Launch {
+    let point = |pos: TargetPos| (pos.line > 0).then_some(TargetPos::point(pos.line, pos.col));
+    let targets = (launch.targets.iter())
+        .map(|target| Target {
+            path: target.path.clone(),
+            pos: target.pos.and_then(point),
+        })
+        .collect();
+    Launch {
+        targets,
+        ..launch.clone()
+    }
+}
+
 /// 把 `launch` 编码成消息字节。
 ///
 /// 第 1、2 版在消息头之后每项依次为路径、行号、列号三个以 NUL 结尾的字段，行号与列号从 0 起，
-/// 未指定时为空。有要比较的文件时用第 3 版：每项先写种类，`open` 之后同上，`diff` 之后是左右
-/// 两个路径。
+/// 未指定时为空。第 3 版每项先写种类，`open` 之后同上，`diff` 之后是左右两个路径，`merge`
+/// 之后依次是当前、对方、共同祖先和结果，`add` 之后是目录路径。位置带范围时用第 4 版：同第 3 版，
+/// `open` 之后是路径和位置（见 [`encode_pos`]）。
 fn encode(launch: &Launch) -> Vec<u8> {
     let token = launch.token.as_deref().filter(|token| valid_token(token));
-    let tagged = !launch.diffs.is_empty();
-    let mut out = match (tagged, token) {
-        (true, token) => format!("{HELLO_DIFF}{}\n", token.unwrap_or_default()).into_bytes(),
-        (false, Some(token)) => format!("{HELLO_TOKEN}{token}\n").into_bytes(),
-        (false, None) => HELLO.as_bytes().to_vec(),
+    let extended = launch.wait || launch.targets.iter().any(ranged);
+    let tagged = extended
+        || !launch.diffs.is_empty()
+        || !launch.merges.is_empty()
+        || !launch.folders.is_empty();
+    let mut out = if extended {
+        let hello = if launch.wait { HELLO_WAIT } else { HELLO_POS };
+        format!("{hello}{}\n", token.unwrap_or_default()).into_bytes()
+    } else {
+        match (tagged, token) {
+            (true, token) => format!("{HELLO_DIFF}{}\n", token.unwrap_or_default()).into_bytes(),
+            (false, Some(token)) => format!("{HELLO_TOKEN}{token}\n").into_bytes(),
+            (false, None) => HELLO.as_bytes().to_vec(),
+        }
     };
     let mut field = |bytes: &[u8]| {
         out.extend_from_slice(bytes);
@@ -192,14 +293,33 @@ fn encode(launch: &Launch) -> Vec<u8> {
             field(b"open");
         }
         field(target.path.as_os_str().as_encoded_bytes());
-        for n in [target.line, target.col] {
-            field(n.map(|n| n.to_string()).unwrap_or_default().as_bytes());
+        if extended {
+            field(encode_pos(target.pos).as_bytes());
+        } else {
+            let start = target.pos.and_then(|pos| pos.start_0());
+            let (line, col) = start.map_or((None, None), |(line, col)| (Some(line), col));
+            for n in [line, col] {
+                field(n.map(|n| n.to_string()).unwrap_or_default().as_bytes());
+            }
         }
+    }
+    for folder in &launch.folders {
+        field(b"add");
+        field(folder.as_os_str().as_encoded_bytes());
     }
     for diff in &launch.diffs {
         field(b"diff");
         field(diff.left.as_os_str().as_encoded_bytes());
         field(diff.right.as_os_str().as_encoded_bytes());
+    }
+    for merge in &launch.merges {
+        field(b"merge");
+        for path in [&merge.ours, &merge.theirs, &merge.base, &merge.result] {
+            field(path.as_os_str().as_encoded_bytes());
+        }
+    }
+    if launch.wait {
+        field(b"wait");
     }
     out
 }
@@ -210,23 +330,38 @@ fn decode(bytes: &[u8]) -> Option<Launch> {
         let end = rest.iter().position(|&b| b == b'\n')?;
         Some((std::str::from_utf8(&rest[..end]).ok()?.to_owned(), end + 1))
     };
-    let (token, targets, diffs) = if let Some(rest) = bytes.strip_prefix(HELLO_DIFF.as_bytes()) {
-        let (token, start) = token_line(rest)?;
-        let (targets, diffs) = decode_items(&rest[start..])?;
-        (Some(token), targets, diffs)
-    } else if let Some(rest) = bytes.strip_prefix(HELLO_TOKEN.as_bytes()) {
-        let (token, start) = token_line(rest)?;
-        (Some(token), decode_targets(&rest[start..])?, Vec::new())
-    } else {
-        let body = bytes.strip_prefix(HELLO.as_bytes())?;
-        (None, decode_targets(body)?, Vec::new())
+    let mut tagged = [(HELLO_WAIT, true), (HELLO_POS, true), (HELLO_DIFF, false)].into_iter();
+    let (mut launch, token) = match tagged
+        .find_map(|(hello, ranged)| Some((bytes.strip_prefix(hello.as_bytes())?, ranged)))
+    {
+        Some((rest, ranged)) => {
+            let (token, start) = token_line(rest)?;
+            (decode_items(&rest[start..], ranged)?, Some(token))
+        }
+        None => match bytes.strip_prefix(HELLO_TOKEN.as_bytes()) {
+            Some(rest) => {
+                let (token, start) = token_line(rest)?;
+                let targets = decode_targets(&rest[start..])?;
+                (Launch::with_targets(targets), Some(token))
+            }
+            None => {
+                let targets = decode_targets(bytes.strip_prefix(HELLO.as_bytes())?)?;
+                (Launch::with_targets(targets), None)
+            }
+        },
     };
-    let token = token.filter(|token| valid_token(token));
-    Some(Launch {
-        targets,
-        diffs,
-        token,
-    })
+    launch.token = token.filter(|token| valid_token(token));
+    Some(launch)
+}
+
+impl Launch {
+    /// 只打开 `targets` 的内容，没有要比较、合并的文件和令牌。
+    fn with_targets(targets: Vec<Target>) -> Self {
+        Self {
+            targets,
+            ..Self::default()
+        }
+    }
 }
 
 /// 解码第 1、2 版消息头之后的目标；格式不对时返回 `None`。
@@ -244,27 +379,44 @@ fn decode_targets(body: &[u8]) -> Option<Vec<Target>> {
         .collect()
 }
 
-/// 解码第 3 版消息头之后的各项：要打开的目标和要比较的文件；格式不对时返回 `None`。
-fn decode_items(body: &[u8]) -> Option<(Vec<Target>, Vec<Diff>)> {
-    let (mut targets, mut diffs) = (Vec::new(), Vec::new());
+/// 解码第 3、4 版消息头之后的各项：要打开的目标、要比较和合并的文件；格式不对时返回 `None`。
+///
+/// `ranged` 为真（第 4 版）时打开的一项是路径和位置（见 [`decode_pos`]），否则是路径、行号和
+/// 列号（见 [`target_from`]）。
+fn decode_items(body: &[u8], ranged: bool) -> Option<Launch> {
+    let mut launch = Launch::default();
     if body.is_empty() {
-        return Some((targets, diffs));
+        return Some(launch);
     }
     let mut fields = body.strip_suffix(&[0])?.split(|&b| b == 0);
     while let Some(kind) = fields.next() {
         match kind {
-            b"open" => targets.push(target_from(fields.next()?, fields.next()?, fields.next()?)?),
-            b"diff" => diffs.push(Diff {
+            b"open" if ranged => launch.targets.push(Target {
+                path: path_from_bytes(fields.next()?)?,
+                pos: decode_pos(fields.next()?)?,
+            }),
+            b"open" => {
+                (launch.targets).push(target_from(fields.next()?, fields.next()?, fields.next()?)?)
+            }
+            b"add" => launch.folders.push(path_from_bytes(fields.next()?)?),
+            b"diff" => launch.diffs.push(Diff {
                 left: path_from_bytes(fields.next()?)?,
                 right: path_from_bytes(fields.next()?)?,
             }),
+            b"merge" => launch.merges.push(Merge {
+                ours: path_from_bytes(fields.next()?)?,
+                theirs: path_from_bytes(fields.next()?)?,
+                base: path_from_bytes(fields.next()?)?,
+                result: path_from_bytes(fields.next()?)?,
+            }),
+            b"wait" => launch.wait = true,
             _ => return None,
         }
     }
-    Some((targets, diffs))
+    Some(launch)
 }
 
-/// 由路径、行号、列号三个字段还原目标；行号、列号为空时未指定，不是数字时返回 `None`。
+/// 由路径、0 起行号、0 起列号三个字段还原目标；行号、列号为空时未指定，不是数字时返回 `None`。
 fn target_from(path: &[u8], line: &[u8], col: &[u8]) -> Option<Target> {
     let number = |field: &[u8]| -> Option<Option<usize>> {
         if field.is_empty() {
@@ -272,32 +424,64 @@ fn target_from(path: &[u8], line: &[u8], col: &[u8]) -> Option<Target> {
         }
         std::str::from_utf8(field).ok()?.parse().ok().map(Some)
     };
+    let col = number(col)?.map(|col: usize| col.saturating_add(1));
+    let pos = match number(line)? {
+        Some(line) => Some(TargetPos::point(
+            i64::try_from(line).ok()?.checked_add(1)?,
+            col,
+        )),
+        None => None,
+    };
     Some(Target {
         path: path_from_bytes(path)?,
-        line: number(line)?,
-        col: number(col)?,
+        pos,
     })
 }
 
 /// 经 `send` 把 `launch` 交出，返回对方是否已收下。
 ///
-/// `send` 发出一条消息并返回对方答复的一行，对方未答复即断开时为空字符串。带令牌的第 2 版消息
-/// 未得到答复时，对方是不支持第 2 版的较早版本，改发第 1 版消息；答复 `busy` 时不重发。第 3 版
-/// 消息没有可退回的版本，未收下时由新进程自己打开。
+/// `send` 发出一条消息并返回对方答复的一行，对方未答复即断开时为空字符串。未答复第 4 版消息的
+/// 是较早的版本，去掉范围后重发；带令牌的第 2 版消息未得到答复时，对方是不支持第 2 版的较早版本，
+/// 改发第 1 版消息；答复 `busy` 时不重发。第 3 版消息没有可退回的版本，未收下时由新进程自己打开。
 fn deliver(launch: &Launch, send: impl Fn(&[u8]) -> std::io::Result<String>) -> bool {
     let reply = |launch: &Launch| send(&encode(launch));
-    let token = launch.token.as_deref().is_some_and(valid_token);
-    match reply(launch) {
-        Ok(line) if line.is_empty() && token && launch.diffs.is_empty() => {
+    let mut current = launch.clone();
+    if current.targets.iter().any(ranged) {
+        match reply(&current) {
+            Ok(line) if line == "ok\n" => return true,
+            Ok(line) if line.is_empty() => current = without_ranges(&current),
+            Ok(_) | Err(_) => return false,
+        }
+    }
+    let token = current.token.as_deref().is_some_and(valid_token);
+    match reply(&current) {
+        Ok(line)
+            if line.is_empty()
+                && token
+                && current.diffs.is_empty()
+                && current.merges.is_empty()
+                && current.folders.is_empty() =>
+        {
             let untokened = Launch {
                 token: None,
-                ..launch.clone()
+                ..current
             };
             reply(&untokened).is_ok_and(|line| line == "ok\n")
         }
         Ok(line) => line == "ok\n",
         Err(_) => false,
     }
+}
+
+/// 保持到要求等待的进程的连接 `stream`，直到界面线程丢弃答复通道（相关标签已全部关闭）。
+#[cfg(any(unix, windows))]
+fn hold<T: Send + 'static>(stream: T, answered: std::sync::mpsc::Receiver<bool>) {
+    let _ = std::thread::Builder::new()
+        .name("winc-wait".into())
+        .spawn(move || {
+            while answered.recv().is_ok() {}
+            drop(stream);
+        });
 }
 
 /// 把 [`encode`] 写出的路径字节还原成路径。
@@ -324,7 +508,7 @@ mod imp {
     use std::sync::mpsc::{Sender, channel};
     use std::time::Duration;
 
-    use super::{Launch, app_socket_path, decode, deliver};
+    use super::{Launch, app_socket_path, decode, deliver, own_socket_path};
 
     /// 收到交来的目标之后等待界面线程答复的时长（毫秒）。
     ///
@@ -351,7 +535,7 @@ mod imp {
     /// 把 `launch` 转交 `path` 上的 winc，返回对方是否已收下。
     ///
     /// 连接失败、写入失败或对方没有回复 `ok` 时按未收下处理。
-    pub(super) fn forward_to(path: &Path, launch: &Launch) -> bool {
+    pub fn forward_to(path: &Path, launch: &Launch) -> bool {
         deliver(launch, |message| {
             let mut stream = UnixStream::connect(path)?;
             stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
@@ -359,7 +543,13 @@ mod imp {
             stream.write_all(message)?;
             stream.shutdown(std::net::Shutdown::Write)?;
             let mut reply = String::new();
-            BufReader::new(stream).read_line(&mut reply)?;
+            let mut reader = BufReader::new(stream);
+            reader.read_line(&mut reply)?;
+            if launch.wait && reply == "ok\n" {
+                // 对方在标签全部关闭后断开连接；退出时连接同样断开。
+                reader.get_ref().set_read_timeout(None)?;
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
+            }
             Ok(reply)
         })
     }
@@ -381,6 +571,16 @@ mod imp {
         /// 进程留下，先移除再创建。无法创建时返回 `None`，其他 winc 仍然自行打开目标。
         pub fn bind_app(open: impl Fn(Launch, Sender<bool>) + Send + 'static) -> Option<Listener> {
             Self::bind_at(app_socket_path()?, open)
+        }
+
+        /// 在只属于本进程的套接字上等待，`open` 的约定同 [`Listener::bind_app`]。
+        pub fn bind_own(open: impl Fn(Launch, Sender<bool>) + Send + 'static) -> Option<Listener> {
+            Self::bind_at(own_socket_path()?, open)
+        }
+
+        /// 记下监听的地址，供本进程开出的终端使用。
+        pub fn advertise(&self) {
+            let _ = super::OWN.set(self.path.clone());
         }
 
         /// 在套接字 `path` 上等待交给整个应用的目标，`open` 的约定同 [`Listener::bind_app`]。
@@ -418,13 +618,15 @@ mod imp {
                         let Some(launch) = decode(&bytes) else {
                             continue;
                         };
+                        let waits = launch.wait;
                         let (answer, answered) = channel();
                         open(launch, answer);
-                        let reply: &[u8] = match answered.recv_timeout(ANSWER_TIMEOUT) {
-                            Ok(true) => b"ok\n",
-                            _ => b"busy\n",
-                        };
+                        let accepted = answered.recv_timeout(ANSWER_TIMEOUT) == Ok(true);
+                        let reply: &[u8] = if accepted { b"ok\n" } else { b"busy\n" };
                         let _ = stream.write_all(reply);
+                        if accepted && waits {
+                            super::hold(stream, answered);
+                        }
                     }
                 })
                 .ok()?;
@@ -449,19 +651,25 @@ mod imp {
 /// 各自是独立的应用，不互相转交目标。
 #[cfg(windows)]
 pub fn app_pipe_name() -> PathBuf {
+    pipe_name("app")
+}
+
+/// 返回以 `role` 结尾的命名管道名。
+#[cfg(windows)]
+fn pipe_name(role: &str) -> PathBuf {
     let user = std::env::var("USERNAME").unwrap_or_default();
     // 测试使用另一套名字，避免把目标交给本机正在运行的 winc 并使其切换到前台。
     let prefix = if cfg!(test) { "winc-test" } else { "winc" };
     let tag = (winc_config::files::portable_dir())
         .map(|dir| format!("-{:016x}", path_tag(&dir)))
         .unwrap_or_default();
-    PathBuf::from(format!(r"\\.\pipe\{prefix}-{user}{tag}-app"))
+    PathBuf::from(format!(r"\\.\pipe\{prefix}-{user}{tag}-{role}"))
 }
 
 /// 返回目录 `dir` 的散列（64 位 FNV-1a），不区分大小写：Windows 上路径不区分大小写。
 ///
-/// 用于命名管道名；同一目录在各次运行中得到相同的值。
-#[cfg(any(windows, test))]
+/// 用于命名管道名，同一目录在各次运行中得到相同的值。
+#[cfg(windows)]
 fn path_tag(dir: &Path) -> u64 {
     let text = dir.to_string_lossy().to_lowercase();
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -617,7 +825,7 @@ mod imp {
     ///
     /// 连接失败、对方不是本用户的进程、写入失败、超过 [`REPLY_TIMEOUT`] 或对方没有回复 `ok`
     /// 时按未收下处理。
-    pub(super) fn forward_to(pipe: &Path, launch: &Launch) -> bool {
+    pub fn forward_to(pipe: &Path, launch: &Launch) -> bool {
         deliver(launch, |message| {
             let stream = File::options().read(true).write(true).open(pipe)?;
             // 目标和激活令牌只交给本用户的进程；系统只允许拥有前台权限的进程切换前台窗口，
@@ -627,13 +835,18 @@ mod imp {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             };
             crate::windows::allow_foreground(server);
-            within(&stream, || {
+            let reply = within(&stream, || {
                 (&stream).write_all(&(message.len() as u64).to_le_bytes())?;
                 (&stream).write_all(message)?;
                 let mut reply = String::new();
                 BufReader::new(&stream).read_line(&mut reply)?;
-                Ok(reply)
-            })
+                Ok::<_, std::io::Error>(reply)
+            })?;
+            if launch.wait && reply == "ok\n" {
+                // 对方在标签全部关闭后断开连接；退出时连接同样断开。
+                let _ = std::io::copy(&mut &stream, &mut std::io::sink());
+            }
+            Ok(reply)
         })
     }
 
@@ -695,6 +908,16 @@ mod imp {
             Self::bind_at(app_pipe_name(), open)
         }
 
+        /// 在只属于本进程的命名管道上等待，`open` 的约定同 [`Listener::bind_app`]。
+        pub fn bind_own(open: impl Fn(Launch, Sender<bool>) + Send + 'static) -> Option<Listener> {
+            Self::bind_at(super::pipe_name(&std::process::id().to_string()), open)
+        }
+
+        /// 记下监听的地址，供本进程开出的终端使用。
+        pub fn advertise(&self) {
+            let _ = super::OWN.set(self.pipe.clone());
+        }
+
         /// 在命名管道 `pipe` 上等待交给整个应用的目标，`open` 的约定同 [`Listener::bind_app`]。
         ///
         /// 无法创建管道时返回 `None`。
@@ -729,16 +952,18 @@ mod imp {
                         let Some(launch) = within(&stream, || read_message(&mut &stream)) else {
                             continue;
                         };
+                        let waits = launch.wait;
                         let (answer, answered) = channel();
                         open(launch, answer);
-                        let reply: &[u8] = match answered.recv_timeout(ANSWER_TIMEOUT) {
-                            Ok(true) => b"ok\n",
-                            _ => b"busy\n",
-                        };
+                        let accepted = answered.recv_timeout(ANSWER_TIMEOUT) == Ok(true);
+                        let reply: &[u8] = if accepted { b"ok\n" } else { b"busy\n" };
                         within(&stream, || {
                             let _ = (&stream).write_all(reply);
                             let _ = (&stream).flush();
                         });
+                        if accepted && waits {
+                            super::hold(stream, answered);
+                        }
                     }
                 })
                 .ok()?;
@@ -782,6 +1007,11 @@ mod imp {
         false
     }
 
+    /// 不支持的平台上始终返回 `false`。
+    pub fn forward_to(_path: &std::path::Path, _launch: &Launch) -> bool {
+        false
+    }
+
     /// 不支持的平台上的空实现，不会等待目标。
     pub struct Listener;
 
@@ -792,10 +1022,20 @@ mod imp {
         ) -> Option<Listener> {
             None
         }
+
+        /// 开始在本进程自己的地址上等待，不支持的平台上始终返回 `None`。
+        pub fn bind_own(
+            _open: impl Fn(Launch, std::sync::mpsc::Sender<bool>) + Send + 'static,
+        ) -> Option<Listener> {
+            None
+        }
+
+        /// 不支持的平台上没有可记下的地址。
+        pub fn advertise(&self) {}
     }
 }
 
-pub use imp::{Listener, forward_to_app};
+pub use imp::{Listener, forward_to, forward_to_app};
 #[cfg(windows)]
 pub(crate) use imp::{connect as connect_pipe, create as create_pipe};
 
