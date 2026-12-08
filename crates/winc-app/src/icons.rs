@@ -131,6 +131,20 @@ pub fn up_down(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Re
     draw(frame, icon, center, extent, CHEVRON_STROKE, color, clip);
 }
 
+/// 绘制「折叠所有文件」或「展开所有文件」图标，8×12：上下两个 `V` 形箭头。`fold` 为 `true`
+/// 时两个箭头相向，表示收拢；否则相背，表示撑开。
+pub fn fold_files(frame: &mut Frame<'_>, center: (f32, f32), fold: bool, color: Color, clip: Rect) {
+    let (top, bottom) = if fold {
+        (Direction::Down, Direction::Up)
+    } else {
+        (Direction::Up, Direction::Down)
+    };
+    // 两个箭头各高 4 逻辑像素，中心离图标中心 4 逻辑像素，之间留 4 逻辑像素的空隙：空隙再窄，
+    // 相向的两个箭头会连成叉号。
+    chevron(frame, (center.0, center.1 - 4.0), 8.0, top, color, clip);
+    chevron(frame, (center.0, center.1 + 4.0), 8.0, bottom, color, clip);
+}
+
 /// 绘制外链箭头，9×9：指向右上方的箭头，表示在浏览器中打开。
 pub fn external(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     let (icon, extent) = (Icon::ArrowUpRight, fit(7.0, 12.0));
@@ -539,6 +553,11 @@ pub fn rollback(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: R
     draw(frame, icon, center, extent, STROKE, color, clip);
 }
 
+/// 绘制删除图标。
+pub fn trash(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(frame, Icon::Trash, center, 10.0, STROKE, color, clip);
+}
+
 /// 绘制对勾图标，约 `size` 宽：短的一笔向右下，长的一笔向右上。
 pub fn check(frame: &mut Frame<'_>, center: (f32, f32), size: f32, color: Color, clip: Rect) {
     let (icon, extent) = (Icon::Check, fit(size, 14.0));
@@ -562,6 +581,19 @@ pub fn sparkle(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Re
 /// 绘制「并排比较」图标，约 12×11：一个圆角框，中央一道竖线分成左右两栏，两栏内各一道短横。
 pub fn compare(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     draw(frame, Icon::Compare, center, 12.0, STROKE, color, clip);
+}
+
+/// 绘制「交换两方」图标，约 12×12：方向相反的两个横箭头。
+pub fn swap(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    draw(
+        frame,
+        Icon::ArrowLeftRight,
+        center,
+        12.0,
+        STROKE,
+        color,
+        clip,
+    );
 }
 
 /// 绘制小号分支图标，约 10×10：图形与 `git` 相同，用于状态栏与侧栏分支名旁的小号文字。
@@ -737,15 +769,28 @@ pub fn single_column(frame: &mut Frame<'_>, center: (f32, f32), color: Color, cl
     draw(frame, icon, center, FRAME, STROKE, color, clip);
 }
 
-/// 按缩放倍数 `k` 绘制 `split` 图标，用于出现与消失的动画。
+/// 按缩放倍数 `k` 绘制分栏图标，用于出现与消失的动画：`rows` 为真时是上下分栏（与
+/// [`single_column`] 同一图形），否则是 [`split`]。
 ///
-/// 线宽不变，坐标不取整；`k` 不小于 1 时直接调用 `split` 绘制原尺寸图标。
-pub fn split_scaled(frame: &mut Frame<'_>, center: (f32, f32), k: f32, color: Color, clip: Rect) {
+/// 线宽不变，坐标不取整；`k` 不小于 1 时绘制原尺寸图标。
+pub fn split_scaled(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    k: f32,
+    rows: bool,
+    color: Color,
+    clip: Rect,
+) {
     if k >= 1.0 {
-        return split(frame, center, color, clip);
+        let draw_full = if rows { single_column } else { split };
+        return draw_full(frame, center, color, clip);
     }
-    let (icon, extent) = (Icon::SplitView, FRAME * k);
-    draw(frame, icon, center, extent, STROKE, color, clip);
+    let icon = if rows {
+        Icon::SingleColumn
+    } else {
+        Icon::SplitView
+    };
+    draw(frame, icon, center, FRAME * k, STROKE, color, clip);
 }
 
 /// 绘制终端图标：与侧栏开关尺寸相同的圆角框，内部为提示符 `>_`。

@@ -1,7 +1,6 @@
 //! 源代码中链接的测试：识别、打开本地文件和维基链接、跳到标题、悬停和右键菜单。
 
 use super::*;
-use crate::app::input::context_menu::{MenuCommand, MenuTarget};
 use winc_preview::markdown::syntax::WIKI;
 
 /// 把光标放在当前文档中 `text` 第一次出现处之后 1 个字符的位置。
@@ -151,40 +150,6 @@ fn following_a_link_to_an_existing_tab_keeps_its_close_behavior() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn the_editor_menu_offers_the_link_under_the_caret() {
-    let (mut app, dir) = notes("source-link-menu");
-    paint(&mut app);
-    let first = |app: &mut App, text: &str| {
-        caret_in(app, text);
-        let id = app.editor.active().unwrap().id;
-        app.open_context_menu(MenuTarget::Editor(id), (0.0, 0.0));
-        let first = menu_commands(app)[0];
-        app.overlays.context_menu = None;
-        first
-    };
-    assert_eq!(first(&mut app, "[[note"), (MenuCommand::OpenLink, true));
-    assert_eq!(first(&mut app, "见 "), (MenuCommand::GoToDefinition, true));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 其他语言中只认网址；`[文字](地址)` 和 `[[名字]]` 是代码。
-#[test]
-fn only_urls_are_links_outside_markdown() {
-    let dir = sample_folder("source-links-code");
-    let code = "// https://winc.si\nlet a = b[i](x); let c = [[1]];\n";
-    std::fs::write(dir.join("a.rs"), code).unwrap();
-    let mut app = app_with(&dir.join("a.rs"), false);
-    let link = |app: &mut App, text: &str| {
-        caret_in(app, text);
-        app.link_at_caret().and_then(|link| link.url)
-    };
-    assert_eq!(link(&mut app, "https").as_deref(), Some("https://winc.si"));
-    assert_eq!(link(&mut app, "[i]"), None);
-    assert_eq!(link(&mut app, "[[1"), None);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// 按住修饰键时鼠标下的链接记下来（绘制下划线），单击打开；不按修饰键时单击只放置光标。
 #[test]
 fn clicking_with_the_modifier_opens_the_link_under_the_mouse() {
@@ -222,5 +187,44 @@ fn clicking_with_the_modifier_opens_the_link_under_the_mouse() {
     app.on_mouse_up(MouseButton::Left);
     let opened = app.editor.active().unwrap().path.clone();
     assert_eq!(opened, Some(dir.join("near/note.md")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 没有语言服务器时，按住修饰键指着代码中的名字同样记下来；关键字、注释、行尾之后的空白、
+/// 纯文本和标记中的正文不算。
+#[test]
+fn names_in_code_are_links_while_the_modifier_is_held() {
+    use winit::keyboard::ModifiersState;
+    let dir = winc_config::files::canonicalize(sample_folder("name-links")).unwrap();
+    let code = "let total = 1; // note\n";
+    let page = "<p>total</p>\n<script>\nlet total = 1;\n</script>\n";
+    std::fs::write(dir.join("a.js"), code).unwrap();
+    std::fs::write(dir.join("a.txt"), code).unwrap();
+    std::fs::write(dir.join("a.html"), page).unwrap();
+    let mut app = app_with(&dir, false);
+    app.pointer.modifiers = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    // 鼠标停在第 `row` 行第 `cell` 格的中间时记下的名字。
+    let pointed = |app: &mut App, file: &str, row: usize, cell: usize| {
+        app.open_path(&dir.join(file));
+        paint(app);
+        let x = app.layout.text.x + app.text_pad() + (cell as f32 + 0.5) * app.metrics.cell;
+        let y = app.layout.text.y + (row as f32 + 0.5) * app.fonts.line_height;
+        app.on_mouse_move(x, y);
+        let link = app.pointer.link.as_ref()?;
+        app.editor.active()?.text_range(link.from, link.to)
+    };
+    let total = Some("total".to_owned());
+    assert_eq!(pointed(&mut app, "a.js", 0, 4), total);
+    assert_eq!(pointed(&mut app, "a.js", 0, 8), total);
+    for cell in [0, 18, 40] {
+        assert_eq!(pointed(&mut app, "a.js", 0, cell), None, "{cell}");
+    }
+    assert_eq!(pointed(&mut app, "a.txt", 0, 4), None);
+    assert_eq!(pointed(&mut app, "a.html", 0, 4), None);
+    assert_eq!(pointed(&mut app, "a.html", 2, 4), total);
     let _ = std::fs::remove_dir_all(&dir);
 }

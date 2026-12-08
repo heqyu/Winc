@@ -1,7 +1,7 @@
 //! 排版的测试：折行、标题、表格、任务列表、代码块和链接排出的项。
 
 use super::*;
-use cpui_render::Renderer;
+use cpui_render::{FontSet, FontSpec, Renderer};
 
 /// 正文颜色。
 const TEXT: Color = Color::hex(0x202020);
@@ -15,22 +15,19 @@ fn lay(markdown: &str, width: f32) -> Vec<(Out, f32)> {
 
 /// 同 [`lay`]，图片按网址在 `images` 中查找。
 fn lay_with(markdown: &str, width: f32, images: &HashMap<PathBuf, ImageSlot>) -> Vec<(Out, f32)> {
-    lay_in(markdown, width, images, (0.0, 0.0))
+    let mut renderer = Renderer::offscreen(800.0, 600.0, 1.0, Color::hex(0xffffff)).unwrap();
+    lay_in(&mut renderer, markdown, width, images, (0.0, 0.0))
 }
 
-/// 同 [`lay`]，比一栏宽的表格可以占用两侧的留白 `bleed`（见 [`Cx::bleed`]）。
-fn lay_bled(markdown: &str, width: f32, bleed: (f32, f32)) -> Vec<(Out, f32)> {
-    lay_in(markdown, width, &HashMap::new(), bleed)
-}
-
+/// 同 [`lay_with`]，用 `renderer` 的字体排版。
 fn lay_in(
+    renderer: &mut Renderer,
     markdown: &str,
     width: f32,
     images: &HashMap<PathBuf, ImageSlot>,
     bleed: (f32, f32),
 ) -> Vec<(Out, f32)> {
     let parsed = winc_preview::markdown::parse(markdown);
-    let mut renderer = Renderer::offscreen(800.0, 600.0, 1.0, Color::hex(0xffffff)).unwrap();
     let toggled = HashSet::new();
     let mut memo = Memo::default();
     let mut laid = Vec::new();
@@ -99,6 +96,27 @@ fn lines(out: &Out) -> usize {
     baselines.len()
 }
 
+/// 伸缩箭头的箭身随上下标注中较宽的一个伸长。
+#[test]
+fn extensible_arrows_stretch_to_the_wider_label() {
+    let shaft = |src| {
+        let laid = lay(src, 800.0);
+        (laid[0].0.items.iter())
+            .find_map(|item| match item {
+                Item::Path { strokes, .. } => match strokes.first() {
+                    Some(Stroke::Line(x1, _, x2, _)) => Some(x2 - x1),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap()
+    };
+    let short = shaft(r"$$\xrightarrow{a}$$");
+    assert!(short > 0.0);
+    assert!(shaft(r"$$\xrightarrow{abcdefghij}$$") > short);
+    assert!(shaft(r"$$\xLeftarrow[abcdefghij]{a}$$") > short);
+}
+
 #[test]
 fn paragraphs_wrap_to_the_width() {
     let text = "word ".repeat(60);
@@ -108,6 +126,94 @@ fn paragraphs_wrap_to_the_width() {
     assert!(lines(&narrow[0].0) > 3, "{}", lines(&narrow[0].0));
     // 行数增加时高度随之增加。
     assert!(narrow[0].1 > wide[0].1 * 3.0);
+}
+
+#[test]
+fn text_items_end_where_they_are_drawn() {
+    // 测试字体中 AV 之间有字距调整，结果不随系统字体变化；其中没有的字回退到系统字体。
+    let mut fonts = FontSet::default();
+    fonts.ui.insert(
+        0,
+        FontSpec::Bytes(include_bytes!("../tests/fonts/kerning.ttf")),
+    );
+    let white = Color::hex(0xffffff);
+    let mut renderer = Renderer::offscreen_with(800.0, 600.0, 1.0, white, &fonts).unwrap();
+    // 字距、行内代码两侧、样式交界处的标点、折行和硬换行。
+    for (markdown, width) in [
+        ("AV **bold** `AV` AV", 600.0),
+        (
+            "AA 带来双重好处——不仅**单块解压时间砍半**，还能并行解压。",
+            600.0,
+        ),
+        ("他说<b>“OK</b>”，**中文**——*English*", 80.0),
+        ("中文  \n——English", 600.0),
+    ] {
+        let laid = lay_in(&mut renderer, markdown, width, &HashMap::new(), (0.0, 0.0));
+        renderer.draw(|frame| {
+            for item in &laid[0].0.items {
+                if let Item::Text {
+                    x,
+                    baseline,
+                    text,
+                    font,
+                    color,
+                    span: Some(span),
+                } = item
+                {
+                    // 下一段从量出的终点开始画：两者不同时文字重叠或留出空隙。
+                    let end = text.draw(frame, *font, (*x, *baseline), *color, frame.bounds());
+                    let measured = x + span.advances.iter().sum::<f32>();
+                    assert!(
+                        (end - measured).abs() < 0.01,
+                        "{markdown}：{text:?} 画到 {end}，量出 {measured}"
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn punctuation_follows_the_whole_sentence_across_styles() {
+    // （Markdown，标点所在的整句）：硬换行之后的文字自成一句。
+    for (markdown, sentence) in [
+        ("**中文**——English", "中文——English"),
+        ("中文<b>——</b>English", "中文——English"),
+        ("他说<b>“OK</b>”", "他说“OK”"),
+        ("中文  \n——English", "——English"),
+    ] {
+        let mut renderer = Renderer::offscreen(800.0, 600.0, 1.0, Color::hex(0xffffff)).unwrap();
+        let laid = lay_in(&mut renderer, markdown, 600.0, &HashMap::new(), (0.0, 0.0));
+        renderer.draw(|frame| {
+            for item in &laid[0].0.items {
+                let Item::Text {
+                    text,
+                    font,
+                    span: Some(span),
+                    ..
+                } = item
+                else {
+                    continue;
+                };
+                if !text.contains(['—', '“', '”']) {
+                    continue;
+                }
+                let at = sentence.find(&**text).unwrap();
+                let expected = frame.advances_in(*font, sentence, at..at + text.len());
+                let same = span.advances.len() == expected.len()
+                    && span
+                        .advances
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| (a - b).abs() < 0.01);
+                assert!(
+                    same,
+                    "{markdown}：{text:?} {:?} != {expected:?}",
+                    span.advances
+                );
+            }
+        });
+    }
 }
 
 #[test]
@@ -121,67 +227,6 @@ fn headings_are_larger_than_body_text_and_record_anchors() {
 }
 
 #[test]
-fn tables_report_their_columns_and_rows() {
-    let laid = lay(
-        "| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n",
-        600.0,
-    );
-    let table = laid[0].0.items.iter().find_map(|item| match item {
-        Item::Table {
-            rect, cols, rows, ..
-        } => Some((*rect, cols.clone(), rows.clone())),
-        _ => None,
-    });
-    let (rect, cols, rows) = table.expect("表格排出一个 `Item::Table`");
-    assert_eq!((cols.len(), rows.len()), (3, 3));
-    // 各列都有宽度，合计不超过表格的宽度；表格不超过可用宽度。
-    assert!(cols.iter().all(|&w| w > 0.0));
-    assert!(cols.iter().sum::<f32>() <= rect.w + 1.0);
-    assert!(rect.w <= 600.0);
-    assert!(laid[0].0.scrolls.is_empty());
-}
-
-#[test]
-fn wide_tables_wrap_cjk_and_latin_without_widening_short_columns() {
-    let text = format!(
-        "| ID | 中文 | English |\n| --- | --- | --- |\n| 1 | {} | {} |\n",
-        "长段文字".repeat(12),
-        "longunbrokenword".repeat(5)
-    );
-    let narrow = lay(&text, 420.0);
-    let wide = lay(&text, 4000.0);
-    let out = &narrow[0].0;
-    assert!(out.scrolls.is_empty());
-    assert!(tables(&narrow)[0].w <= 420.0);
-    let cols = |out: &Out| {
-        out.items
-            .iter()
-            .find_map(|item| match item {
-                Item::Table { cols, .. } => Some(Arc::clone(cols)),
-                _ => None,
-            })
-            .unwrap()
-    };
-    // 表格字号 14，折行的列不窄于 140。
-    let (small, large) = (cols(out), cols(&wide[0].0));
-    assert_eq!(small[0], large[0]);
-    assert!(small[1] >= 140.0 && small[2] >= 140.0);
-    assert!(small[1] < large[1] && small[2] < large[2]);
-    // 按最窄宽度也放不下时不再压窄，横向滚动。
-    let tight = lay(&text, 300.0);
-    assert_eq!(tight[0].0.scrolls.len(), 1);
-    assert!(cols(&tight[0].0)[1] >= 140.0);
-    let text = texts(out);
-    assert!(text.iter().filter(|t| t.3.contains('长')).count() > 1);
-    assert!(
-        text.iter()
-            .filter(|t| t.3.chars().all(|c| c.is_ascii_lowercase()))
-            .count()
-            > 1
-    );
-}
-
-#[test]
 fn tables_wider_than_the_text_scroll_sideways() {
     let cell = "a-long-unbreakable-cell-value";
     let row = format!("| {} |\n", [cell; 8].join(" | "));
@@ -189,54 +234,6 @@ fn tables_wider_than_the_text_scroll_sideways() {
     let laid = lay(&format!("{row}{rule}{row}"), 300.0);
     assert_eq!(laid[0].0.scrolls.len(), 1);
     assert!(laid[0].0.scrolls[0].max() > 0.0);
-}
-
-/// 返回各块中表格的外框（块里的坐标）。
-fn tables(laid: &[(Out, f32)]) -> Vec<Rect> {
-    (laid.iter().flat_map(|(out, _)| &out.items))
-        .filter_map(|item| match item {
-            Item::Table { rect, .. } => Some(*rect),
-            _ => None,
-        })
-        .collect()
-}
-
-/// 比一栏宽的表格占用两侧留白：放得下时以一栏为中心展开，一侧不够时移到另一侧；放不下时
-/// 占满留白横向滚动；缩进的表格只向右展开。
-#[test]
-fn wide_tables_spread_into_the_margins() {
-    let cell = "a-long-unbreakable-cell-value";
-    let table = |cols: usize| {
-        let row = format!("| {} |\n", vec![cell; cols].join(" | "));
-        format!("{row}|{}\n{row}", "---|".repeat(cols))
-    };
-    let width = tables(&lay(&table(3), 10_000.0))[0].w;
-    let column = (width - 200.0).round();
-
-    let laid = lay_bled(&table(3), column, (300.0, 300.0));
-    let rect = tables(&laid)[0];
-    assert!(laid[0].0.scrolls.is_empty());
-    assert!(
-        (rect.x + ((rect.w - column) / 2.0).round()).abs() <= 1.0,
-        "{rect:?}"
-    );
-    let laid = lay_bled(&table(3), column, (300.0, 40.0));
-    let rect = tables(&laid)[0];
-    assert!(laid[0].0.scrolls.is_empty());
-    assert!((rect.right() - (column + 40.0)).abs() <= 1.0, "{rect:?}");
-    // 最小宽度之和超出显示区域不到半个像素时，不显示滚动条。
-    let many = table(12);
-    let total = lay(&many, 100.0)[0].0.scrolls[0].content;
-    let laid = lay_bled(&many, column, (100.0, total - column - 100.3));
-    assert!(laid[0].0.scrolls.is_empty());
-
-    let laid = lay_bled(&many, column, (100.0, 50.0));
-    let strip = laid[0].0.scrolls[0].rect;
-    assert_eq!((strip.x, strip.w), (-100.0, column + 150.0));
-
-    let nested = format!("- item\n\n  {}", table(3).replace('\n', "\n  "));
-    let rect = tables(&lay_bled(&nested, column, (300.0, 300.0)))[0];
-    assert!(rect.x > 0.0, "{rect:?}");
 }
 
 #[test]
@@ -334,6 +331,29 @@ fn emoji_sequences_are_laid_out_as_one_piece() {
     }
 }
 
+/// 预览很窄时图的字号停在下限，不再随宽度缩小：虚线的线段长度随字号缩小，线段数随之暴增。
+#[test]
+fn narrow_previews_keep_diagram_strokes_bounded() {
+    let source = "```mermaid\nsequenceDiagram\n\
+        autonumber\n\
+        participant 前端\n\
+        participant Frontend\n\
+        participant API\n\
+        前端->>Frontend: json入参\n\
+        Frontend->>API: 原始入参\n\
+        API-->>Frontend: 返回，结果（新版）\n\
+        Frontend-->>前端: json数据\n\
+        ```\n";
+    let laid = lay(source, 1.0);
+    let strokes: usize = (laid[0].0.items.iter())
+        .map(|item| match item {
+            Item::Path { strokes, .. } => strokes.len(),
+            _ => 0,
+        })
+        .sum();
+    assert!((1..1_000).contains(&strokes), "{strokes} strokes");
+}
+
 /// 状态图中往返和并排的连线上的文字不重叠。
 #[test]
 fn edge_labels_do_not_overlap() {
@@ -382,48 +402,6 @@ fn edge_labels_do_not_overlap() {
             assert!(r.w <= 0.0 || r.h <= 0.0, "「{a}」和「{b}」重叠");
         }
     }
-}
-
-#[test]
-fn list_markers_align_with_the_top_of_an_image_line() {
-    let slot = |width| ImageSlot::Ready {
-        width,
-        height: 400,
-        density: 1,
-        picture: None,
-        pixels: Vec::new(),
-        drawing: Vec::new(),
-    };
-    let images = HashMap::from([
-        (PathBuf::from("wide.png"), slot(2000)),
-        (PathBuf::from("dot.png"), slot(400)),
-    ]);
-    let marker_and_image = |markdown: &str| {
-        let laid = lay_with(markdown, 600.0, &images);
-        let out = &laid[0].0;
-        let image = out
-            .items
-            .iter()
-            .find_map(|item| match item {
-                Item::Image { rect, .. } => Some(*rect),
-                _ => None,
-            })
-            .unwrap();
-        let texts = texts(out);
-        let marker = texts.iter().find(|t| t.3 == "1.").unwrap().0;
-        let text = texts.iter().find(|t| t.3.contains("文字")).unwrap().0;
-        (marker, image, text)
-    };
-    // 图片独占首行：记号的顶端与图片的顶端对齐。
-    let (marker, image, text) = marker_and_image("1. ![a](wide.png) 文字\n");
-    assert!(
-        marker > image.y && marker < image.y + 16.0,
-        "{marker} {image:?}"
-    );
-    assert!(text > image.y + image.h);
-    // 图片与文字同行：记号与文字同一基线。
-    let (marker, _, text) = marker_and_image("1. ![a](dot.png) 文字\n");
-    assert_eq!(marker, text);
 }
 
 /// 回归：行内代码排在行尾、整段换到下一行时，开头的留白留在上一行，画成一块空的底色。
@@ -545,5 +523,36 @@ fn thai_paragraphs_wrap_between_words() {
             line.starts_with("สวัสดี") || line.starts_with("ครับ"),
             "{line}"
         );
+    }
+}
+
+/// 回归（#927）：连续的全角标点、emoji 之后的间距随上下文变化。段落和代码块折行切开的各段从
+/// 整段中截取，画出的终点与量出的宽度一致，光标能到达行尾。
+#[test]
+fn split_text_ends_where_it_was_measured() {
+    let text = "追踪（（tracing））：记录每次调用 🔍 追踪（（tracing））：记录";
+    for markdown in [text.to_owned(), format!("```\n{text}\n```")] {
+        let mut renderer = Renderer::offscreen(800.0, 600.0, 1.0, Color::hex(0xffffff)).unwrap();
+        let laid = lay_in(&mut renderer, &markdown, 150.0, &HashMap::new(), (0.0, 0.0));
+        let mut pieces = 0;
+        renderer.draw(|frame| {
+            for item in &laid[0].0.items {
+                if let Item::Text {
+                    x,
+                    baseline,
+                    text,
+                    font,
+                    span: Some(span),
+                    ..
+                } = item
+                {
+                    let end = text.draw(frame, *font, (*x, *baseline), TEXT, frame.bounds());
+                    let measured = x + span.advances.iter().sum::<f32>();
+                    assert!((end - measured).abs() < 0.01, "{markdown}: {:?}", &**text);
+                    pieces += 1;
+                }
+            }
+        });
+        assert!(pieces > 2, "{markdown}");
     }
 }

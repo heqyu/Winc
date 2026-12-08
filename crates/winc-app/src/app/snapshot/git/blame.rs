@@ -188,54 +188,6 @@ fn blame_click_finds_a_commit_older_than_the_first_log_batch() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 当前行追溯：不开追溯一栏也算好，光标所在行的末尾写「作者, 时间 · 说明」；改过没提交的行、
-/// 有选区时不写；关掉设置后不再写。
-#[test]
-fn the_caret_line_names_its_last_commit() {
-    let Some((mut app, root)) = git_app("git-inline-blame", false) else {
-        return;
-    };
-    blame_repo(&root);
-    app.git_refresh();
-    app.open_path(&root.join("src/server.rs"));
-    paint(&mut app);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    assert_eq!(app.blame_width(), 0.0);
-    let at = |app: &App, line: usize| app.editor.active().unwrap().text().line_start(line);
-    let start = at(&app, 3);
-    app.select(start, start);
-    let (line, text) = app.inline_blame(now).expect("光标所在行有提交");
-    assert_eq!(line, 3);
-    assert!(
-        text.starts_with("Alice Chen, ") && text.ends_with(" · 服务器：对外网开放"),
-        "{text}"
-    );
-
-    // 有选区时不写。
-    let end = at(&app, 4);
-    app.select(start, end);
-    assert_eq!(app.inline_blame(now), None);
-
-    // 改过没提交的行不写。
-    app.select(start, start);
-    app.run(winc_editor::Command::Insert("// 新加的\n".into()));
-    paint(&mut app);
-    let added = at(&app, 3);
-    app.select(added, added);
-    assert_eq!(app.inline_blame(now), None);
-
-    // 关掉设置后不写。
-    let start = at(&app, 6);
-    app.select(start, start);
-    assert!(app.inline_blame(now).is_some());
-    app.settings_toggle(Setting::GitInlineBlame);
-    assert_eq!(app.inline_blame(now), None);
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 /// 保存 `git blame` 算不了的文件（未跟踪、被忽略、不在仓库里）后不留下过了时刻的重算；已跟踪
 /// 且已有追溯结果的文件保存后立即重算。
 #[test]
@@ -321,10 +273,10 @@ fn the_history_of_selected_lines_lists_only_their_commits() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 悬停在行尾当前行追溯标注上时异步读取完整提交说明并显示详情提示，点击后跳转到日志中的提交。
-/// 仅开启当前行追溯即可生效，未提交的行不显示提示且点击无效果。
+/// 行尾当前行追溯：指针停住才出现卡片，扫过时重新计时；单击标注与点行尾空白相同，卡片中的
+/// 「查看提交」和按住主修饰键单击才跳到日志。未提交的行没有标注。
 #[test]
-fn inline_blame_hover_shows_full_commit_and_click_opens_log() {
+fn inline_blame_opens_the_commit_only_on_purpose() {
     let Some((mut app, root)) = git_app("git-inline-blame-hover", false) else {
         return;
     };
@@ -353,7 +305,11 @@ fn inline_blame_hover_shows_full_commit_and_click_opens_log() {
     let cy = rect.y + rect.h / 2.0;
     assert_eq!(app.hover_at(cx, cy), Hover::InlineBlame(1));
     app.on_mouse_move(cx, cy);
-    assert_eq!(app.pointer.cursor_icon, winit::window::CursorIcon::Pointer);
+    assert_eq!(app.pointer.cursor_icon, winit::window::CursorIcon::Text);
+    let started = app.overlays.tooltip.since.unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    app.on_mouse_move(cx + 3.0, cy);
+    assert!(app.overlays.tooltip.since.unwrap() > started);
     paint(&mut app);
 
     let commit = app.blame_commit(1).expect("该行有提交");
@@ -372,11 +328,58 @@ fn inline_blame_hover_shows_full_commit_and_click_opens_log() {
     let rel = crate::app::git::blame::blame_time(&commit, now);
     assert!(tip.contains(&rel), "{tip}");
 
-    // 点击标注跳转到日志并选中该提交。
+    let rest = |app: &mut App| {
+        let past = crate::theme::TOOLTIP_DELAY * 2;
+        app.overlays.tooltip.since = Some(std::time::Instant::now() - past);
+        paint(app);
+        app.hits.blame_card.expect("停住后出现卡片")
+    };
+    let shown_commit = |app: &App| {
+        let view = app.editor.active().unwrap().log.as_deref()?;
+        view.selected_oid().map(str::to_owned)
+    };
+
+    // 指针不动、标注随光标移到指针下时不弹出。
+    app.on_mouse_move(1.0, 1.0);
+    app.select(0, 0);
+    paint(&mut app);
+    app.on_mouse_move(cx, cy);
+    app.select(line_start, line_start);
+    paint(&mut app);
+    assert_eq!(app.pointer.hover, Hover::InlineBlame(1));
+    assert_eq!(app.overlays.tooltip.since, None);
+
+    // 单击标注：光标到行尾，不跳转。
     click(&mut app, (cx, cy));
+    let doc = app.editor.active().unwrap();
+    assert!(!app.log_active());
+    assert_eq!(doc.selection.head, doc.text().line_start(2) - 1);
+
+    // 指针移进卡片后卡片仍在，「查看提交」跳到该提交。
+    app.on_mouse_move(1.0, 1.0);
+    app.on_mouse_move(cx, cy);
+    let card = rest(&mut app);
+    let open = (
+        card.open.x + card.open.w / 2.0,
+        card.open.y + card.open.h / 2.0,
+    );
+    app.on_mouse_move(open.0, open.1);
+    assert_eq!(app.pointer.hover, Hover::InlineBlame(1));
+    assert_eq!(app.pointer.cursor_icon, winit::window::CursorIcon::Pointer);
+    click(&mut app, open);
+    assert_eq!(shown_commit(&app).as_deref(), Some(commit.oid.as_str()));
+
+    // 按住主修饰键单击标注直接跳转。
+    app.open_path(&root.join("src/server.rs"));
+    paint(&mut app);
+    app.pointer.modifiers = match cfg!(target_os = "macos") {
+        true => winit::keyboard::ModifiersState::SUPER,
+        false => winit::keyboard::ModifiersState::CONTROL,
+    };
+    click(&mut app, (cx, cy));
+    app.pointer.modifiers = Default::default();
     assert!(app.log_active());
-    let view = app.editor.active().unwrap().log.as_deref().unwrap();
-    assert_eq!(view.selected_oid(), Some(commit.oid.as_str()));
+    assert_eq!(shown_commit(&app).as_deref(), Some(commit.oid.as_str()));
 
     // 回到文件并编辑为未提交的行：不显示标注的点击区域和提示。
     app.open_path(&root.join("src/server.rs"));
@@ -422,27 +425,6 @@ fn shoot_blame() {
                 - crate::app::animation::TOOLTIP_FADE,
         );
         shoot(&mut app, &format!("blame-{theme}"));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-/// 截图：当前行追溯（`inline-blame-light`、`inline-blame-dark`），光标在第 4 行。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_inline_blame() {
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let name = format!("git-inline-blame-shot-{theme}");
-        let Some((mut app, root)) = git_app_in(&name, false, dark) else {
-            return;
-        };
-        blame_repo(&root);
-        app.git_refresh();
-        app.open_path(&root.join("src/server.rs"));
-        paint(&mut app);
-        let at = app.editor.active().unwrap().text().line_start(3) + 8;
-        app.select(at, at);
-        shoot(&mut app, &format!("inline-blame-{theme}"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

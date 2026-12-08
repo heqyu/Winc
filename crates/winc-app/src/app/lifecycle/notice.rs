@@ -51,6 +51,8 @@ pub enum NoticeAction {
     VimKey(char),
     /// 「打开设置」：在设置中定位到该设置项。
     ShowSetting(Setting),
+    /// 「新建终端」：用于只对新终端生效的设置。
+    NewTerminal,
 }
 
 /// 提示的种类，决定提示条左侧的图标和颜色。
@@ -95,6 +97,7 @@ impl NoticeAction {
             NoticeAction::SaveAsAdmin(_) => t!("workspace-save-admin"),
             NoticeAction::OpenProject(_) => t!("workspace-notice-open-project"),
             NoticeAction::TrustGitRepository(_) => t!("workspace-notice-trust-repository"),
+            NoticeAction::NewTerminal => t!("cmd-new-terminal"),
         }
     }
 }
@@ -285,7 +288,7 @@ impl App {
     }
 
     /// 执行最新一条提示上按钮对应的操作（测试中代替点击）。
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn run_top_notice_action(&mut self) {
         if let Some(id) = self.notices.top().map(|notice| notice.id) {
             self.run_notice_action(id);
@@ -345,6 +348,7 @@ impl App {
             NoticeAction::OpenProject(file) => self.open_project_file(&file),
             NoticeAction::VimKey(c) => self.show_setting(Setting::VimKey(c)),
             NoticeAction::ShowSetting(setting) => self.show_setting(setting),
+            NoticeAction::NewTerminal => self.new_terminal_tab(),
         }
         self.request_redraw();
     }

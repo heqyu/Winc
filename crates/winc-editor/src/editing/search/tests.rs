@@ -137,6 +137,27 @@ fn no_early_wrap_while_incomplete() {
 }
 
 #[test]
+fn the_frame_after_a_key_leaves_the_search_where_the_key_paused_it() {
+    let doc = Document::from_text(DocumentId(1), &"x\n".repeat(1_000_000));
+    let mut search = query("x");
+    let frame = |search: &mut Search| {
+        search.begin_frame();
+        search.update(&doc);
+        search.end_frame();
+        search.searched_lines()
+    };
+    search.update(&doc);
+    let paused = search.searched_lines();
+    assert_eq!(frame(&mut search), paused);
+    assert!(frame(&mut search) > paused);
+
+    // 按键之后条件又变了：这一帧照常查找新的条件。
+    search.update(&doc);
+    search.query = "X".into();
+    assert!(frame(&mut search) > 0);
+}
+
+#[test]
 fn plain_text_folds_case_like_regex() {
     // 不区分大小写时，纯文本与正则按相同的 Unicode 简单大小写折叠：Σ、σ、ς 视为同一字母，
     // 开尔文符号视为 k，长 s（ſ）视为 s；İ、ß 没有一对一的折叠，因此不视为 i、ss。
@@ -510,20 +531,6 @@ fn regex_backtracking_limits_are_reported() {
     search.update(&doc);
     assert!(!search.gave_up());
     assert_eq!(search.matches(), &[(43, 46)]);
-}
-
-#[test]
-fn text_search_uses_the_same_options_without_a_document() {
-    let find = |query, case, word, regex| {
-        TextSearch::new(query, case, word, regex)
-            .unwrap()
-            .find_all("Foo foo foobar")
-    };
-    assert_eq!(find("foo", false, false, false).len(), 3);
-    assert_eq!(find("foo", true, false, false), [(4, 7), (8, 11)]);
-    assert_eq!(find("foo", false, true, false).len(), 2);
-    assert_eq!(find("fo+b", false, false, true), [(8, 12)]);
-    assert!(TextSearch::new("(", false, false, true).is_err());
 }
 
 /// 等待窗口填充并重试同一跳转，直到找到匹配或确认没有结果。

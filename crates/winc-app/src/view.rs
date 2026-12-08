@@ -34,8 +34,6 @@ mod fields;
 mod git;
 mod overlays;
 mod popover;
-#[cfg(all(test, unix))]
-pub(crate) use overlays::NOTICE_TEXT_X;
 mod popup_menu;
 pub(crate) mod preview;
 mod settings;
@@ -46,7 +44,7 @@ mod terminal;
 mod tooltip;
 mod workspace;
 
-pub(crate) use editor::{LineTokens, MinimapRows, RulerCache};
+pub(crate) use editor::{MinimapCache, RulerCache};
 use fields::*;
 use overlays::{
     draw_conflict, draw_goto, draw_notice_stack, draw_picker, draw_results, draw_results_scrollbar,
@@ -156,6 +154,7 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.panels.tree.overflow = tree_overflow(app, frame);
     app.panels.global.overflow = workspace::panel::result_overflow(app, frame);
     app.git.commit.overflow = git::commit::commit_overflow(app, frame);
+    tooltip::keep_long_names_in_place(app, frame);
 
     // 鼠标停在名称展开的行上并滚动文件树后，该位置对应的行可能不再展开名称；鼠标位于文件树
     // 范围之外时需要清除悬停状态。
@@ -234,10 +233,11 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
         let rect = app.prompt_bar();
         draw_moving_card(app, frame, Card::Bar, rect, draw_goto);
     }
-    if picker_open {
+    let form_picker = app.picker_chooses_form_base();
+    if picker_open && !form_picker {
         let rect = app.layout.picker;
         draw_moving_card(app, frame, Card::Picker, rect, draw_picker);
-    } else if app.overlays.picker.open {
+    } else if app.overlays.picker.open && !form_picker {
         draw_picker(app, frame);
     } else if let Some(ghost) = &app.overlays.picker.places_out {
         editor::places::draw_ghost(app, frame, ghost);
@@ -258,6 +258,10 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
     dialog::draw_ghost(app, frame);
     if dialog_open {
         dialog::draw(app, frame);
+        if form_picker {
+            let rect = app.layout.picker;
+            draw_moving_card(app, frame, Card::Picker, rect, draw_picker);
+        }
         draw_modal(app, frame);
         return;
     }
@@ -548,7 +552,23 @@ fn marked_label(
     color: Color,
     clip: Rect,
 ) -> f32 {
-    let accent = app.palette.accent;
+    let inks = (color, app.palette.accent);
+    tinted_label(frame, app, size, (x, row), text, marked, inks, clip)
+}
+
+/// 同 [`marked_label`]，匹配与其余文字的颜色（`inks` 的第二、第一项）都由调用方给出，用于正在
+/// 淡入淡出的文字。
+#[allow(clippy::too_many_arguments)]
+fn tinted_label(
+    frame: &mut Frame<'_>,
+    app: &App,
+    size: f32,
+    (x, row): (f32, Rect),
+    text: &str,
+    marked: &[usize],
+    (color, accent): (Color, Color),
+    clip: Rect,
+) -> f32 {
     let (mut x, mut start, mut on) = (x, 0, false);
     for (i, (at, _)) in text.char_indices().enumerate() {
         let hit = marked.binary_search(&i).is_ok();
@@ -596,6 +616,33 @@ fn field_box(
             frame.rounded(inner, RADIUS_ROW, p.editor_bg);
         }
         None => frame.rounded(rect, RADIUS_ROW, workspace::panel::over(base, p.hover)),
+    }
+}
+
+/// 在 `rect` 中绘制带放大镜的输入框 `field`（外框见 [`field_box`]，`base` 是它所在处的底色），
+/// 焦点为 `focus` 时记下输入法的光标位置。日志标签的筛选框和文件树的过滤框共用。
+fn draw_search_field(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    base: Color,
+    field: &mut TextField,
+    focus: crate::app::Focus,
+    placeholder: &str,
+) {
+    let p = &*app.palette;
+    let focused = app.focus == focus;
+    field_box(app, frame, rect, base, focused, false);
+    icons::magnifier(
+        frame,
+        (rect.x + 14.0, rect.y + rect.h / 2.0),
+        p.text_dim,
+        rect,
+    );
+    let area = Rect::new(rect.x + 26.0, rect.y, (rect.w - 32.0).max(0.0), rect.h);
+    let caret = draw_bar_field(app, frame, area, field, placeholder, focused);
+    if focused {
+        app.ime.cursor = caret;
     }
 }
 
@@ -814,6 +861,23 @@ fn draw_action_button(
     let w = frame.measure(Font::ui(app.fonts.ui), text);
     let at = (center(rect).0 - w / 2.0).round();
     ui_text(frame, app, at, rect, text, color, rect);
+}
+
+/// 绘制显示进度的主按钮，文字居中：灰底上从左向右铺强调色，宽度占按钮的 `fraction`（0 到 1）。
+///
+/// 强调色上的文字用白色，其余部分用正文色，文字跨过进度的边界时两侧各自清晰。进行中的按钮不可按，
+/// 不响应悬停。
+fn draw_progress_button(app: &App, frame: &mut Frame<'_>, rect: Rect, text: &str, fraction: f32) {
+    let p = &*app.palette;
+    frame.rounded(rect, RADIUS_ROW, p.hover);
+    let split = (rect.x + rect.w * fraction.clamp(0.0, 1.0)).round();
+    let filled = Rect::new(rect.x, rect.y, split - rect.x, rect.h);
+    let rest = Rect::new(split, rect.y, rect.right() - split, rect.h);
+    frame.rect_clipped(rect, RADIUS_ROW, p.accent_fill, filled);
+    let w = frame.measure(Font::ui(app.fonts.ui), text);
+    let at = (center(rect).0 - w / 2.0).round();
+    ui_text(frame, app, at, rect, text, p.text_on_accent, filled);
+    ui_text(frame, app, at, rect, text, p.text, rest);
 }
 
 /// 在 `row` 中绘制一行勾选项，返回名称右端的 x 坐标。
@@ -1070,8 +1134,20 @@ fn truncate_end<'a>(frame: &mut Frame<'_>, text: &'a str, size: f32, max: f32) -
 
 /// 把字号为 `size` 的界面文本截短到 `max`（逻辑像素）以内，超出时从中间截断，保留开头和
 /// 结尾（例如文件扩展名）。
-fn ellipsize<'a>(frame: &mut Frame<'_>, text: &'a str, size: f32, max: f32) -> Cow<'a, str> {
+pub(crate) fn ellipsize<'a>(
+    frame: &mut Frame<'_>,
+    text: &'a str,
+    size: f32,
+    max: f32,
+) -> Cow<'a, str> {
     fit(frame, text, size, max, true)
+}
+
+/// 为需要区分的路径预留最多一半行宽。
+fn recent_parent_space(frame: &mut Frame<'_>, parent: &Parent, size: f32, width: f32) -> f32 {
+    parent.keep.map_or(0.0, |keep| {
+        (frame.measure(Font::ui(size), &parent.text[keep..]) + 16.0).min(width.max(0.0) / 2.0)
+    })
 }
 
 /// 把最近目录的上级目录 `parent` 截短到 `max`（逻辑像素）宽以内，字号为 `size`。

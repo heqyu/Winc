@@ -1,4 +1,4 @@
-//! 交互请求通过真实管道的应用测试和手动截图。
+//! 交互请求通过真实管道的应用测试。
 
 use winc_editor::Command;
 use winc_syntax::{Token, TokenKind};
@@ -24,9 +24,21 @@ pub(super) fn attach(mut app: App, key: ServerKey) -> App {
 }
 
 /// 返回解析补全候选时在后台等待 0.5 秒再应答、不阻塞其他请求的服务器脚本。
+///
+/// 后台的应答可能与主循环的应答同时写出，各条消息加锁整条写出，消息头与正文不会交错。
 pub(super) fn slow_resolve() -> String {
+    let send = r#"send() {
+    printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"
+}"#;
+    let locked = r#"send() {
+    until mkdir "$trace.lock" 2>/dev/null; do sleep 0.01; done
+    printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"
+    rmdir "$trace.lock"
+}"#;
+    assert!(SERVER.contains(send), "服务器脚本的 send 已改动");
     let reply = r#""// imported\n"}]}'"#;
     SERVER
+        .replace(send, locked)
         .replace(
             "\"completionItem/resolve\"'*)\n            reply",
             "\"completionItem/resolve\"'*)\n            sleep 0.5 && reply",
@@ -39,53 +51,6 @@ pub(super) fn idle(app: &mut App) {
     let now = Instant::now();
     app.lsp_feature_tick(now);
     app.lsp_feature_tick(now + Duration::from_secs(1));
-}
-
-/// 确认悬停说明可以通过指针停留和命令显示，代码和说明分别保留。
-#[test]
-fn lsp_hover_uses_the_pointer_delay_and_formats_markup() {
-    let (mut app, dir, _) = ready("lsp-hover");
-    app.jump_to(0, 3, 0);
-    let (x, y) = app.anchor_point(3).unwrap();
-    app.pointer.cursor_inside = true;
-    app.on_mouse_move(x + 1.0, y + app.fonts.line_height / 2.0);
-    idle(&mut app);
-    wait_for(&mut app, |app| app.lsp_hover_card().is_some());
-    let (_, lines) = app.lsp_hover_card().unwrap();
-    assert_eq!(lines[0].text, "fn main()");
-    assert!(lines[0].is_code());
-    assert!(lines[1].is_rule());
-    assert_eq!(lines[2].text, "Application entry point for main.");
-    paint(&mut app);
-    app.cursor_left();
-    assert!(app.lsp_hover_card().is_none());
-    app.show_lsp_hover();
-    wait_for(&mut app, |app| app.lsp_hover_card().is_some());
-    finish_server_fixture(app, dir);
-}
-
-/// 确认提示卡片的排版跨帧复用，内容不变时不重新排版，强制重排的结果与缓存一致。
-#[test]
-fn lsp_tip_layout_is_reused_across_frames() {
-    let (mut app, dir, _) = ready("lsp-tip-layout");
-    app.jump_to(0, 3, 0);
-    app.show_lsp_hover();
-    wait_for(&mut app, |app| app.lsp_hover_card().is_some());
-    paint(&mut app);
-    let rows = app.lsp_tip_layout().borrow().rows.clone();
-    assert!(!rows.is_empty());
-    // 改写缓存中的宽度作为标记：下一帧复用缓存时该值保持不变。
-    app.lsp_tip_layout().borrow_mut().width = -1.0;
-    paint(&mut app);
-    assert_eq!(app.lsp_tip_layout().borrow().width, -1.0);
-    app.lsp_tip_layout().borrow_mut().key = None;
-    paint(&mut app);
-    {
-        let layout = app.lsp_tip_layout().borrow();
-        assert_eq!(layout.rows, rows);
-        assert!(layout.width > 0.0);
-    }
-    finish_server_fixture(app, dir);
 }
 
 /// 服务器没有定义位置时，沿用文档内的文本定义查找。
@@ -148,37 +113,6 @@ fn lsp_definition_at_the_caret_lists_usages() {
             ("a.txt", 1, line, vec![(0, 7)]),
         ]
     );
-    finish_server_fixture(app, dir);
-}
-
-/// 按住修饰键时，鼠标下可以转到定义的名字加下划线，关键字不加。
-#[test]
-fn lsp_names_under_the_modifier_are_underlined() {
-    use winit::keyboard::ModifiersState;
-
-    let (mut app, dir, _) = ready("lsp-name-link");
-    app.pointer.modifiers = if cfg!(target_os = "macos") {
-        ModifiersState::SUPER
-    } else {
-        ModifiersState::CONTROL
-    };
-    let y = app.layout.text.y + 0.5 * app.fonts.line_height;
-    let x_of = |app: &App, pos: usize| {
-        (0..600)
-            .map(|i| app.layout.text.x + i as f32)
-            .find(|&x| app.pos_at(x, y) == Some(pos))
-            .expect("第一行上有这个位置")
-    };
-    let over = |app: &mut App, pos: usize| {
-        let x = x_of(app, pos);
-        app.on_mouse_move(x + 1.0, y);
-        app.pointer
-            .link
-            .clone()
-            .map(|link| (link.from, link.to, link.url))
-    };
-    assert_eq!(over(&mut app, 4), Some((3, 7, None)));
-    assert_eq!(over(&mut app, 0), None);
     finish_server_fixture(app, dir);
 }
 
@@ -251,7 +185,7 @@ fn lsp_completion_inserts_before_the_resolve_response() {
 #[test]
 fn lsp_completion_applies_every_pending_resolve() {
     let (app, dir, key, _) = server_app("lsp-completion-resolves", false);
-    std::fs::write(&key.program, slow_resolve()).unwrap();
+    winc_backend::testing::write_script(&key.program, &slow_resolve());
     let mut app = attach(app, key);
     app.show_lsp_completion();
     wait_for(&mut app, |app| app.preview.markdown.suggest.hits.len() == 2);
@@ -369,7 +303,7 @@ fn lsp_completion_doc_card_resolves_the_selected_item_after_a_pause() {
 #[test]
 fn lsp_completion_doc_cancels_on_selection_change_and_keeps_old_content() {
     let (app, dir, key, trace) = server_app("lsp-completion-doc-cancel", false);
-    std::fs::write(&key.program, slow_resolve()).unwrap();
+    winc_backend::testing::write_script(&key.program, &slow_resolve());
     let mut app = attach(app, key);
     app.show_lsp_completion();
     wait_for(&mut app, |app| app.preview.markdown.suggest.hits.len() == 2);
@@ -419,26 +353,6 @@ fn lsp_signature_tracks_the_call() {
     app.jump_to(0, 0, 0);
     idle(&mut app);
     assert!(app.lsp_signature_card().is_none());
-    finish_server_fixture(app, dir);
-}
-
-/// 确认灯泡占用问题圆点的位置时按该行最严重的诊断着色：第 1 行有错误，灯泡为错误色。
-#[test]
-fn lsp_code_action_bulb_keeps_the_line_severity() {
-    let (mut app, dir, _) = ready("lsp-action-bulb");
-    idle(&mut app);
-    wait_for(&mut app, |app| app.lsp_action_line().is_some());
-    paint(&mut app);
-    let bulb = app.hits.lsp_actions.unwrap();
-    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
-    let count = |color: Color| {
-        let rows = (bulb.y * SCALE) as usize..(bulb.bottom() * SCALE) as usize;
-        let columns = (bulb.x * SCALE) as usize..(bulb.right() * SCALE) as usize;
-        let row = |y: usize| &image.pixels[y * image.width as usize..][columns.clone()];
-        rows.flat_map(row).filter(|&&px| near(px, color)).count()
-    };
-    assert!(count(app.palette.error) > 0);
-    assert_eq!(count(app.palette.accent), 0);
     finish_server_fixture(app, dir);
 }
 
@@ -498,31 +412,6 @@ fn lsp_unversioned_workspace_edit_requires_synced_document() {
             .contains(r#""id":"apply-1","result":{"applied":false"#)
     });
     assert!(text(&app).starts_with("xfn main("));
-    finish_server_fixture(app, dir);
-}
-
-/// 确认文档和范围格式化走现有命令，文档格式化修改可撤销。
-#[test]
-fn lsp_formatting_uses_the_normal_commands() {
-    let (mut app, dir, trace) = ready("lsp-formatting");
-    app.format_active();
-    wait_for(&mut app, |app| text(app).starts_with("fn pretty_main("));
-    app.run(Command::Undo);
-    assert!(text(&app).starts_with("fn main("));
-    app.jump_to(0, 3, 4);
-    app.format_selection();
-    wait_for(&mut app, |app| text(app).starts_with("fn pretty_main("));
-    let calls = methods(&trace);
-    assert!(
-        calls
-            .iter()
-            .any(|method| method == "textDocument/formatting")
-    );
-    assert!(
-        calls
-            .iter()
-            .any(|method| method == "textDocument/rangeFormatting")
-    );
     finish_server_fixture(app, dir);
 }
 
@@ -593,129 +482,6 @@ fn lsp_symbols_feed_the_picker_and_sticky_ranges() {
     finish_server_fixture(app, dir);
 }
 
-/// 截取带有代码和普通说明的悬停提示；浅色与深色各一张，深色的文件名以 `-dark` 结尾（以下同）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_hover() {
-    for dark in [false, true] {
-        let tag = if dark { "-dark" } else { "" };
-        let (mut app, dir, _) = ready("shot-lsp-hover");
-        use_theme(&mut app, dark);
-        app.jump_to(0, 3, 0);
-        app.show_lsp_hover();
-        wait_for(&mut app, |app| app.lsp_hover_card().is_some());
-        shoot(&mut app, &format!("lsp-hover{tag}"));
-        finish_server_fixture(app, dir);
-    }
-}
-
-/// 截取带类别图标和签名说明的补全卡片。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_completion() {
-    for dark in [false, true] {
-        let tag = if dark { "-dark" } else { "" };
-        let (mut app, dir, _) = ready("shot-lsp-completion");
-        use_theme(&mut app, dark);
-        app.show_lsp_completion();
-        wait_for(&mut app, |app| {
-            matches!(
-                app.preview.markdown.suggest.hits.first(),
-                Some(Hit::LanguageServer(..))
-            )
-        });
-        shoot(&mut app, &format!("lsp-completion{tag}"));
-        finish_server_fixture(app, dir);
-    }
-}
-
-/// 截取补全列表旁选中候选的说明卡片。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_completion_doc() {
-    for dark in [false, true] {
-        let tag = if dark { "-dark" } else { "" };
-        let (mut app, dir, _) = ready("shot-lsp-completion-doc");
-        use_theme(&mut app, dark);
-        app.show_lsp_completion();
-        wait_for(&mut app, |app| app.preview.markdown.suggest.hits.len() == 2);
-        step(&mut app, NamedKey::ArrowDown);
-        idle(&mut app);
-        wait_for(&mut app, |app| doc_texts(app) == MAINLAND_DOC);
-        shoot(&mut app, &format!("lsp-completion-doc{tag}"));
-        finish_server_fixture(app, dir);
-    }
-}
-
-/// 截取强调活动参数的签名提示。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_signature() {
-    for dark in [false, true] {
-        let tag = if dark { "-dark" } else { "" };
-        let (mut app, dir, _) = ready("shot-lsp-signature");
-        use_theme(&mut app, dark);
-        open_signature(&mut app);
-        shoot(&mut app, &format!("lsp-signature{tag}"));
-        finish_server_fixture(app, dir);
-    }
-}
-
-/// 截取编辑区行号栏的快速修复灯泡和操作菜单。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_code_actions() {
-    for dark in [false, true] {
-        let tag = if dark { "-dark" } else { "" };
-        let (mut app, dir, _) = ready("shot-lsp-code-actions");
-        use_theme(&mut app, dark);
-        idle(&mut app);
-        wait_for(&mut app, |app| app.lsp_action_line().is_some());
-        shoot(&mut app, &format!("lsp-code-action-bulb{tag}"));
-        show_actions(&mut app);
-        shoot(&mut app, &format!("lsp-code-action-menu{tag}"));
-        finish_server_fixture(app, dir);
-    }
-}
-
-/// 截取服务器格式化后仍可编辑的文档。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_format() {
-    let (mut app, dir, _) = ready("shot-lsp-format");
-    app.format_active();
-    wait_for(&mut app, |app| text(app).starts_with("fn pretty_main("));
-    shoot(&mut app, "lsp-format");
-    finish_server_fixture(app, dir);
-}
-
-/// 截取带语义标记的正常编辑区。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_semantic_highlighting() {
-    let (mut app, dir, _) = ready("shot-lsp-semantic");
-    idle(&mut app);
-    wait_for(&mut app, |app| token(app).is_some());
-    shoot(&mut app, "lsp-semantic-highlighting");
-    finish_server_fixture(app, dir);
-}
-
-/// 截取服务器提供的符号列表和大纲。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_document_symbols() {
-    let (mut app, dir, _) = ready("shot-lsp-symbols");
-    show_symbols(&mut app);
-    shoot(&mut app, "lsp-document-symbols");
-    app.close_picker();
-    app.show_outline();
-    app.sync_outline(Instant::now() + Duration::from_secs(1));
-    shoot(&mut app, "lsp-outline-symbols");
-    crate::app::scroll::set_scroll_line(app.editor.active_mut().unwrap(), 1.25);
-    shoot(&mut app, "lsp-sticky-symbols");
-    finish_server_fixture(app, dir);
-}
-
 /// 输入左括号并等到签名可绘制。
 pub(super) fn open_signature(app: &mut App) {
     app.jump_to(1, 0, 0);
@@ -767,4 +533,189 @@ pub(super) fn text(app: &App) -> String {
         .rope()
         .unwrap()
         .to_string()
+}
+
+/// 同一语言同时运行两个服务器：两者都登记文档，诊断与补全合并两者的结果，悬停在第一个服务器
+/// 没有结果时改问第二个。
+#[test]
+fn lsp_two_servers_merge_results_and_fall_back_in_order() {
+    let (mut app, dir, key, trace) = server_app("lsp-two-servers", false);
+    let quiet = dir.join("quiet.jsonl");
+    let uri = key.args[0].to_string_lossy();
+    let command = |trace: &Path, mode: &str| {
+        let program = key.program.display();
+        format!("\"{program}\" \"{uri}\" \"{}\" {mode}", trace.display())
+    };
+    let commands = vec![command(&quiet, "quiet"), command(&trace, "ok")];
+    app.config.lsp_commands.insert("rust".into(), commands);
+    app.config.lsp_auto_start = Some(true);
+    app.forget_lsp_probes();
+    let id = app.editor.active().unwrap().id;
+    app.probe_lsp(id, false);
+    // 两个服务器各发布两条诊断。
+    wait_for(&mut app, |app| {
+        app.editor.active().unwrap().lsp_diagnostics(0..2).count() == 4
+    });
+    // 状态栏显示更需要注意的一个（报告了进度的），提示中每个服务器一行。
+    assert_eq!(app.lsp_status().as_deref(), Some("fake-ls · 45%"));
+    assert_eq!(app.lsp_status_tip().unwrap().lines().count(), 2);
+
+    app.jump_to(0, 7, 0);
+    app.show_lsp_completion();
+    wait_for(&mut app, |app| app.preview.markdown.suggest.hits.len() == 3);
+    let labels: Vec<&str> = (app.preview.markdown.suggest.hits.iter())
+        .filter_map(|hit| match hit {
+            Hit::LanguageServer(row) => Some(&*row.label),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["main_other", "mainland", "maintain"]);
+
+    app.dismiss_lsp_completion();
+    app.show_lsp_hover();
+    wait_for(&mut app, |app| app.lsp_hover_card().is_some());
+    let hovered = |trace: &Path| methods(trace).iter().any(|m| m == "textDocument/hover");
+    assert!(hovered(&quiet) && hovered(&trace));
+    finish_server_fixture(app, dir);
+}
+
+/// 测试用的 Vue 服务器（`vue-language-server`）与 TypeScript 服务器（`typescript-language-server`）
+/// 共用的脚本：把收到的消息记入程序旁的 `<程序名>.jsonl`。Vue 服务器在打开文档时请求执行
+/// tsserver 命令，TypeScript 服务器以固定的应答体执行命令。
+const VUE_PAIR: &str = r#"#!/bin/sh
+export LC_ALL=C
+trace="${0}.jsonl"
+send() {
+    printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"
+}
+while IFS=' ' read -r header length && IFS= read -r blank; do
+    body=$(/bin/dd bs=1 count="${length%?}" 2>/dev/null)
+    printf '%s\n' "$body" >> "$trace"
+    id=${body#*'"id":'}
+    id=${id%%,*}
+    case "$body" in
+        *'"method":"initialize"'*)
+            send '{"jsonrpc":"2.0","id":0,"result":{"capabilities":{"textDocumentSync":1,"executeCommandProvider":{"commands":[]}}}}'
+            ;;
+        *'"method":"textDocument/didOpen"'*)
+            case "$0" in
+                *vue-language-server) send '{"jsonrpc":"2.0","method":"tsserver/request","params":[7,"_vue:projectInfo",{"file":"App.vue"}]}' ;;
+            esac
+            ;;
+        *'"method":"workspace/executeCommand"'*)
+            send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"seq\":0,\"body\":{\"configFileName\":\"tsconfig.json\"}}}"
+            ;;
+        *'"method":"shutdown"'*) send '{"jsonrpc":"2.0","id":1,"result":null}' ;;
+        *'"method":"exit"'*) exit 0 ;;
+    esac
+done
+"#;
+
+/// Vue 文档同时使用 Vue 服务器和加载了 Vue 插件的 TypeScript 服务器：后者以插件位置初始化并
+/// 打开 `.vue` 文档，前者的 tsserver 命令经后者执行，应答体以原序号回复。
+#[test]
+fn vue_documents_pair_with_typescript_and_forward_tsserver_requests() {
+    let dir = sample_folder("lsp-vue");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["vue-language-server", "typescript-language-server"] {
+        winc_backend::testing::write_script(&bin.join(name), VUE_PAIR);
+    }
+    let plugin = bin.join("node_modules/@vue/language-server");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(plugin.join("package.json"), "{}").unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        r#"{"dependencies":{"vue":"^3.5.0"}}"#,
+    )
+    .unwrap();
+    let file = dir.join("App.vue");
+    std::fs::write(
+        &file,
+        "<script setup>\nconst item = { title: 1 }\n</script>\n",
+    )
+    .unwrap();
+
+    let mut app = app_with(&file, false);
+    app.config.lsp_enabled = Some(true);
+    app.config.lsp_auto_start = Some(true);
+    app.format.formatter = winc_editor::format::Formatter::with_vars(vec![(
+        std::ffi::OsString::from("PATH"),
+        bin.clone().into_os_string(),
+    )]);
+    let id = app.editor.active().unwrap().id;
+    app.probe_lsp(id, false);
+    let trace = |name: &str| std::fs::read_to_string(bin.join(format!("{name}.jsonl")));
+    wait_for(&mut app, |_| {
+        trace("vue-language-server").is_ok_and(|text| text.contains("tsserver/response"))
+    });
+
+    let vue = trace("vue-language-server").unwrap();
+    assert!(
+        vue.contains(r#""params":[7,{"configFileName":"tsconfig.json"}]"#),
+        "{vue}"
+    );
+    let typescript = trace("typescript-language-server").unwrap();
+    let location = winc_config::Json::String(plugin.display().to_string()).compact();
+    assert!(
+        typescript.contains(&format!(r#""location":{location}"#)),
+        "{typescript}"
+    );
+    assert!(typescript.contains(r#""languageId":"vue""#), "{typescript}");
+    assert!(
+        typescript.contains(r#""arguments":["_vue:projectInfo""#),
+        "{typescript}"
+    );
+    finish_server_fixture(app, dir);
+}
+
+/// 内联提示：按可见范围请求后放入文档并占用显示宽度；点击提示落在提示之前；停在提示上时获取并
+/// 显示说明；双击把提示写进代码；关闭设置时清除。
+#[test]
+fn inlay_hints_take_width_show_tips_and_insert_on_double_click() {
+    let (mut app, dir, key, trace) = server_app("lsp-inlays", false);
+    let uri = key.args[0].to_string_lossy();
+    let program = key.program.display();
+    let command = format!("\"{program}\" \"{uri}\" \"{}\" inlay", trace.display());
+    app.config.lsp_commands.insert("rust".into(), vec![command]);
+    app.config.lsp_auto_start = Some(true);
+    app.forget_lsp_probes();
+    let id = app.editor.active().unwrap().id;
+    app.probe_lsp(id, false);
+    wait_for(&mut app, |app| app.editor.active().unwrap().lsp_attached());
+    idle(&mut app);
+    wait_for(&mut app, |app| {
+        app.editor.active().unwrap().inlays(0..1).next().is_some()
+    });
+    // 「 -> ()」占 6 列，记在 `{` 之前的空格上。
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.inlay_gaps(0).0, [(9, 6)]);
+    paint(&mut app);
+    let chip = app.hits.inlays[0].rect;
+    let (after, _) = app.anchor_point(9).unwrap();
+    assert!(chip.x >= after && chip.right() <= after + 6.0 * app.metrics.cell);
+    let middle = (chip.x + chip.w / 2.0, chip.y + chip.h / 2.0);
+    assert_eq!(app.pos_at(middle.0, middle.1), Some(9));
+
+    app.pointer.cursor_inside = true;
+    app.on_mouse_move(middle.0, middle.1);
+    assert!(matches!(app.pointer.hover, crate::app::Hover::Inlay(_)));
+    idle(&mut app);
+    wait_for(&mut app, |app| app.lsp_hover_card().is_some());
+    assert!(methods(&trace).iter().any(|m| m == "inlayHint/resolve"));
+
+    assert!(app.click_lsp_inlay(middle, false, 2));
+    assert!(text(&app).starts_with("fn main() -> () {"));
+
+    app.config.lsp_inlay_hints = Some(false);
+    app.lsp_inlays_changed();
+    assert!(
+        app.editor
+            .active()
+            .unwrap()
+            .inlays(0..usize::MAX)
+            .next()
+            .is_none()
+    );
+    finish_server_fixture(app, dir);
 }

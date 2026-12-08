@@ -4,6 +4,7 @@
 //! 流式发送（部分服务只接受流式请求），从事件流中拼接增量文本；其余协议不使用流式响应。
 //! 网址、请求头和正文以 `curl` 配置的形式从标准输入传入，密钥和正文不出现在进程的命令行参数中。
 
+use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -37,6 +38,10 @@ pub struct Endpoint {
     pub api_key: Option<String>,
     /// 一次请求最长的等待时间（秒），同时作为 `curl` 的 `--max-time`。
     pub timeout: u64,
+    /// 是否验证模型服务的证书。
+    pub verify_certificate: bool,
+    /// 配置的请求头（`ai.headers`）。
+    pub headers: BTreeMap<String, String>,
 }
 
 impl Endpoint {
@@ -56,6 +61,8 @@ impl Endpoint {
             model: config.ai_model.as_deref()?.trim().to_owned(),
             api_key: (config.ai_api_key.as_deref()).map(|key| key.trim().to_owned()),
             timeout: config.ai_timeout.unwrap_or(Config::AI_TIMEOUT),
+            verify_certificate: config.ai_verify_certificate != Some(false),
+            headers: config.ai_headers.clone(),
         })
     }
 }
@@ -74,7 +81,7 @@ pub enum AiError {
 /// 以 `system` 为指示、`input` 为用户消息请求一次回答，返回生成的文本，去掉首尾空白和推理
 /// 模型写在正文开头的 `<think>` 段。
 ///
-/// `curl` 是已设好代理等选项的命令。会等待网络，应在后台线程调用；最长等待
+/// `curl` 是已设好代理等选项的命令。会等待网络，应在后台线程调用，最长等待
 /// [`Endpoint::timeout`] 秒，可经 `cancel` 取消。
 ///
 /// # Errors
@@ -87,14 +94,7 @@ pub fn complete(
     mut curl: Command,
     cancel: &Cancel,
 ) -> Result<String, AiError> {
-    let (path, body) = request(endpoint, system, input);
-    let mut config = String::new();
-    option(&mut config, "url", &format!("{}{path}", endpoint.base_url));
-    option(&mut config, "header", "Content-Type: application/json");
-    for (name, value) in headers(endpoint) {
-        option(&mut config, "header", &format!("{name}: {value}"));
-    }
-    option(&mut config, "data-binary", &body.compact());
+    let config = curl_config(endpoint, system, input);
 
     curl.args(["--silent", "--show-error", "--include"])
         .args(["--max-time", &endpoint.timeout.to_string()])
@@ -144,17 +144,46 @@ pub fn complete(
     Ok(text)
 }
 
-/// 返回请求的路径（接在接口地址之后）和正文。
+/// 构造经标准输入传给 `curl` 的请求选项。配置的请求头代替同名（不分大小写）的内置请求头。
+fn curl_config(endpoint: &Endpoint, system: &str, input: &str) -> String {
+    let (path, body) = request(endpoint, system, input);
+    let mut config = String::new();
+    if !endpoint.verify_certificate {
+        config.push_str("insecure\n");
+    }
+    option(&mut config, "url", &format!("{}{path}", endpoint.base_url));
+    let configured = |name: &str| {
+        endpoint
+            .headers
+            .keys()
+            .any(|n| n.eq_ignore_ascii_case(name))
+    };
+    let builtin = [("Content-Type", "application/json".to_owned())]
+        .into_iter()
+        .chain(headers(endpoint))
+        .filter(|(name, _)| !configured(name));
+    let custom = (endpoint.headers.iter()).map(|(name, value)| (name.as_str(), value.clone()));
+    for (name, value) in builtin.chain(custom) {
+        option(&mut config, "header", &format!("{name}: {value}"));
+    }
+    option(&mut config, "data-binary", &body.compact());
+    config
+}
+
+/// 返回请求的路径（接在接口地址之后）和正文；`system` 为空时不带系统指示。
 fn request(endpoint: &Endpoint, system: &str, input: &str) -> (&'static str, Json) {
     let text = |s: &str| Json::String(s.to_owned());
     let model = ("model", text(&endpoint.model));
     let message = |role: &str, content: &str| {
         Json::object([("role", text(role)), ("content", text(content))])
     };
+    let instructed = !system.is_empty();
     match endpoint.protocol {
         AiProtocol::ChatCompletions => {
             // 流式发送：部分服务只接受流式请求；忽略流式选项、按非流式返回的服务另行解析。
-            let messages = Json::Array(vec![message("system", system), message("user", input)]);
+            let system = instructed.then(|| message("system", system));
+            let messages =
+                Json::Array(system.into_iter().chain([message("user", input)]).collect());
             (
                 "/chat/completions",
                 Json::object([model, ("messages", messages), ("stream", Json::Bool(true))]),
@@ -162,30 +191,26 @@ fn request(endpoint: &Endpoint, system: &str, input: &str) -> (&'static str, Jso
         }
         AiProtocol::Responses => {
             // 不要求服务器保存对话：只请求一次，保存的内容只有仓库的改动。
-            let fields = [
-                model,
-                ("instructions", text(system)),
-                ("input", text(input)),
-                ("store", Json::Bool(false)),
-            ];
-            ("/responses", Json::object(fields))
+            let system = instructed.then(|| ("instructions", text(system)));
+            let fields = [model, ("input", text(input)), ("store", Json::Bool(false))];
+            ("/responses", Json::object(fields.into_iter().chain(system)))
         }
         AiProtocol::Messages => {
+            let system = instructed.then(|| ("system", text(system)));
             let fields = [
                 model,
                 ("max_tokens", Json::Number(MAX_TOKENS)),
-                ("system", text(system)),
                 ("messages", Json::Array(vec![message("user", input)])),
             ];
-            ("/messages", Json::object(fields))
+            ("/messages", Json::object(fields.into_iter().chain(system)))
         }
         AiProtocol::Interactions => {
-            let fields = [
-                model,
-                ("system_instruction", text(system)),
-                ("input", text(input)),
-            ];
-            ("/interactions", Json::object(fields))
+            let system = instructed.then(|| ("system_instruction", text(system)));
+            let fields = [model, ("input", text(input))];
+            (
+                "/interactions",
+                Json::object(fields.into_iter().chain(system)),
+            )
         }
     }
 }

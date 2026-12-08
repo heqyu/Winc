@@ -23,12 +23,34 @@ pub fn text_width_label(choice: winc_config::TextWidth) -> &'static str {
     }
 }
 
-/// 返回「分栏预览位置」中选项 `left` 对应的名称。
-pub fn split_preview_position_label(left: bool) -> &'static str {
-    if left {
-        t!("settings-split-preview-position-left")
-    } else {
-        t!("settings-split-preview-position-right")
+/// 返回「分栏预览位置」中选项 `position` 对应的名称。
+pub fn split_preview_position_label(position: winc_config::SplitPosition) -> &'static str {
+    use winc_config::SplitPosition::{Bottom, Left, Right, Top};
+    match position {
+        Right => t!("settings-split-preview-position-right"),
+        Left => t!("settings-split-preview-position-left"),
+        Bottom => t!("settings-split-preview-position-bottom"),
+        Top => t!("settings-split-preview-position-top"),
+    }
+}
+
+/// 返回「大纲位置」设置中选项 `position` 的名字。
+pub fn outline_position_label(position: winc_config::OutlinePosition) -> &'static str {
+    use winc_config::OutlinePosition::{Bottom, Right, Sidebar};
+    match position {
+        Sidebar => t!("settings-outline-position-sidebar"),
+        Bottom => t!("settings-outline-position-bottom"),
+        Right => t!("settings-outline-position-right"),
+    }
+}
+
+/// 返回把大纲移到 `position` 的菜单项的名字。
+pub fn outline_move_label(position: winc_config::OutlinePosition) -> &'static str {
+    use winc_config::OutlinePosition::{Bottom, Right, Sidebar};
+    match position {
+        Sidebar => t!("workspace-outline-move-sidebar"),
+        Bottom => t!("workspace-aux-move-bottom"),
+        Right => t!("workspace-aux-move-right"),
     }
 }
 
@@ -91,6 +113,16 @@ pub fn drop_folder_label(choice: winc_config::FolderDrop) -> &'static str {
     }
 }
 
+/// 返回文件树「排序方式」设置中选项 `choice` 的名字。
+pub fn tree_sort_order_label(choice: winc_config::TreeSortOrder) -> &'static str {
+    use winc_config::TreeSortOrder::{Modified, Name};
+
+    match choice {
+        Name => t!("settings-tree-sort-order-name"),
+        Modified => t!("settings-tree-sort-order-modified"),
+    }
+}
+
 /// 返回打开工作树的方式 `choice` 在设置中显示的名称。
 pub fn open_worktree_label(choice: winc_config::WorktreeOpen) -> &'static str {
     use winc_config::WorktreeOpen::{Ask, CurrentWindow, NewWindow};
@@ -106,6 +138,16 @@ pub fn log_placement_label(choice: winc_config::LogPlacement) -> &'static str {
     match choice {
         winc_config::LogPlacement::Panel => t!("settings-git-log-placement-panel"),
         winc_config::LogPlacement::Editor => t!("settings-git-log-placement-editor"),
+    }
+}
+
+/// 返回启动页面 `choice` 在设置中显示的名称。
+pub fn startup_view_label(choice: winc_config::StartupView) -> &'static str {
+    use winc_config::StartupView::{NewFile, StartPage, Terminal};
+    match choice {
+        StartPage => t!("settings-startup-view-start-page"),
+        NewFile => t!("settings-startup-view-new-file"),
+        Terminal => t!("settings-startup-view-terminal"),
     }
 }
 
@@ -131,9 +173,10 @@ pub fn vim_clipboard_label(choice: winc_config::VimClipboard) -> &'static str {
 
 /// 返回「空白符」设置中选项 `choice` 的名字。
 pub fn whitespace_label(choice: winc_config::RenderWhitespace) -> &'static str {
-    use winc_config::RenderWhitespace::{All, Leading, None, Selection, Trailing};
+    use winc_config::RenderWhitespace::{All, Boundary, Leading, None, Selection, Trailing};
     match choice {
         None => t!("settings-render-whitespace-none"),
+        Boundary => t!("settings-render-whitespace-boundary"),
         Selection => t!("settings-render-whitespace-selection"),
         Leading => t!("settings-render-whitespace-leading"),
         Trailing => t!("settings-render-whitespace-trailing"),
@@ -213,12 +256,18 @@ pub fn vim_key_owner_label(vim: bool) -> &'static str {
 pub(super) fn auto_pair_label(pair: winc_config::AutoPair) -> &'static str {
     use winc_config::AutoPair::*;
     match pair {
-        Parentheses => t!("settings-auto-pair-parentheses"),
-        SquareBrackets => t!("settings-auto-pair-square-brackets"),
-        Braces => t!("settings-auto-pair-braces"),
-        DoubleQuotes => t!("settings-auto-pair-double-quotes"),
-        SingleQuotes => t!("settings-auto-pair-single-quotes"),
-        Backticks => t!("settings-auto-pair-backticks"),
+        Brackets => t!("settings-auto-pair-brackets"),
+        Quotes => t!("settings-auto-pair-quotes"),
         Cjk => t!("settings-auto-pair-cjk"),
+    }
+}
+
+/// 返回自动配对字符组的说明。
+pub(super) fn auto_pair_desc(pair: winc_config::AutoPair) -> &'static str {
+    use winc_config::AutoPair::*;
+    match pair {
+        Brackets => t!("settings-auto-pair-brackets-desc"),
+        Quotes => t!("settings-auto-pair-quotes-desc"),
+        Cjk => t!("settings-auto-pair-cjk-desc"),
     }
 }

@@ -69,6 +69,12 @@ impl App {
     /// 处理顺序：取消文件树拖动、关闭「⋯」菜单、设置浮层（模态）、键位表中的快捷键，
     /// 最后按焦点分发。
     pub(in crate::app) fn on_key(&mut self, event: &KeyEvent) {
+        self.key_pressed(event);
+        self.settle_tree();
+    }
+
+    /// [`Self::on_key`] 中按键本身的处理。
+    fn key_pressed(&mut self, event: &KeyEvent) {
         self.track_tap(event);
         if event.state != ElementState::Pressed {
             return;
@@ -76,9 +82,7 @@ impl App {
         if self.lsp_tip_key(event) {
             return;
         }
-        self.dismiss_lsp_tooltip();
-        // 按键后不再显示格式工具栏，鼠标重新选中时再显示。
-        self.preview.markdown.toolbar = None;
+        self.dismiss_hover_card();
 
         let m = self.pointer.modifiers;
         let cmd = if cfg!(target_os = "macos") {
@@ -86,10 +90,16 @@ impl App {
         } else {
             m.control_key()
         };
-        let base = match event.key_without_modifiers() {
-            Key::Character(s) => s.to_lowercase(),
-            _ => String::new(),
-        };
+        let base = self.key_base(event);
+        let stroke = self.stroke_of(
+            &event.logical_key,
+            &base,
+            event.physical_key,
+            event.location,
+        );
+        if !self.keeps_selection_toolbar(&event.logical_key, stroke) {
+            self.preview.markdown.toolbar = None;
+        }
 
         self.reset_blink();
         self.request_redraw();
@@ -139,6 +149,14 @@ impl App {
         }
         // 新建工作树对话框也是模态窗口。
         if self.overlays.form_dialog.is_some() {
+            if self.picker_chooses_form_base() {
+                if cmd && base == "v" {
+                    self.paste();
+                } else {
+                    self.on_key_picker(event, &base, cmd);
+                }
+                return;
+            }
             self.on_key_dialog(event, &base, cmd);
             return;
         }
@@ -170,12 +188,6 @@ impl App {
 
         // 快捷键都定义在键位表中，先查表；不是快捷键的按键（打字、方向键、回车）再交给
         // 焦点所在的部件。
-        let stroke = self.stroke_of(
-            &event.logical_key,
-            &base,
-            event.physical_key,
-            event.location,
-        );
         if let Some(stroke) = stroke
             && self.on_shortcut(stroke)
         {
@@ -200,6 +212,7 @@ impl App {
             | Focus::SettingsSearch
             | Focus::Dialog => {}
             Focus::Tree => self.on_key_tree(&event.logical_key),
+            Focus::TreeFilter => self.on_key_tree_filter(event, &base, cmd),
             Focus::GlobalQuery
             | Focus::GlobalReplace
             | Focus::GlobalInclude
@@ -208,11 +221,11 @@ impl App {
             Focus::CommitMessage => self.on_key_commit_message(event, &base, cmd),
             Focus::CommitList => self.on_key_commit_list(event),
             Focus::Outline => self.outline_key(&event.logical_key),
-            Focus::LogFilter => self.on_key_log_filter(event, &base, cmd),
+            Focus::LogFilter | Focus::LogBranchSearch => self.on_key_log_field(event, &base, cmd),
             Focus::GitPanel if self.log_active() => self.log_key(&event.logical_key),
             Focus::GitPanel => {}
             Focus::Terminal => self.on_key_terminal(event),
-            // 这两个输入框使用终端的键位表，Windows、Linux 的 Ctrl+V 不在表中，在此处理。
+            // 这两个输入框使用终端的键位表，Linux 的 Ctrl+V 留给终端中的程序、不在表中，在此处理。
             Focus::TerminalFind | Focus::TerminalRename if cmd && base == "v" => self.paste(),
             Focus::TerminalFind => self.on_key_terminal_find(event, &base, cmd),
             Focus::TerminalRename => self.on_key_terminal_rename(event, &base, cmd),
@@ -225,10 +238,7 @@ impl App {
     /// 先于其他按键处理交给语言提示卡片的按键 `event`，返回是否已处理，见
     /// [`Self::lsp_card_stroke`]。
     fn lsp_tip_key(&mut self, event: &KeyEvent) -> bool {
-        let base = match event.key_without_modifiers() {
-            Key::Character(s) => s.to_lowercase(),
-            _ => String::new(),
-        };
+        let base = self.key_base(event);
         let stroke = self.stroke_of(
             &event.logical_key,
             &base,
@@ -261,7 +271,7 @@ impl App {
             self.clear_lsp_tip_selection();
         }
         if matches!(key, Key::Named(NamedKey::Escape)) {
-            self.dismiss_lsp_tooltip();
+            self.dismiss_hover_card();
             self.dismiss_lsp_hover();
         }
         false
@@ -286,6 +296,13 @@ impl App {
             focus if focus.in_panel() => Context::Panel,
             _ => Context::Other,
         }
+    }
+
+    /// 按键 `event` 不含修饰键时输入的字符，快捷键和输入框里的组合键（Ctrl+V 等）按它识别；
+    /// 非拉丁字母的键盘上按住修饰键时换成美式键盘上的字符，见 [`keymap::base_of`]。
+    pub(in crate::app) fn key_base(&self, event: &KeyEvent) -> String {
+        let plain = event.key_without_modifiers();
+        keymap::base_of(&plain, event.physical_key, self.pointer.modifiers)
     }
 
     /// 将一次按键转换为 [`Stroke`]，参数含义见 [`Stroke::from_event`]。
@@ -402,7 +419,7 @@ impl App {
         // 在提交列表里点文件后焦点留在列表上，差异显示在编辑区：在差异里导航的快捷键也要生效，焦点
         // 不移动，上下键仍然在列表里选文件。
         if self.focus == Focus::CommitList
-            && self.diff_active()
+            && (self.diff_active() || self.combined_active())
             && let Lookup::Run(actions) = keymap::lookup(&table, stroke, None, Context::Editor)
             && let Some(&action) = actions.iter().find(|a| a.navigates_diff())
         {
@@ -434,12 +451,11 @@ impl App {
 
     /// 返回按键触发 `action` 时实际执行的命令。
     ///
-    /// macOS 上没有打开的标签时，「关闭标签页」的快捷键改为关闭窗口：关掉最后一个标签后再按
-    /// 一次 `⌘W` 关闭窗口。只对按键生效，在命令面板里选「关闭标签页」不会关闭窗口。焦点在 Git
-    /// 面板中时关闭的是面板中的日志。
+    /// 没有打开的标签时（开始页），「关闭标签页」的快捷键改为关闭窗口：关掉最后一个标签后再按
+    /// 一次 `⌘W`（其他平台为 `Ctrl+W`）关闭窗口，关的是最后一个窗口时按平台的规则退出。只对按键
+    /// 生效，在命令面板里选「关闭标签页」不会关闭窗口。焦点在 Git 面板中时关闭的是面板中的日志。
     pub(in crate::app) fn keyboard_action(&self, action: Action) -> Action {
-        if cfg!(target_os = "macos")
-            && action == Action::CloseTab
+        if action == Action::CloseTab
             && self.editor.documents.is_empty()
             && !self.git_panel_focused()
         {
@@ -604,6 +620,9 @@ impl App {
     fn on_key_search(&mut self, event: &KeyEvent, base: &str, cmd: bool) {
         let shift = self.pointer.modifiers.shift_key();
         let replacing = self.focus == Focus::Replace;
+        if self.vim_find_key(&event.logical_key, replacing) {
+            return;
+        }
 
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => self.close_search(),
@@ -654,7 +673,7 @@ impl App {
     fn on_key_search_dialog(&mut self, event: &KeyEvent, base: &str, cmd: bool) {
         let selected = self.search_dialog.selected;
         match &event.logical_key {
-            Key::Named(NamedKey::Escape) => self.close_search_dialog(),
+            Key::Named(NamedKey::Escape) => self.search_dialog_escape(),
             Key::Named(NamedKey::Enter) if cmd => self.dock_search_results(),
             Key::Named(NamedKey::Enter) => self.search_dialog_accept(),
             Key::Named(NamedKey::ArrowDown) => self.search_dialog_select(selected + 1),
@@ -685,13 +704,20 @@ impl App {
         }
     }
 
-    /// 处理底部面板「搜索」标签中的按键：`↑` `↓` `PageUp` `PageDown` 移动选中项，回车打开，
-    /// `Esc` 回到编辑区。
+    /// 处理辅助栏的「搜索」标签中的按键：`Esc` 回到编辑区，其余见 [`App::search_list_key`]。
     fn on_key_search_dock(&mut self, key: &Key) {
+        match key {
+            Key::Named(NamedKey::Escape) => self.focus = Focus::Editor,
+            key => self.search_list_key(key),
+        }
+    }
+
+    /// 处理查找结果列表（辅助栏，或 Vim 普通模式中的对话框）中的按键：`↑` `↓` `PageUp`
+    /// `PageDown` 移动选中项，`Home` `End` 选中第一条、最后一条，回车打开。
+    pub(in crate::app) fn search_list_key(&mut self, key: &Key) {
         let selected = self.search_dialog.selected;
         let page = self.search_dialog_page();
         match key {
-            Key::Named(NamedKey::Escape) => self.focus = Focus::Editor,
             Key::Named(NamedKey::Enter) => self.search_dialog_accept(),
             Key::Named(NamedKey::ArrowDown) => self.search_dialog_select(selected + 1),
             Key::Named(NamedKey::ArrowUp) => self.search_dialog_select(selected.saturating_sub(1)),
@@ -699,6 +725,8 @@ impl App {
             Key::Named(NamedKey::PageUp) => {
                 self.search_dialog_select(selected.saturating_sub(page))
             }
+            Key::Named(NamedKey::Home) => self.search_dialog_select(0),
+            Key::Named(NamedKey::End) => self.search_dialog_select(usize::MAX),
             _ => {}
         }
     }
@@ -1070,6 +1098,11 @@ impl App {
                 }
                 return;
             }
+            // 位置浮窗中 `⌘↩` 把列出的条目放进辅助栏，与在文件中查找的对话框相同。
+            Key::Named(NamedKey::Enter) if cmd && self.overlays.picker.places.is_some() => {
+                self.pin_places();
+                return;
+            }
             Key::Named(NamedKey::Enter) => {
                 self.picker_accept();
                 return;
@@ -1361,6 +1394,11 @@ impl App {
             }
             Key::Named(NamedKey::Escape) if ws.multi_selected() => {
                 ws.select(Some(selected));
+                self.end_tree_visual();
+            }
+            Key::Named(NamedKey::Escape) if self.panels.tree.filter.is_some() => {
+                self.close_tree_filter();
+                return;
             }
             Key::Named(NamedKey::Escape) => {
                 if self.editor.active.is_some() {

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::NoticeKind;
+use crate::app::terminal::python::TermPython;
 
 impl App {
     /// 竖向终端列表的区域，包含新建入口和终端条目；分栏时是正在用的一栏的。
@@ -109,7 +110,7 @@ impl App {
         let Some((first, cut)) = self.terminal.tab().map(TermTab::viewport) else {
             return (0, top);
         };
-        let scale = (self.frame.renderer.as_ref()).map_or(1.0, cpui_render::Renderer::scale);
+        let scale = (self.frame.renderer.as_ref()).map_or(1.0, |renderer| renderer.scale());
         let y = top - cut * self.fonts.terminal_line_height;
         (first, (y * scale).round() / scale)
     }
@@ -237,6 +238,7 @@ impl App {
         t.find = None;
         t.errors = None;
         t.link = None;
+        t.pointed = None;
         t.requests.clear();
         t.resize_due = None;
         if self.focus == Focus::TerminalFind {
@@ -295,6 +297,10 @@ impl App {
     pub(in crate::app) fn restart_terminal_tab(&mut self) {
         // 正在改的名字先定下来：重开以后标签换了编号，输入框找不到它了。
         self.finish_terminal_rename(true);
+        // 重开以后标签换了编号，原来的诊断没有归属。
+        if self.terminal.crashed {
+            self.clear_run_problems();
+        }
         let t = &mut self.terminal;
         if t.crashed {
             t.crashed = false;
@@ -321,6 +327,8 @@ impl App {
             t.want_active = Some(active);
             t.want_names = wanted.iter().map(|tab| tab.name.clone()).collect();
             t.want_shells = wanted.iter().map(|tab| tab.shell.clone()).collect();
+            // 辅助进程意外退出时没来得及保存：重开的终端另起文件名，不写回旧的输出。
+            t.want_outputs.clear();
             t.want_into.clear();
             t.want_editor.clear();
             t.want_groups = if t.groups.is_empty() {
@@ -374,6 +382,7 @@ impl App {
     ///
     /// 保留面板高度和检测到的 shell；后者与面板无关，设置中的「默认 Shell」菜单仍需列出。
     pub(crate) fn stop_terminal(&mut self) {
+        self.clear_run_problems();
         let documents: Vec<_> = self
             .terminal
             .groups
@@ -547,6 +556,8 @@ impl App {
         });
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let prompt = self.config.terminal_prompt != Some(false);
+        let git_editor = self.config.terminal_git_editor == Some(true);
+        let outputs_dir = self.terminal_outputs_dir();
         let t = &mut self.terminal;
         // 先拿出来：建标签时要改各栏，最后放回去。
         let Some(owned) = t.client.take() else {
@@ -561,6 +572,7 @@ impl App {
             let intos = std::mem::take(&mut t.want_into);
             let editors = std::mem::take(&mut t.want_editor);
             let columns = std::mem::take(&mut t.want_groups);
+            let outputs = std::mem::take(&mut t.want_outputs);
             // 等着送的输入给建好以后要看的那个标签：新建的（排在最后），或者重开时原来看的那个。
             let target = t
                 .want_active
@@ -586,9 +598,12 @@ impl App {
                     true => shell.clone(),
                     false => None,
                 };
-                let python = python.get(i).copied().unwrap_or(false);
+                let python = python.get(i).cloned().unwrap_or(TermPython::Off);
                 let integrated = match &integration {
-                    Some(_) => Integration::On { prompt, python },
+                    Some(_) => Integration::On {
+                        prompt,
+                        python: python != TermPython::Off,
+                    },
                     None => Integration::Off,
                 };
                 let shell = chosen.as_deref().or(shell.as_deref());
@@ -604,17 +619,26 @@ impl App {
                     .flatten()
                     .map_or(size, |(_, size)| size);
                 let launch = launch(shell, dir.clone(), cfg!(windows), integrated);
+                let output = outputs_dir.as_deref().map(|outputs_dir| {
+                    let saved = outputs.get(i).filter(|name| !name.is_empty());
+                    output::start_output(outputs_dir, saved.map(String::as_str))
+                });
+                let (output, replay, record) = output.map_or((None, Vec::new(), None), |o| {
+                    (Some(o.name), o.replay, Some(o.record))
+                });
                 client.send(&ToHelper::Spawn {
                     tab: id,
                     program: launch.program,
                     args: launch.args,
                     login: launch.login,
                     cwd: launch.cwd,
-                    env: environment(prompt, python),
+                    env: environment(prompt, &python, git_editor),
                     scrollback,
                     size,
                     integration: integration.clone(),
                     banner: Vec::new(),
+                    replay,
+                    record,
                 });
                 if t.tab_count() == target
                     && let Some(bytes) = t.pending_input.take()
@@ -629,6 +653,7 @@ impl App {
                 tab.slack = slack;
                 tab.name = names.get(i).cloned().unwrap_or_default();
                 tab.shell = chosen;
+                tab.output = output;
                 tab.remote_target = host;
                 // shell 报告当前目录之前先记下启动目录：此时重启标签或保存现场仍回到这里，
                 // 远端的终端不会因目录为空而换成本机的 shell。
@@ -696,11 +721,13 @@ impl App {
                     size,
                     integration: None,
                     banner: start.banner,
+                    replay: Vec::new(),
+                    record: None,
                 });
                 let mut tab = TermTab::new(id, size);
                 tab.slack = slack;
-                tab.name.clone_from(&start.config.name);
-                tab.run = Some(start.config);
+                tab.name = start.label;
+                tab.run = Some(start.entry);
                 t.place_tab(group, tab, None);
                 t.focus_sent = false;
                 replaced.extend(start.replaces.map(|old| (id, old)));
@@ -744,104 +771,11 @@ impl App {
         })
     }
 
-    fn terminal_cwd(&self) -> Vec<u8> {
+    pub(super) fn terminal_cwd(&self) -> Vec<u8> {
         self.editor
             .root()
             .map(|root| os_bytes(root.as_os_str()))
             .unwrap_or_default()
-    }
-
-    /// 返回各个待建标签是否加载启动目录中的 Python 环境；有环境尚未询问过时弹出提示并返回
-    /// `None`，回答之后再建。
-    ///
-    /// 环境里的程序排在 `PATH` 最前，会先于系统中的同名命令运行，因此每个环境只在用户同意后加载；
-    /// 回答按环境的目录记录（见 [`App::answered_python_environment`]）。没有窗口（测试）时无法
-    /// 询问，按同意处理。
-    pub(in crate::app) fn python_choices(&mut self) -> Option<Vec<bool>> {
-        let count = self.terminal.want.len();
-        if self.config.terminal_shell_integration == Some(false) {
-            return Some(vec![false; count]);
-        }
-        if self.terminal.python_asking.is_some() {
-            return None;
-        }
-        let root = self.terminal_cwd();
-        let mut choices = Vec::with_capacity(count);
-        for want in &self.terminal.want {
-            let dir = bytes_path(if want.is_empty() { &root } else { want });
-            // 没有打开目录时终端从用户的家目录启动，那里的环境是用户自己的，不询问。
-            if dir.as_os_str().is_empty() {
-                choices.push(true);
-                continue;
-            }
-            let candidates = [".venv", "venv"].map(|name| dir.join(name));
-            // 远端的目录不能在界面线程上查询：按文件树上看得到的目录判断，看不到时不加载，
-            // 不会在没有询问的情况下加载远端的环境。
-            let venv = if winc_backend::is_remote(&dir) {
-                let listed = |venv: &PathBuf| self.known_folder(venv) == Some(true);
-                match candidates.into_iter().find(listed) {
-                    Some(venv) => Some(venv),
-                    None => {
-                        choices.push(false);
-                        continue;
-                    }
-                }
-            } else {
-                let found = |venv: &PathBuf| winc_backend::fs::is_file(venv.join("pyvenv.cfg"));
-                candidates.into_iter().find(found)
-            };
-            let Some(venv) = venv else {
-                choices.push(true);
-                continue;
-            };
-            // 只有同意被长期记录（记为 1）；拒绝只在本次运行中有效，不会永久关闭这个环境的加载。
-            if self.terminal.python_declined.contains(&venv) {
-                choices.push(false);
-            } else if self.state.trusted_repo(&venv) == Some(1) || self.window.handle.is_none() {
-                choices.push(true);
-            } else {
-                self.ask_python_environment(venv);
-                return None;
-            }
-        }
-        Some(choices)
-    }
-
-    /// 询问是否为终端加载 Python 环境 `venv`。
-    fn ask_python_environment(&mut self, venv: PathBuf) {
-        let message = winc_i18n::t!("terminal-python-confirm");
-        let path = venv.display().to_string();
-        let detail = winc_i18n::t!("terminal-python-confirm-detail", path = path);
-        use crate::app::lifecycle::alert::AlertButton;
-        let buttons = vec![
-            AlertButton::new(winc_i18n::t!("terminal-python-confirm-action")),
-            AlertButton::cancel(winc_i18n::t!("terminal-python-confirm-decline")),
-        ];
-        let asked = venv.clone();
-        let shown = self.show_alert(message, &detail, buttons, None, move |index, _| {
-            Some(UserEvent::PythonEnvironment(asked.clone(), index == 0))
-        });
-        // 提示框暂时无法弹出（已有别的提示框）时不记录，下一次排版再问。
-        if shown {
-            self.terminal.python_asking = Some(venv);
-        }
-    }
-
-    /// 提示框中回答了是否加载 Python 环境 `venv`，然后建等着的标签。
-    ///
-    /// 同意长期记录，同一个环境不再询问；拒绝只记到本次运行结束。
-    pub(crate) fn answered_python_environment(&mut self, venv: PathBuf, load: bool) {
-        if load {
-            self.terminal
-                .python_declined
-                .retain(|declined| *declined != venv);
-            self.update_state(move |state| state.trust_repo(&venv, 1));
-        } else if !self.terminal.python_declined.contains(&venv) {
-            self.terminal.python_declined.push(venv);
-        }
-        self.terminal.python_asking = None;
-        self.relayout();
-        self.request_redraw();
     }
 
     /// 读线程叫醒了事件循环：把收到的消息取完。
@@ -960,6 +894,7 @@ impl App {
                             self.terminal_errors_loaded(id, from, lines);
                         }
                     }
+                    Request::Problems => self.run_output_arrived(id, lines),
                     Request::View | Request::Copy => {
                         if let Some(tab) = t.by_id(id) {
                             tab.store_history(start, lines);
@@ -1007,6 +942,7 @@ impl App {
                     }
                 }
                 Event::Bell => self.terminal_alert(id, None),
+                Event::Status(status) => self.terminal_status(id, status),
                 Event::Notify { title, body } => {
                     let message = match (title.is_empty(), body.is_empty()) {
                         (false, false) => {
@@ -1393,18 +1329,46 @@ fn terminal_ssh_args(at: &winc_backend::Location) -> Vec<String> {
     args
 }
 
-/// 返回给终端的环境变量；`prompt`、`python` 为假时分别加上 `WINC_PROMPT=0`、`WINC_PYTHON=0`，
-/// 集成脚本据此不替换默认提示符、不加载启动目录中的 Python 环境。
-pub(super) fn environment(prompt: bool, python: bool) -> Vec<(Vec<u8>, Vec<u8>)> {
+/// 内置终端中指明开出它的应用的变量：值是该应用监听的地址，带着它运行的 `winc --wait` 在该
+/// 应用里打开文件。
+pub(crate) const TERMINAL_ENV: &str = "WINC_TERMINAL";
+
+/// 返回给终端的环境变量；`prompt` 为假时加上 `WINC_PROMPT=0`，`python` 不加载环境时加上
+/// `WINC_PYTHON=0`，加载用户选择的环境时用 `WINC_PYTHON_ENV` 写明环境的目录；集成脚本据此决定
+/// 是否替换默认提示符、加载哪个 Python 环境。`git_editor` 为真时 `GIT_EDITOR` 指向本应用。
+pub(super) fn environment(
+    prompt: bool,
+    python: &TermPython,
+    git_editor: bool,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let ours = [
+        "WINC_PROMPT",
+        "WINC_PYTHON",
+        "WINC_PYTHON_ENV",
+        TERMINAL_ENV,
+    ];
+    let editor = git_editor.then(editor_command).flatten();
     let mut env: Vec<_> = std::env::vars_os()
-        .filter(|(k, _)| k != "WINC_PROMPT" && k != "WINC_PYTHON")
+        .filter(|(k, _)| !ours.iter().any(|name| k == name))
+        .filter(|(k, _)| editor.is_none() || k != "GIT_EDITOR")
         .map(|(k, v)| (os_bytes(&k), os_bytes(&v)))
         .collect();
+    if let Some(address) = crate::instance::own_address() {
+        let address = os_bytes(address.as_os_str());
+        env.push((TERMINAL_ENV.as_bytes().to_vec(), address));
+    }
+    if let Some(editor) = editor {
+        env.push((b"GIT_EDITOR".to_vec(), editor.into_bytes()));
+    }
     if !prompt {
         env.push((b"WINC_PROMPT".to_vec(), b"0".to_vec()));
     }
-    if !python {
-        env.push((b"WINC_PYTHON".to_vec(), b"0".to_vec()));
+    match python {
+        TermPython::Off => env.push((b"WINC_PYTHON".to_vec(), b"0".to_vec())),
+        TermPython::Found => {}
+        TermPython::Chosen(root) => {
+            env.push((b"WINC_PYTHON_ENV".to_vec(), os_bytes(root.as_os_str())));
+        }
     }
     // 从图形界面启动时没有区域设置：按系统的首选语言补上 `LANG`。系统没有对应的区域数据时
     // 不补，由辅助进程只声明字符编码。
@@ -1420,6 +1384,17 @@ pub(super) fn environment(prompt: bool, python: bool) -> Vec<(Vec<u8>, Vec<u8>)>
         env.push((b"LANG".to_vec(), format!("{name}.UTF-8").into_bytes()));
     }
     env
+}
+
+/// 返回让 `git` 在本应用中编辑文件的命令；取不到本程序的路径时返回 `None`。
+fn editor_command() -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    // `git` 经 shell 运行编辑器：Windows 上改用正斜杠，再按 shell 的写法引用。
+    let program = match cfg!(windows) {
+        true => PathBuf::from(program.to_str()?.replace('\\', "/")),
+        false => program,
+    };
+    Some(format!("{} --wait", super::editor::shell_quote(&program)))
 }
 
 /// 路径、环境变量按原样的字节传给辅助进程（它们不一定是 UTF-8）。

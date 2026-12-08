@@ -168,6 +168,11 @@ impl Card {
     }
 }
 
+/// 把未加缓动的进度 `t`（0 到 1）换算为三次缓出（先快后慢）的进度。
+pub(super) fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
 /// 一段动画的时钟：从开始起经过 `duration` 结束，进度按三次缓出（先快后慢）计算。
 #[derive(Debug, Clone, Copy)]
 pub struct Clock {
@@ -208,7 +213,7 @@ impl Clock {
 
     /// 返回应用缓出曲线之后的进度：0 表示刚开始，1 表示已结束。
     pub fn progress(&self) -> f32 {
-        1.0 - (1.0 - self.linear()).powi(3)
+        ease_out(self.linear())
     }
 
     /// 返回未加缓动的进度（经过的时间占时长的比例）：0 表示刚开始，1 表示已结束。
@@ -628,8 +633,6 @@ impl App {
 }
 
 mod caret;
-#[cfg(test)]
-pub(in crate::app) use caret::CARET_MOVE;
 pub(crate) use caret::CaretTarget;
 
 mod presence;
@@ -682,14 +685,16 @@ impl App {
         self.overlays.tooltip.shown && self.tooltip_opacity() < 1.0
     }
 
-    /// 立即关闭诊断提示，避免跳转或滚动后在鼠标下重新显示。
-    pub(in crate::app) fn dismiss_lsp_tooltip(&mut self) {
+    /// 立即关闭诊断卡片和行尾追溯卡片：按键、点击、跳转或滚动后不在鼠标下继续显示。
+    pub(in crate::app) fn dismiss_hover_card(&mut self) {
+        let diagnostic = matches!(self.pointer.hover, Hover::LspDiagnostic(_));
+        let blame = matches!(self.pointer.hover, Hover::InlineBlame(_));
         let tip = &mut self.overlays.tooltip;
-        if matches!(self.pointer.hover, Hover::LspDiagnostic(_)) && tip.since.take().is_some() {
+        if (diagnostic || blame) && tip.since.take().is_some() {
             tip.last.take();
             tip.leaving = None;
             tip.shown = false;
-            tip.lsp_dismissed = true;
+            tip.lsp_dismissed |= diagnostic;
             self.request_redraw();
         }
     }
@@ -697,7 +702,11 @@ impl App {
     /// 悬停的目标变了：正显示着的提示开始淡出。
     pub(super) fn leave_tooltip(&mut self) {
         let last = self.overlays.tooltip.last.take();
-        if matches!(self.pointer.hover, Hover::LspDiagnostic(_)) {
+        // 诊断卡片和追溯卡片带着按钮与代码，直接消失，不按普通提示淡出。
+        if matches!(
+            self.pointer.hover,
+            Hover::LspDiagnostic(_) | Hover::InlineBlame(_)
+        ) {
             return;
         }
         if let (true, Some((rect, label, place))) = (self.overlays.tooltip.shown, last) {

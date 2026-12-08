@@ -1,11 +1,16 @@
 //! 悬停提示：停留满 `TOOLTIP_DELAY` 后淡入，按目标放在按钮下方、旁边或从鼠标处开始。
 
+mod blame;
+
+use std::borrow::Cow;
+
 use super::popover::{EDGE, PAD_X, RULE_GAP, edge_above, edge_below, pad_y, rule_y, text_box};
 use super::popup_menu::SEPARATOR_INSET;
 use super::*;
+use crate::app::git::blame::BlameCardHit;
 use crate::app::lsp::hover::{HoverLine, TipKey, TipLayout, TipRow};
 use crate::app::lsp::tip::{TextMap, TipCard, TipHit, TipSection, TipSource, TipSpan};
-use crate::app::{CommitTarget, HistoryTarget};
+use crate::app::{COMMIT_ROW, CommitTarget, HistoryTarget, ResultRow};
 
 /// 绘制按钮的悬停提示。
 ///
@@ -76,27 +81,107 @@ pub(super) fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
         .or_else(|| git_tip(app))
         .or_else(|| button_tip(app))
         .or_else(|| link_tip(app))
-        .or_else(|| log_tip(app));
+        .or_else(|| log_tip(app))
+        .or_else(|| app.hits.name_tip.clone())
+        .or_else(|| tree_tip(app));
     let Some((button, label)) = tip else {
         return;
     };
     use crate::app::animation::TipPlace;
     use crate::app::git::log::LogTarget;
     let place = match app.pointer.hover {
-        Hover::RulerChange(_) => TipPlace::Beside,
+        Hover::RulerChange(_) | Hover::MarkdownInsert(..) => TipPlace::Beside,
         // 列表的一行：提示从开始悬停时鼠标的位置开始。
-        Hover::Log(LogTarget::Row(_) | LogTarget::BranchRow(_) | LogTarget::File(_)) => {
+        Hover::Log(LogTarget::Row(_) | LogTarget::BranchRow(_) | LogTarget::File(_))
+        | Hover::TreeRow(_)
+        | Hover::Result(_)
+        | Hover::Commit(CommitTarget::File(_) | CommitTarget::Dir(_) | CommitTarget::Sticky(..)) => {
             TipPlace::Pointer
         }
         _ => TipPlace::Below,
     };
-    let button = match place {
-        TipPlace::Pointer => Rect::new(app.overlays.tooltip.pointer_x, button.y, 0.0, button.h),
-        _ => button,
+    let blame = match app.pointer.hover {
+        Hover::InlineBlame(line) => Some(line),
+        _ => None,
     };
-    let tip = (button, label.as_str(), place);
-    draw_tip(app, frame, tip, app.tooltip_opacity());
+    // 追溯卡片与标注左对齐：指针从标注向下（上）移就能进入卡片。
+    let (button, place) = match (blame, place) {
+        (Some(_), _) => (button, TipPlace::Pointer),
+        (None, TipPlace::Pointer) => (
+            Rect::new(app.overlays.tooltip.pointer_x, button.y, 0.0, button.h),
+            place,
+        ),
+        (None, _) => (button, place),
+    };
+    let preview = blame.map(|line| app.inline_blame_preview(line));
+    let (card, open) = frame.with_opacity(app.tooltip_opacity(), |frame| {
+        draw_tip_card(app, frame, button, &label, place, preview)
+    });
+    if let (Some(line), Some(open)) = (blame, open) {
+        let (top, bottom) = match card.y >= button.bottom() {
+            true => (button.bottom(), card.y),
+            false => (card.bottom(), button.y),
+        };
+        let left = card.x.min(button.x);
+        let right = card.right().max(button.right());
+        app.hits.blame_card = Some(BlameCardHit {
+            line,
+            card,
+            bridge: Rect::new(left, top, right - left, (bottom - top).max(0.0)),
+            open,
+        });
+    }
     *app.overlays.tooltip.last.borrow_mut() = Some((button, label, place));
+}
+
+/// 用提示框显示长名称时，把本帧本应展开全名的行改记为提示，不再展开。
+///
+/// 合并显示的目录和拖动文件时的文件树照常展开：展开后才点得到、放得进其中各级。
+pub(super) fn keep_long_names_in_place(app: &mut App, frame: &mut Frame<'_>) {
+    if !app.long_names_in_tooltip() {
+        return;
+    }
+    let mut tip = None;
+    if let Some(index) = app.overflow_candidate()
+        && app.tree_dragging().is_none()
+        && let Some(ws) = &app.editor.workspace
+        && let Some(entry) = ws.rows().get(index)
+        && entry.chain().is_empty()
+    {
+        let row = workspace::sidebar::overflow_row(app, index);
+        if workspace::sidebar::tree_name_cut(app, frame, entry, row) {
+            let mut text = (app.relative_path(&entry.path)).unwrap_or_else(|| entry.name.clone());
+            if let Some(details) = app.tree_details_of(index) {
+                text = format!("{text}\n{details}");
+            }
+            tip = Some((row, text));
+        }
+        app.panels.tree.overflow = None;
+    }
+    if let Some(overflow) = app.panels.global.overflow.take()
+        && let Some(&ResultRow::File(f)) = app.panels.global.rows().get(overflow.index)
+        && let Some(file) = app.panels.global.engine.results.get(f)
+    {
+        let row = app.result_row_rect(overflow.index);
+        tip = Some((row, file.relative.clone()));
+    }
+    if let Some(overflow) = app.git.commit.overflow.take()
+        && let Some(path) = app.commit_row_path(overflow.row)
+    {
+        let list = app.commit_parts().list;
+        let row = Rect::new(list.x + 8.0, overflow.y, list.w - 16.0, COMMIT_ROW);
+        tip = Some((row, path));
+    }
+    app.hits.name_tip = tip;
+}
+
+/// 返回鼠标所在的文件树中文件的详情（设置 `tree.showDetails` 打开时）：对着这一行，文字是大小和
+/// 修改时间。
+fn tree_tip(app: &App) -> Option<(Rect, String)> {
+    let Hover::TreeRow(index) = app.pointer.hover else {
+        return None;
+    };
+    Some((app.hits.tree_hovered?, app.tree_details_of(index)?))
 }
 
 /// 返回鼠标所在按钮（查找条、文件树、侧栏、预览切换、格式工具栏等）的提示：对着的范围和文字；
@@ -169,13 +254,36 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
                 crate::layout::with_key(tool.label(), Some(tool.action())),
             )
         }
+        // Markdown 预览拖动把手上下方的插入块按钮：提示在上方或下方插入块。
+        Hover::MarkdownInsert(element, side) => {
+            let rect = app.preview.markdown.insert_rect(app, element, side)?;
+            let label = match side {
+                crate::app::preview::markdown::drag::InsertSide::Above => {
+                    t!("preview-markdown-insert-above")
+                }
+                crate::app::preview::markdown::drag::InsertSide::Below => {
+                    t!("preview-markdown-insert-below")
+                }
+            };
+            (rect, label.to_owned())
+        }
         _ => return None,
     })
 }
 
-/// 返回鼠标所在的 Markdown 预览中链接的提示；鼠标不在链接上时为 `None`。
+/// 返回鼠标所在的链接（Markdown 预览、终端）的提示；鼠标不在链接上时为 `None`。
 fn link_tip(app: &App) -> Option<(Rect, String)> {
+    let key = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    };
     Some(match app.pointer.hover {
+        Hover::TerminalLink(..) => {
+            let (anchor, target) = app.terminal_link_tip()?;
+            let hint = t!("preview-markdown-link-hint", key = key);
+            (anchor, format!("{target}\n{hint}"))
+        }
         // Markdown 预览中的链接：提示地址，脚注的编号提示脚注的内容；可编辑的预览中另起一行
         // 说明怎样打开。
         Hover::MarkdownLink(i) | Hover::MarkdownLinkText(i) if !app.markdown_link_is_control(i) => {
@@ -191,11 +299,6 @@ fn link_tip(app: &App) -> Option<(Rect, String)> {
             let text = match app.preview.markdown.links.get(url) {
                 Some(broken) => format!("{text}\n{}", broken.reason()),
                 None => text,
-            };
-            let key = if cfg!(target_os = "macos") {
-                "⌘"
-            } else {
-                "Ctrl"
             };
             match app.pointer.hover {
                 Hover::MarkdownLinkText(_) => {
@@ -286,6 +389,15 @@ fn log_tip(app: &App) -> Option<(Rect, String)> {
                 _ => return None,
             }
         }
+        Hover::Log(target @ crate::app::git::log::LogTarget::CompareSwap) => {
+            let hit = app.hits.log.iter().find(|(_, t)| *t == target)?;
+            (hit.0, t!("git-compare-swap").to_owned())
+        }
+        // 日志详情里改动的文件一行右端的「全部折叠」「全部展开」。
+        Hover::Log(target @ crate::app::git::log::LogTarget::FilesFoldAll) => {
+            let hit = app.hits.log.iter().find(|(_, t)| *t == target)?;
+            (hit.0, fold_all_tip(&app.log_file_layout()))
+        }
         // 日志列表中延伸到右端仍放不下的提交说明：提示整句。
         Hover::Log(crate::app::git::log::LogTarget::Row(i)) if app.git.log.clipped == Some(i) => {
             let hit = app
@@ -360,7 +472,7 @@ fn draw_tip(
 ) {
     let (button, label, place) = tip;
     frame.with_opacity(opacity, |frame| {
-        draw_tip_card(app, frame, button, label, place)
+        draw_tip_card(app, frame, button, label, place, None);
     });
 }
 
@@ -371,7 +483,8 @@ fn draw_tip_card(
     button: Rect,
     label: &str,
     place: crate::app::animation::TipPlace,
-) {
+    blame: Option<Option<winc_editor::git::BlamePreview<'_>>>,
+) -> (Rect, Option<Rect>) {
     let p = &*app.palette;
     // 提示分「名称   快捷键」两栏，快捷键以淡色显示在右侧，两栏间距至少 16 逻辑像素。含 `\n` 时
     // 第一段为正文，其余各段为淡色说明（如标签的文件名和所在目录）。
@@ -379,6 +492,12 @@ fn draw_tip_card(
         Some((name, key)) => (name, Some(key)),
         None => (label, None),
     };
+    // 外部文字中的 Tab 按空格显示。
+    let name = match name.contains('\t') {
+        true => Cow::Owned(name.replace('\t', "    ")),
+        false => Cow::Borrowed(name),
+    };
+    let name = name.as_ref();
     let size = app.fonts.ui_small;
     let key_w = key.map_or(0.0, |k| 16.0 + frame.measure(Font::ui(size), k));
     // 提示宽度不超过 `TOOLTIP_MAX_WIDTH`，也不超出窗口（左右各留 4 逻辑像素边距）；
@@ -392,9 +511,12 @@ fn draw_tip_card(
         .iter()
         .map(|(line, _)| frame.measure(Font::ui(size), line))
         .fold(0.0, f32::max);
-    let width = (name_w + key_w + 20.0).min(max_width);
+    // 行尾追溯卡片在提交信息下面还有改动预览和「查看提交」。
+    let section = blame.map(|preview| blame::Section::new(app, frame, preview, room));
+    let (extra_w, extra_h) = section.as_ref().map_or((0.0, 0.0), |s| (s.width, s.height));
+    let width = ((name_w + key_w).max(extra_w) + 20.0).min(max_width);
     // 单行高 26 逻辑像素，每多一行增加 18。
-    let height = 8.0 + TIP_LINE * lines.len() as f32;
+    let height = 8.0 + TIP_LINE * lines.len() as f32 + extra_h;
     let rect = tip_rect(
         app,
         button,
@@ -409,6 +531,7 @@ fn draw_tip_card(
         let color = if body { p.text } else { p.text_dim };
         ui_text_small(frame, app, rect.x + 10.0, row, line, color, rect);
     }
+    let open = section.map(|s| s.draw(app, frame, rect, tip_row(rect, lines.len()).y));
     if let Some(key) = key {
         let w = frame.measure(Font::ui(size), key);
         ui_text_small(
@@ -421,6 +544,7 @@ fn draw_tip_card(
             rect,
         );
     }
+    (rect, open)
 }
 
 /// 悬停提示的行高（逻辑像素，18）。
@@ -453,13 +577,17 @@ fn tip_rect(
     use crate::app::animation::TipPlace;
 
     if place == TipPlace::Beside {
-        // 概览标尺紧靠窗口右边缘：提示放在标尺左侧、与鼠标同高，不遮挡鼠标所指的标记。
-        Rect::new(
-            button.x - 8.0 - width,
-            button.y + button.h / 2.0 - height / 2.0,
-            width,
-            height,
-        )
+        // 默认放在目标左侧、垂直居中，不遮挡鼠标和右侧正文；左侧放不下时改到右侧。
+        let left = button.x - 8.0 - width;
+        let x = if left >= 4.0 {
+            left
+        } else {
+            let right = (app.layout.window.right() - width - 4.0).max(4.0);
+            (button.right() + 8.0).min(right)
+        };
+        let top = (app.layout.window.bottom() - height - 4.0).max(4.0);
+        let y = (button.y + button.h / 2.0 - height / 2.0).clamp(4.0, top);
+        Rect::new(x, y, width, height)
     } else {
         let (up, down) = (button.y - 6.0 - height, button.bottom() + 6.0);
         let fits_up = up >= bounds.y;
@@ -499,25 +627,27 @@ fn resolve_code_language(
             return Some(found);
         }
         let by_ext = winc_syntax::detect(&format!("x.{name}"));
-        if by_ext.compiled.is_some() {
+        if by_ext.has_highlighting() {
             return Some(by_ext);
         }
     }
-    fallback.filter(|lang| lang.compiled.is_some())
+    fallback.filter(|lang| lang.has_highlighting())
 }
 
 /// 按词法标记使用等宽字体绘制一段代码，返回绘制结束时的横坐标。
 fn draw_code_tokens(
     frame: &mut Frame<'_>,
-    p: &Palette,
+    app: &App,
     size: f32,
     (mut x, y): (f32, f32),
     (text, tokens, offset): (&str, &[winc_syntax::Token], usize),
     clip: Rect,
 ) -> f32 {
+    let p = &*app.palette;
     if tokens.is_empty() {
         return frame.text(Font::mono(size), (x, y), text, p.text, clip);
     }
+    let italic_comments = app.italic_comments();
     let mut token = tokens.partition_point(|item| item.end <= offset);
     let mut run_start = 0;
     let mut run_kind: Option<winc_syntax::TokenKind> = None;
@@ -534,7 +664,7 @@ fn draw_code_tokens(
             && current != kind
         {
             x = frame.text(
-                editor::token_font(current, size),
+                editor::token_font(current, size, italic_comments),
                 (x, y),
                 &text[run_start..byte],
                 p.token(current),
@@ -546,7 +676,7 @@ fn draw_code_tokens(
     }
     if let Some(kind) = run_kind {
         x = frame.text(
-            editor::token_font(kind, size),
+            editor::token_font(kind, size, italic_comments),
             (x, y),
             &text[run_start..],
             p.token(kind),
@@ -790,7 +920,7 @@ pub(in crate::view) fn draw_tip_rows(
                     frame.text(font, (end, y), after, p.text, clip);
                 } else {
                     let tokens = &layout.tokens[*line];
-                    draw_code_tokens(frame, p, size, (x, y), (text, tokens, *offset), clip);
+                    draw_code_tokens(frame, app, size, (x, y), (text, tokens, *offset), clip);
                 }
             }
             TipRow::Text { line, bytes } => {
@@ -846,7 +976,7 @@ fn layout_language_tip(
     let (rows, tokens, map) = (&mut layout.rows, &mut layout.tokens, &mut layout.map);
     let tops = &mut layout.tops;
     let (mut width, mut height) = (0.0_f32, 0.0_f32);
-    let mut code_state = winc_syntax::LineState::Normal;
+
     let mut chars = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         let para = map.push_para((!line.is_rule()).then_some(line.text.as_str()), &line.links);
@@ -859,16 +989,27 @@ fn layout_language_tip(
             }
             HoverKind::Text => (Font::ui(size), false),
             HoverKind::Code { lang, first } => {
-                let language = resolve_code_language(lang.as_deref(), fallback);
-                if *first {
-                    code_state =
-                        language.map_or(winc_syntax::LineState::Normal, |l| l.start_state());
-                }
-                if let Some(language) = language
-                    && !(above && rows.is_empty() && emphasis)
+                if (*first || index == 0)
+                    && let Some(language) = resolve_code_language(lang.as_deref(), fallback)
                 {
-                    let out = &mut tokens[index];
-                    code_state = winc_syntax::highlight_text(language, &line.text, code_state, out);
+                    let block = lines[index..]
+                        .iter()
+                        .take(1)
+                        .chain(lines[index + 1..].iter().take_while(|line| {
+                            matches!(line.kind, HoverKind::Code { first: false, .. })
+                        }))
+                        .map(|line| line.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    for (row, spans) in tokens[index..]
+                        .iter_mut()
+                        .zip(winc_syntax::highlight_block(language, &block))
+                    {
+                        *row = spans;
+                    }
+                }
+                if above && rows.is_empty() && emphasis {
+                    tokens[index].clear();
                 }
                 (Font::mono(size), true)
             }
@@ -926,4 +1067,13 @@ pub(super) fn tip_lines(
         lines.extend(wrapped.into_iter().map(|line| (line, i == 0)));
     }
     lines
+}
+
+/// 文件列表标题行上「全部折叠」「全部展开」的提示，与按钮当前的作用一致（见
+/// [`crate::app::git::log::dirs_open`]）。
+pub(in crate::view) fn fold_all_tip(rows: &[crate::app::git::log::LogFileRow]) -> String {
+    match crate::app::git::log::dirs_open(rows) {
+        Some(true) => t!("menu-commit-collapse-all").to_owned(),
+        _ => t!("menu-commit-expand-all").to_owned(),
+    }
 }

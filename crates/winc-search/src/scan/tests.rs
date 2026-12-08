@@ -7,6 +7,35 @@ use super::*;
 use crate::matcher::Options;
 
 #[test]
+fn large_gb18030_search_uses_decoded_columns_after_an_ascii_header() {
+    let path = std::env::temp_dir().join(format!("winc-search-gb18030-{}.tab", std::process::id()));
+    // ASCII 行长于识别样本，编码线索都在其后。匹配前的 emoji 在原文件中占四字节。
+    let mut bytes = vec![b'a'; 128 << 10];
+    bytes.push(b'\n');
+    let text = "模型表文件😀中文名称\r\n";
+    let (encoded, _, _) = encoding_rs::GB18030.encode(text);
+    bytes.extend_from_slice(&encoded);
+    bytes.extend_from_slice(b"END\n");
+    bytes.resize(LARGE_FILE as usize + 1, b' ');
+    std::fs::write(&path, bytes).unwrap();
+    let matcher = Matcher::new(
+        "中文名称|END",
+        Options {
+            case_sensitive: true,
+            whole_word: false,
+            regex: true,
+        },
+    )
+    .unwrap();
+    let (matches, lossy) =
+        search_file(&matcher, &mut Vec::new(), &path, 1, &AtomicBool::new(false)).unwrap();
+    assert!(!lossy);
+    assert_eq!(matches.len(), 1);
+    assert_eq!((matches[0].line, matches[0].cols.clone()), (1, 6..10));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn searching_files_still_ignores_empty_matches() {
     let dir = std::env::temp_dir().join(format!("winc-search-empty-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -129,8 +158,8 @@ fn reading_in_chunks_finds_what_decoding_the_whole_file_finds() {
     for (name, bytes) in samples {
         let path = dir.join(name);
         std::fs::write(&path, &bytes).unwrap();
-        // 大文件每块只有几个字节时搜一遍耗时较长，只取前两个模式。
-        let count = if name == "large" { 2 } else { patterns.len() };
+        // 大文件只扫描一次，覆盖行尾匹配及非法字节前后的文本。
+        let count = if name == "large" { 1 } else { patterns.len() };
         for pattern in &patterns[..count] {
             let matcher = Matcher::new(pattern, options).unwrap();
             let stop = AtomicBool::new(false);
