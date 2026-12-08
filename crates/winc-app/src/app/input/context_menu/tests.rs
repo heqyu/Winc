@@ -356,6 +356,7 @@ fn a_commit_matching_a_link_rule_opens_its_web_page() {
         parent: false,
         changes: false,
         in_log: true,
+        web: false,
     };
     // 说明匹配到提交链接规则时：菜单的第一项是「打开对应的网页」，其后是分隔线。
     let menu = log_commit_menu(actions, "main", Vec::new(), &[], &[2]);

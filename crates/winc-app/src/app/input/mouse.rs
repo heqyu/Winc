@@ -174,14 +174,13 @@ impl App {
         if over_tip && (!pixels || self.scroll.wheel.on_tip) && self.lsp_tip_wheel(delta) {
             return;
         }
-        self.dismiss_lsp_tooltip();
         self.dismiss_hover_card();
         // 结果面板在鼠标下时只滚动结果列表，不滚动上方源文件。
         if self.layout.results.contains(x, y) && !self.covered_by_overlay(x, y) {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, lines) => -lines * 3.0 * self.results_parts().row_h,
                 MouseScrollDelta::PixelDelta(p) => {
-                    let scale = (self.frame.renderer.as_ref()).map_or(1.0, Renderer::scale);
+                    let scale = (self.frame.renderer.as_ref()).map_or(1.0, |r| r.scale());
                     -(p.y as f32) / scale
                 }
             };

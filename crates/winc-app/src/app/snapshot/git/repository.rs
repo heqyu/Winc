@@ -166,6 +166,7 @@ fn a_commit_menu_lists_its_branches_and_tags() {
         parent: true,
         changes: true,
         in_log: true,
+        web: false,
     };
     let titles = |menu: &[MenuEntry]| -> Vec<String> {
         (menu.iter())

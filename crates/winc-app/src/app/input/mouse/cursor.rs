@@ -3,7 +3,7 @@
 use super::target::Target;
 use super::*;
 use crate::app::workspace::search_dialog::DialogPart;
-use crate::layout::PanelButton;
+use crate::layout::{PanelButton, ResultsHit};
 
 impl App {
     /// 根据鼠标位置和拖动状态更新鼠标指针的样式；鼠标在其他窗格上时按那个窗格判断。
@@ -157,9 +157,13 @@ impl App {
             } else {
                 CursorIcon::Default
             }
-        } else if matches!(self.pointer.drag, Drag::OutlineDivider { .. })
-            || self.pointer.hover == Hover::OutlineDivider
-        {
+        } else if matches!(
+            self.pointer.drag,
+            Drag::ResultsResize { .. } | Drag::OutlineDivider { .. }
+        ) || matches!(
+            self.pointer.hover,
+            Hover::Results(ResultsHit::Handle) | Hover::OutlineDivider
+        ) {
             CursorIcon::RowResize
         } else if let Some(axis) = self.pane_divider_axis() {
             match axis {
