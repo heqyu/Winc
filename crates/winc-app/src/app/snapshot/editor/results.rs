@@ -36,7 +36,7 @@ fn results_button_lists_matches_and_click_jumps_in_source() {
     paint(&mut app);
 
     // 查找条上「只显示匹配的行」旁边的列表按钮打开独立面板。
-    let button = SearchParts::new(app.layout.search).results;
+    let button = SearchParts::new(app.layout.search, app.layout.search_find_h).results;
     click(&mut app, (button.x + 12.0, button.y + 12.0));
     app.advance_search();
     shoot_if_asked(&mut app, "results-panel");

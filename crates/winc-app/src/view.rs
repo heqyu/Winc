@@ -49,7 +49,8 @@ pub(crate) use editor::{MinimapCache, RulerCache};
 use fields::*;
 use find_bar::draw_search;
 use overlays::{
-    draw_conflict, draw_goto, draw_notice_stack, draw_results, draw_results_scrollbar,
+    draw_conflict, draw_goto, draw_notice_stack, draw_picker, draw_results,
+    draw_results_scrollbar,
 };
 use status::draw_status;
 use workspace::sidebar::{

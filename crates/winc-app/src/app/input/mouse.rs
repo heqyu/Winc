@@ -25,9 +25,9 @@ use crate::app::{
     resize_cursor, tree_max_scroll,
 };
 use crate::layout::{
-    RESULTS_DEFAULT_ROWS, ResultsHit, RowAction, Scrollbar, SearchParts, SettingControl,
-    SettingsPart, SidebarView, hit, hscrollbar_thumb, scroll_for_thumb, scrollbar_thumb,
-    settings_thumb, settings_track,
+    RESULTS_DEFAULT_ROWS, ResultsHit, RowAction, Scrollbar, SettingControl, SettingsPart,
+    SidebarView, hit, hscrollbar_thumb, scroll_for_thumb, scrollbar_thumb, settings_thumb,
+    settings_track,
 };
 use crate::theme::*;
 

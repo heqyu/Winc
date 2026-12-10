@@ -58,7 +58,7 @@ pub const TYPESCRIPT_NATIVE: &str = "tsc";
 /// 设置节为 `python`，basedpyright 改用 `basedpyright`。Ruff 在初始化选项中读取设置，clangd 从
 /// 自身的配置文件读取选项，TypeScript 的服务器把选项分在多个顶层的键中，它们没有设置节。
 ///
-/// EmmyLua 随编辑器扩展安装时常常不在 `PATH` 中，由 [`bundled_server_path`] 在扩展目录里查找。
+/// `EmmyLua` 随编辑器扩展安装时常常不在 `PATH` 中，由 [`bundled_server_path`] 在扩展目录里查找。
 pub const SERVERS: &[Server] = &[
     Server {
         name: "rust-analyzer",

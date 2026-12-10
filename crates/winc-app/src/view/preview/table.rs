@@ -886,7 +886,7 @@ fn draw_bar(app: &mut App, frame: &mut Frame<'_>, bar: Rect, index: usize, table
         let (mouse_x, mouse_y) = app.mouse_position();
         let mut draw_arrow = |rect: Rect, at_start: bool, direction| {
             if hot && rect.contains(mouse_x, mouse_y) {
-                frame.rect_corners(rect, [RADIUS_ROW; 4], p.hover, bar);
+                frame.rect_clipped(rect, [RADIUS_ROW; 4], p.hover, bar);
             }
             let spent = if at_start {
                 bar_scroll <= 0.5
