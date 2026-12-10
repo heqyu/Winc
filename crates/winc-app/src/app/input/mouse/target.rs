@@ -232,6 +232,7 @@ impl App {
                 | Target::PaneDivider(_)
                 | Target::TerminalSplit(_)
                 | Target::TerminalGroupSplit(_)
+                | Target::TerminalListEdge(_)
                 | Target::Log(crate::app::git::log::LogTarget::Divider)
                 | Target::Log(crate::app::git::log::LogTarget::BranchesEdge)
                 | Target::Log(crate::app::git::log::LogTarget::AuthorEdge)
@@ -289,7 +290,8 @@ impl App {
             Target::Scrollbar(bar, _) => Hover::Scrollbar(bar),
             Target::Minimap => Hover::Minimap,
             Target::Panel(hover) => hover,
-            Target::Search => SearchParts::new(l.search)
+            Target::Search => l
+                .search_parts()
                 .button_at(x, y)
                 .map_or(Hover::None, Hover::Search),
             Target::Results(hit) => Hover::Results(hit),
@@ -320,7 +322,7 @@ impl App {
             Target::Tab(index, on_close) => Hover::Tab(index, on_close),
             Target::RulerChange(hunk) => Hover::RulerChange(hunk),
             // 指针从诊断移到诊断卡片上时仍指着该诊断，卡片保持显示。
-            Target::LspFix | Target::LspTip(_) => match self.pointer.hover {
+            Target::LspCopy | Target::LspFix | Target::LspTip(_) => match self.pointer.hover {
                 hover @ Hover::LspDiagnostic(_) if self.lsp_tip_holds(TipCard::Diagnostic) => hover,
                 _ => Hover::None,
             },
@@ -364,6 +366,7 @@ impl App {
             Target::PaneDivider(index) => Hover::PaneDivider(index),
             Target::TerminalSplit(index) => Hover::TerminalSplit(index),
             Target::TerminalGroupSplit(index) => Hover::TerminalGroupSplit(index),
+            Target::TerminalListEdge(group) => Hover::TerminalListEdge(group),
             Target::TerminalHeader(hit) => Hover::TerminalHeader(hit),
             Target::TerminalBlock(hit) => Hover::TerminalBlock(hit),
             Target::Terminal => (self.terminal.pointed.as_ref()).map_or(Hover::None, |link| {
@@ -418,7 +421,7 @@ impl App {
         if self.modal_open() {
             return Target::Blocked;
         }
-        // 窗口最外圈的细边用于改变窗口大小，位于所有部件之上；窗口按钮位于顶栏右端。
+        // 窗口最外圈的细边用于改变窗口大小，位于所有部件之上；窗口按钮位于顶栏两端。
         if let Some(direction) = self.resize_edge_at(x, y) {
             return Target::ResizeEdge(direction);
         }
@@ -469,6 +472,13 @@ impl App {
                 return Target::NoticeClose(hit.id);
             }
             return Target::Notice(hit.id);
+        }
+        // 诊断卡片右上角的复制按钮。
+        if let Some(copy) = self.hits.lsp_diagnostic_card.and_then(|card| card.copy)
+            && copy.contains(x, y)
+            && !under_panel
+        {
+            return Target::LspCopy;
         }
         // 诊断卡片中的「快速修复」打开代码操作菜单。
         if let Some(fix) = self.hits.lsp_diagnostic_card.and_then(|card| card.fix)
@@ -681,6 +691,9 @@ impl App {
         }
         if let Some(hit) = hit(self.terminal_hits_at(x, y), x, y) {
             return Target::TerminalHeader(hit);
+        }
+        if let Some(group) = self.terminal_list_edge_at(x, y) {
+            return Target::TerminalListEdge(group);
         }
         if y < TOP_BAR_END {
             // 前台以外窗格的标签栏控件：按下时先切换到该窗格（见 `on_mouse_down`）。
@@ -1197,6 +1210,8 @@ pub(super) enum Target {
     RulerChange(usize),
     /// 诊断卡片中的「快速修复」。
     LspFix,
+    /// 诊断卡片中的复制按钮。
+    LspCopy,
     /// 语言提示卡片及其与所附一行之间的空隙，参数为卡片在本帧命中范围中的序号。
     LspTip(usize),
     /// 状态栏路径中的一段，参数为段号（从 0 起）。
@@ -1259,6 +1274,8 @@ pub(super) enum Target {
     TerminalSplit(usize),
     /// 终端分栏之间的第几条分隔线。
     TerminalGroupSplit(usize),
+    /// 第几栏竖向终端列表的左边缘。
+    TerminalListEdge(usize),
     /// 编辑区右侧的缩略图。
     Minimap,
     /// 终端面板标签栏上的按钮。

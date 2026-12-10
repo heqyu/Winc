@@ -97,12 +97,12 @@ impl App {
         if !self.log_active() {
             return None;
         }
-        let (LogTarget::Row(row) | LogTarget::Avatar(row)) =
+        let (LogTarget::Row(row) | LogTarget::Avatar(row) | LogTarget::Refs(row)) =
             crate::layout::hit(&self.hits.log, x, y)?
         else {
             return None;
         };
-        self.focus = self.log_focus();
+        self.set_focus(self.log_focus());
         self.select_log_row(row);
         let view = self.log_view()?;
         Some(view.commits.get(row)?.oid.clone())
@@ -118,7 +118,7 @@ impl App {
         if !self.log_active() {
             return None;
         }
-        let (LogTarget::Row(row) | LogTarget::Avatar(row)) =
+        let (LogTarget::Row(row) | LogTarget::Avatar(row) | LogTarget::Refs(row)) =
             crate::layout::hit(&self.hits.log, x, y)?
         else {
             return None;
@@ -131,7 +131,7 @@ impl App {
             .iter()
             .map(|c| c.oid.clone())
             .collect();
-        self.focus = self.log_focus();
+        self.set_focus(self.log_focus());
         Some(oids)
     }
 

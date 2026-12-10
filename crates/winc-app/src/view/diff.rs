@@ -392,7 +392,7 @@ fn draw_header(
             DiffTarget::Layout => icons::single_column(frame, c, p.text_muted, rect),
             DiffTarget::Combined if combined_on => icons::files(frame, c, 1.0, p.text, rect),
             DiffTarget::Combined => icons::files(frame, c, 1.0, p.text_muted, rect),
-            _ if view.collapses() => icons::expand_all(frame, c, p.text_muted, rect),
+            _ if view.shows_folds() => icons::expand_all(frame, c, p.text_muted, rect),
             _ => icons::collapse_all(frame, c, p.text_muted, rect),
         }
         hits.push((rect, target));
@@ -584,8 +584,7 @@ fn edit_state(app: &App, view: &DiffView, lines: Range<usize>) -> EditState {
         read,
         read_caret,
         modal,
-        searched: (app.layout.search.h > 0.0 && app.bars.search.document() == Some(source.id))
-            .then_some((RIGHT, 0)),
+        searched: snapshot.map(|side| (side, 0)),
     }
 }
 
@@ -1428,10 +1427,20 @@ fn draw_overview(
         content,
     );
 
-    // 两侧各一条水平滚动条，共用一个滚动位置。
     let scroll_x = app.editor.documents[index].scroll_x;
     let tab_width = app.editor.active_tab_width();
     let bars = DiffHScroll::of(parts, view, app.metrics.cell, tab_width);
+    draw_diff_hscroll(app, frame, &bars, owner, scroll_x);
+}
+
+/// 绘制差异两侧的水平滚动条，两条共用横向位置 `scroll_x`；`owner` 是所属文档。
+fn draw_diff_hscroll(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    bars: &DiffHScroll,
+    owner: u64,
+    scroll_x: f32,
+) {
     for (side, (area, _)) in DIFF_HSCROLL.into_iter().enumerate() {
         let bar = bars.thumb(side, scroll_x);
         let look = app.scrollbar_look(area, owner, scroll_x, bar.map(|(track, _)| track));

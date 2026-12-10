@@ -1,5 +1,5 @@
 //! 标签栏的测试：按序号与最近使用切换、拖动调整顺序、把未命名文档拖到文件树上另存、多选与关闭、
-//! 双击关闭，以及图片和 SVG 的预览标签。
+//! 双击关闭、窗口变窄时留住当前标签，以及图片和 SVG 的预览标签。
 
 use super::*;
 
@@ -755,5 +755,68 @@ fn double_clicking_the_empty_tab_area_opens_an_untitled_file() {
         (sidebar.x + sidebar.w / 2.0, tabs.y + tabs.h / 2.0),
     );
     assert_eq!(app.editor.documents.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 开启「关闭标签页时放弃修改」后关闭标签不询问、不写盘，退出仍然询问。
+#[test]
+fn closing_a_tab_discards_edits_only_when_enabled() {
+    let dir = sample_folder("close-discard");
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    let mut app = app_with(&file, false);
+    app.config.close_without_saving = Some(true);
+    app.config.hot_exit = Some(false);
+    app.run(winc_editor::Command::Insert("x".into()));
+    app.close_tab(app.editor.active.unwrap());
+    assert!(app.closing.prompt.is_none() && app.editor.documents.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\n");
+
+    app.open_path(&file);
+    app.run(winc_editor::Command::Insert("x".into()));
+    app.request_close(crate::app::lifecycle::closing::CloseRequest::Quit);
+    assert!(app.closing.prompt.is_some() && !app.closing.quit_requested);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 关闭最近记录后打开目录和文件不进入最近列表，上次的目录仍然记下。
+#[test]
+fn recent_items_are_not_recorded_when_disabled() {
+    let dir = sample_folder("recent-off");
+    let mut app = blank_app(false);
+    app.config.record_recent_folders = Some(false);
+    app.config.record_recent_files = Some(false);
+    app.open_path(&dir);
+    app.note_opened_file(&dir.join("short.rs"));
+    assert!(app.state.recent.is_empty() && app.state.recent_files.is_empty());
+    assert_eq!(app.state.last.as_deref(), Some(dir.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 回归：标签放不下时窗口变窄，当前标签仍在可见范围内，不被右端让出空间的按钮挤出去。
+#[test]
+fn narrowing_the_window_keeps_the_active_tab_in_view() {
+    let dir = sample_folder("tab-narrow");
+    let files: Vec<PathBuf> = (0..14)
+        .map(|i| dir.join(format!("a_fairly_long_file_name_{i}.txt")))
+        .collect();
+    for file in &files {
+        std::fs::write(file, "x\n").unwrap();
+    }
+    let mut app = app_with(&files[0], false);
+    for file in &files[1..] {
+        app.open_path(file);
+    }
+    paint(&mut app);
+    let in_view = |app: &App| {
+        let active = app.editor.active.unwrap();
+        let hit = app.hits.tabs.iter().find(|h| h.index == active);
+        hit.is_some_and(|h| h.tab.x >= app.tabs.view.x && h.tab.right() <= app.tabs.view.right())
+    };
+    assert!(in_view(&app));
+
+    app.frame.renderer = Some(offscreen(&app, (700.0, 820.0), SCALE));
+    paint(&mut app);
+    assert!(in_view(&app));
     let _ = std::fs::remove_dir_all(&dir);
 }

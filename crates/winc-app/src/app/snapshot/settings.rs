@@ -82,15 +82,15 @@ fn settings_keyboard_walks_every_item_and_adjusts() {
     );
     assert_eq!(app.settings.selected, Setting::License);
     assert_eq!(app.settings_layout().page, SettingsPage::About);
-    // 往回走过关于页的八行（版本、更新、更新日志和五个链接），回到快捷键页的搜索框。
-    for _ in 0..8 {
+    // 往回走过关于页的九行（版本、自动检查更新、更新、更新日志和五个链接），回到快捷键页的搜索框。
+    for _ in 0..9 {
         app.settings_move(false);
     }
     assert_eq!(app.settings.selected, Setting::KeySearch);
     assert_eq!(app.settings_layout().page, SettingsPage::Keys);
     assert_eq!(app.focus, Focus::KeySearch);
     // 向回走一步，回到模块页最后的语言服务器开关，焦点回到浮层。再往回是远程、终端和 Git 开关，
-    // 再走一步是 AI 页最后的「添加请求头…」，走过该页的九项后是终端页的最后一项（macOS 上是
+    // 再走一步是 AI 页最后的「添加请求头…」，走过该页的十项后是终端页的最后一项（macOS 上是
     // 「Meta 键」，其他平台是「终端应用优先」）。
     app.settings_move(false);
     assert_eq!(app.settings.selected, Setting::LspModule);
@@ -103,7 +103,7 @@ fn settings_keyboard_walks_every_item_and_adjusts() {
     assert_eq!(app.settings.selected, Setting::GitModule);
     app.settings_move(false);
     assert_eq!(app.settings.selected, Setting::AddAiHeader);
-    for _ in 0..9 {
+    for _ in 0..10 {
         app.settings_move(false);
     }
     let last = if cfg!(target_os = "macos") {
@@ -137,7 +137,7 @@ fn settings_keyboard_walks_every_item_and_adjusts() {
     app.settings_step(true);
     assert_eq!(app.config.language, None);
 
-    // 「模式」之后依次是导入入口和浅色主题。外观为深色时选一个浅色主题，外观随之切换。隔着
+    // 「颜色模式」之后依次是导入入口和浅色主题。外观为深色时选一个浅色主题，外观随之切换。隔着
     // 「新建主题」是深色主题：→ 换到下一个，外观回到深色；到头后不再变化。
     app.settings_show_page(SettingsPage::Appearance);
     app.settings_move(true);

@@ -510,15 +510,26 @@ impl App {
         // 动画期间按行数较多的状态画：展开时画展开后的行，收起时画收起前的行（收回的行还在）。
         self.git.commit.fold_motion = None;
         let rows = if expanding { after } else { before };
+        let version = self.commit_rows_version();
         self.git.commit.motion = self
             .clock(crate::app::animation::TREE_ANIMATION)
             .map(|clock| CommitMotion {
                 rows,
+                version,
                 parent,
                 count,
                 expanding,
                 clock,
             });
+    }
+
+    /// 仓库状态或列表排列换过之后丢弃展开、收起的动画：它记录的行不能再按新的状态绘制。
+    pub(crate) fn drop_outdated_commit_motion(&mut self) {
+        let version = self.commit_rows_version();
+        let motion = &mut self.git.commit.motion;
+        if motion.as_ref().is_some_and(|m| m.version != version) {
+            *motion = None;
+        }
     }
 
     /// 最多固定几层：[`STICKY_MAX`]，也不超过列表高度的四成。
@@ -648,7 +659,7 @@ impl App {
                     .and_then(|doc| doc.diff.as_deref())
                     .is_some_and(|view| view.repo_path.as_deref() == Some(current.as_path()));
                 if shown {
-                    self.focus = Focus::Editor;
+                    self.set_focus(Focus::Editor);
                 } else {
                     self.select_commit_file(current);
                 }
@@ -661,7 +672,7 @@ impl App {
                     self.open_path(path);
                 }
                 if !files.is_empty() {
-                    self.focus = Focus::Editor;
+                    self.set_focus(Focus::Editor);
                 }
             }
             _ => self.confirm_commit_rollback(paths),
@@ -799,12 +810,12 @@ impl App {
                     && self.may_be_file(&path)
                 {
                     self.open_path(&path);
-                    self.focus = Focus::Editor;
+                    self.set_focus(Focus::Editor);
                 }
             }
             // 没有提交卡片（没有更改）时提交信息不在屏幕上，焦点留在列表里。
             Key::Named(NamedKey::Tab) if self.commit_compose_shown() => {
-                self.focus = Focus::CommitMessage;
+                self.set_focus(Focus::CommitMessage);
             }
             Key::Named(NamedKey::Escape) if self.commit_multi_selected() => {
                 if let Some(path) = self.git.commit.selected.clone() {
@@ -812,7 +823,7 @@ impl App {
                 }
             }
             Key::Named(NamedKey::Escape) if self.editor.active.is_some() => {
-                self.focus = Focus::Editor;
+                self.set_focus(Focus::Editor);
             }
             _ => {}
         }
