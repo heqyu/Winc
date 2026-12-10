@@ -111,6 +111,7 @@ impl App {
                 | Drag::PaneDivider { .. }
                 | Drag::TerminalSplit { .. }
                 | Drag::TerminalGroupSplit { .. }
+                | Drag::TerminalListEdge { .. }
                 | Drag::OutlineDivider { .. }
                 | Drag::ResultsResize { .. }
         );

@@ -12,8 +12,7 @@ fn new_entry_row_follows_the_selection_and_reports_errors() {
     let src = row_of(&app, "src");
     app.editor.workspace.as_mut().unwrap().selected = Some(src);
     app.run_tree_tool(TreeTool::NewFile);
-    let entry = app.panels.name_input.as_ref().unwrap();
-    assert_eq!((entry.index, entry.depth), (src + 1, 1));
+    assert_eq!(app.name_input_row(), Some((src + 1, 1)));
     assert_eq!(
         app.name_input_rect().unwrap().y,
         app.layout.tree.y + (src as f32 + 1.0) * TREE_ROW
@@ -45,7 +44,10 @@ fn new_entry_row_follows_the_selection_and_reports_errors() {
     assert!(!app.editor.workspace.as_ref().unwrap().rows()[target].expanded);
     app.run_tree_tool(TreeTool::NewFolder);
     assert!(app.editor.workspace.as_ref().unwrap().rows()[target].expanded);
-    assert_eq!(app.panels.name_input.as_ref().unwrap().index, target + 1);
+    assert_eq!(
+        app.name_input_row().map(|(index, _)| index),
+        Some(target + 1)
+    );
 
     // 名称已存在：输入行保留，原因显示在右侧，磁盘上不做修改。
     app.edit_field(|f| f.insert("main.rs"));
@@ -120,6 +122,68 @@ fn another_input_taking_focus_finishes_the_name_being_typed() {
     assert!(app.panels.name_input.is_none());
     assert_eq!(app.focus, Focus::Tree);
 
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn pressing_elsewhere_while_naming_commits_and_focuses_what_was_pressed() {
+    let dir = sample_folder("name-input-press");
+    let mut app = app_with(&dir.join("short.rs"), false);
+    crate::app::snapshot::terminal::show_terminal(&mut app, "hello");
+    paint(&mut app);
+    for (from, name, focus) in [
+        ("a.txt", "b.txt", Focus::Terminal),
+        ("b.txt", "c.txt", Focus::Editor),
+        ("c.txt", "d.txt", Focus::Tree),
+    ] {
+        let from = dir.join(from);
+        app.start_rename(&from);
+        app.edit_field(|f| {
+            f.set_text(name);
+            false
+        });
+        paint(&mut app);
+        let l = app.layout;
+        let at = match focus {
+            Focus::Terminal => (
+                l.terminal.x + l.terminal.w / 2.0,
+                l.terminal.y + l.terminal.h / 2.0,
+            ),
+            Focus::Editor => (l.text.x + l.text.w / 2.0, l.text.y + l.text.h / 2.0),
+            _ => (l.tree.x + 40.0, l.tree.y + 10.0),
+        };
+        click(&mut app, at);
+        assert_eq!(app.focus, focus, "{name}");
+        assert!(app.panels.name_input.is_none(), "{name}");
+        assert!(dir.join(name).exists(), "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_moves_focus_finishes_the_inputs_it_left() {
+    use crate::keymap::Action;
+
+    let dir = sample_folder("name-input-command");
+    let mut app = app_with(&dir.join("short.rs"), false);
+    crate::app::snapshot::terminal::show_terminal(&mut app, "hello");
+    paint(&mut app);
+
+    app.start_new_entry(false);
+    app.run_action(Action::FocusTerminal1);
+    assert!(app.panels.name_input.is_none());
+    // 焦点被还给已经收尾的输入框：回到文件树。
+    app.set_focus(Focus::Prompt);
+    assert_eq!(app.focus, Focus::Tree);
+
+    app.open_terminal_rename(0);
+    app.run_action(Action::NewFile);
+    assert!(app.terminal.rename.is_none());
+    assert_eq!(app.focus, Focus::Editor);
+    app.set_focus(Focus::TerminalRename);
+    assert_eq!(app.focus, Focus::Terminal);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
