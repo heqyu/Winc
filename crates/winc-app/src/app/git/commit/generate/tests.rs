@@ -78,7 +78,7 @@ fn new_files_read_only_their_start() {
 }
 
 #[test]
-fn the_reply_loses_code_fences_and_trailing_spaces() {
+fn the_reply_loses_code_fences_quotes_and_trailing_spaces() {
     assert_eq!(message_from("  fix: a  \n\nbody  \n"), "fix: a\n\nbody");
     assert_eq!(
         message_from("```text\nfix: a\n\nbody\n```"),
@@ -86,21 +86,37 @@ fn the_reply_loses_code_fences_and_trailing_spaces() {
     );
     assert_eq!(message_from("```\nfix: a\n```\n"), "fix: a");
     assert_eq!(message_from("```"), "");
+    // 提示词要求不加引号，模型偶尔仍会加上。
+    assert_eq!(message_from("\"fix: a\""), "fix: a");
+    assert_eq!(message_from("'fix: a'"), "fix: a");
+    assert_eq!(message_from("\"feat: a\n\nbody\""), "feat: a\n\nbody");
+    assert_eq!(message_from("\"\""), "");
 }
 
 #[test]
 fn the_prompt_lists_branch_subjects_and_changes() {
     let subjects = ["feat: b".to_owned(), "fix: a".to_owned()];
-    let input = prompt(Some("main"), &subjects, "diff --git a/x b/x\n");
+    let input = prompt("English", Some("main"), &subjects, "diff --git a/x b/x\n");
     assert_eq!(
         input,
-        "Branch: main\n\nRecent commit subjects:\n- feat: b\n- fix: a\n\n\
-         Changes to commit:\ndiff --git a/x b/x\n"
+        "Branch: main\n\n\
+         Recent commit messages (use them to infer this project's type and scope conventions):\n\
+         - feat: b\n- fix: a\n\n\
+         Code changes:\ndiff --git a/x b/x\n\n\
+         Additional requirements:\n\
+         - The output language of the commit message MUST be English.\n\
+         - The output MUST contain ONLY the commit message."
     );
-    assert_eq!(prompt(None, &[], "d"), "Changes to commit:\nd");
     let (system, content) = request(None, "English", None, &[], "d");
-    assert!(system.ends_with("code fences.") && !system.contains("{language}"));
-    assert_eq!(content, "Changes to commit:\nd");
+    assert!(system.starts_with("You are an expert software engineer."));
+    assert!(system.contains("Conventional Commits"));
+    assert!(system.contains("Write the message in English.") && !system.contains("{language}"));
+    assert_eq!(
+        content,
+        "Code changes:\nd\n\nAdditional requirements:\n\
+         - The output language of the commit message MUST be English.\n\
+         - The output MUST contain ONLY the commit message."
+    );
     // 自定义模板整份替换；换入的改动中的占位符写法原样保留，缺 `{diff}` 时附在末尾。
     let own = "{language} {branch} {other}\n{recent_commits}\n{diff}";
     let (system, content) = request(Some(own), "English", Some("main"), &subjects, "+{branch}");
@@ -110,5 +126,5 @@ fn the_prompt_lists_branch_subjects_and_changes() {
         "English main {other}\n- feat: b\n- fix: a\n+{branch}"
     );
     let (_, content) = request(Some("用中文\n"), "English", None, &[], "d");
-    assert_eq!(content, "用中文\n\nChanges to commit:\nd");
+    assert_eq!(content, "用中文\n\nCode changes:\nd");
 }

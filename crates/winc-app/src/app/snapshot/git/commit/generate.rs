@@ -67,10 +67,15 @@ fn the_generated_message_fills_the_box_and_can_be_undone() {
 
     let body = winc_config::Json::parse(&server.join().unwrap()).unwrap();
     let messages = body.get("messages").and_then(winc_config::Json::as_array);
-    let input = messages.unwrap()[1].get("content").and_then(|c| c.as_str());
+    let messages = messages.unwrap();
+    let system = messages[0].get("content").and_then(|c| c.as_str()).unwrap();
+    assert!(system.contains("Conventional Commits"), "{system}");
+    assert!(system.contains("Simplified Chinese"), "{system}");
+    let input = messages[1].get("content").and_then(|c| c.as_str());
     let input = input.unwrap();
     assert!(input.contains("- first"), "{input}");
     assert!(input.contains("+++ b/src/main.rs"), "{input}");
+    assert!(input.contains("zh_CN"), "{input}");
     assert!(
         input.contains("diff --git a/src/new.rs b/src/new.rs\nnew file"),
         "{input}"
