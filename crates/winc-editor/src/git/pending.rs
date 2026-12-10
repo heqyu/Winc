@@ -84,6 +84,9 @@ impl Git {
 
     /// 返回最近 `count` 个非合并提交的首行，最近的在前；仓库尚无提交时为空。
     ///
+    /// 只取当前作者的提交（见 `commit_author`），使提交信息的约定只反映自己的写法；无法确定
+    /// 作者时不筛选。
+    ///
     /// # Errors
     ///
     /// `git` 报错、已取消时返回说明。
@@ -98,11 +101,42 @@ impl Git {
         }
         let mut command = self.command(root);
         command.args(["log", "--no-merges", "--format=%s"]);
+        if let Some(author) = self.commit_author(root, cancel) {
+            command.arg(format!("--author={author}"));
+        }
         command.arg(format!("--max-count={count}"));
         let stdout = self.run(&mut command, STATUS_TIMEOUT, cancel)?;
         let text = String::from_utf8_lossy(&stdout);
         Ok(text.lines().map(str::to_owned).collect())
     }
+
+    /// 返回本仓库中提交时会用的作者邮箱，用作 `git log --author` 的筛选条件。
+    ///
+    /// 取自 `git var GIT_AUTHOR_IDENT`：与提交时相同的来源，仓库配置、全局配置、环境变量都算。
+    /// 无法确定身份时返回 `None`，此时不筛选。
+    fn commit_author(&self, root: &Path, cancel: &Cancel) -> Option<String> {
+        let mut command = self.command(root);
+        command.args(["var", "GIT_AUTHOR_IDENT"]);
+        let stdout = self.run(&mut command, STATUS_TIMEOUT, cancel).ok()?;
+        let text = String::from_utf8_lossy(&stdout);
+        let email = (text.rsplit_once('<')?.1.split_once('>')?.0).trim();
+        (!email.is_empty()).then(|| escape_author(email))
+    }
+}
+
+/// 转义 `git log --author` 中按正则解释的特殊字符（POSIX 扩展正则），使 `text` 按字面匹配。
+fn escape_author(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\\' | '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// 把 `stream` 中一次 `git diff --stat --patch` 的输出读入 `patch`；返回是否因文件数达到上限而

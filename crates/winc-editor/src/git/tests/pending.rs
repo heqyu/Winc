@@ -50,6 +50,45 @@ fn pending_patch_and_recent_subjects_follow_the_commit() {
     let _ = remove_repo(&dir);
 }
 
+/// 最近提交只取当前作者的：别人直接提交的说明不参与推断提交信息的约定。
+#[test]
+fn recent_subjects_keep_only_the_current_author() {
+    let Some(git) = real_git() else {
+        return;
+    };
+    let dir = crate::test_util::scratch("git-commit-author");
+    let root = winc_config::files::canonicalize(&dir).unwrap();
+    let cancel = Cancel::default();
+    init_repo(&root);
+    set_identity(&root, "t", "t@t");
+    let a = root.join("a.rs");
+    std::fs::write(&a, "one\n").unwrap();
+    git.stage(&root, std::slice::from_ref(&a)).unwrap();
+    git.commit(&root, "mine", false).unwrap();
+
+    // 换一个作者直接提交：作者不是配置的身份，读取最近提交时应当略过。
+    std::fs::write(&a, "two\n").unwrap();
+    let output = fixture_command(&root)
+        .args([
+            "-c",
+            "user.name=Other",
+            "-c",
+            "user.email=other@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(["commit", "-q", "-a", "-m", "theirs"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    assert_eq!(
+        git.recent_subjects(&root, 10, &cancel),
+        Ok(vec!["mine".to_owned()])
+    );
+    let _ = remove_repo(&dir);
+}
+
 /// 补丁读取时即按上限截断：每个文件只保留开头的整行，完整大小照常计数；读满文件数后停止，统计
 /// 仍列出全部文件。
 #[test]

@@ -1,5 +1,6 @@
-//! 用模型生成提交信息：将要提交的改动和最近提交的首行发送给设置中的模型，回答填入提交信息框。
+//! 用模型生成提交信息：将要提交的改动和最近提交的消息发送给设置中的模型，回答填入提交信息框。
 //!
+//! 提示词遵循 Conventional Commits，并要求模型参照最近的提交推断项目的类型、scope 和措辞约定。
 //! 读取改动时每个文件只保留开头一段，再把 [`PATCH_LIMIT`] 的篇幅在文件之间平均分配。生成期间
 //! 再次执行即取消；填入信息框是一次编辑，可以撤销。
 
@@ -18,7 +19,7 @@ use crate::layout::Setting;
 
 /// 发送给模型参照的最近提交的条数。
 ///
-/// 取自调参：10 条已能体现提交信息的语言和前缀，再增加只会加长请求。
+/// 取自调参：10 条已能体现项目的类型、scope 和措辞约定，再增加只会加长请求。
 const RECENT_SUBJECTS: usize = 10;
 /// 读取改动时每个文件最多保留的字节数，也是分配篇幅时一个文件能得到的上限。
 ///
@@ -38,25 +39,58 @@ const MAX_FILES: usize = 64;
 const STAT_FILES: usize = 100;
 
 /// 内置的指示。
+///
+/// 参照 Conventional Commits 的写法：标题的 `type` 限定在常用的几类，`scope` 是否使用、以及
+/// 措辞和语言，由最近的提交和设置决定。
 const INSTRUCTIONS: &str = "\
-You write the Git commit message for the changes below.
-Reply with the message only: a subject line of at most 72 characters, then, only if the change
-needs explaining, a blank line and a short body wrapped at 72 characters.
-Follow the language and conventions of the recent commit subjects, such as a `type: subject`
-prefix; when there are none, write in {language}.
-Say what changed and why rather than listing files. Do not use Markdown, quotes or code fences.";
+You are an expert software engineer.
+
+Review the provided context and diffs that are about to be committed to a git repo. Read the diffs
+carefully and infer the intent of the change.
+
+Generate exactly ONE commit message following the Conventional Commits format.
+
+Format (the scope is optional, based on the project's convention):
+- With scope: <type>(<scope>): <description>
+- Without scope: <type>: <description>
+
+Optionally, add a short body after a blank line that says what changed and why, wrapped at 72
+characters.
+
+Rules:
+- Output ONLY the commit message: no quotes, no code fences, no explanations, no extra text.
+- Use the imperative, present tense (e.g. \"add\", \"fix\", \"update\", \"remove\").
+- Keep the title short (aim for at most 50 characters) and do not end it with a period.
+- Allowed <type> values: fix, feat, build, chore, ci, docs, style, refactor, perf, test
+  - feat: new user-facing functionality
+  - fix: bug fix
+  - refactor: code restructure without behavior change
+  - perf: performance improvement
+  - docs: documentation only
+  - test: add or update tests
+  - build: build system or dependencies
+  - ci: CI/CD configuration
+  - chore: maintenance tasks
+  - style: formatting only (no logic changes)
+- The scope is optional and names the affected part, such as `feat(parser): add array parsing`.
+- The recent commit messages show this project's type and scope conventions: follow them when they
+  agree with the rules above.
+- Write the message in {language}.";
 
 /// 内置提示词中指示之后的部分：编辑自定义提示词时，初始内容为指示加这一段。
 const CONTEXT: &str = "
 
 Branch: {branch}
 
-Recent commit subjects:
+Recent commit messages (use them to infer this project's type and scope conventions):
 {recent_commits}
 
-Changes to commit:
+Code changes:
 {diff}
-";
+
+Additional requirements:
+- The output language of the commit message MUST be {language}.
+- The output MUST contain ONLY the commit message.";
 
 /// 自定义提示词的文件名，位于配置文件所在的目录。
 const PROMPT_FILE: &str = "commit-prompt.md";
@@ -189,8 +223,8 @@ impl App {
             }
         };
         let language = match winc_i18n::locale() {
-            winc_i18n::Locale::ZhCn => "Simplified Chinese",
-            winc_i18n::Locale::EnUs => "English",
+            winc_i18n::Locale::ZhCn => "Simplified Chinese (zh_CN)",
+            winc_i18n::Locale::EnUs => "English (en_US)",
         };
         let generating = &mut self.git.commit.generating;
         let id = generating.next;
@@ -261,7 +295,7 @@ fn request(
 ) -> (String, String) {
     let Some(template) = template else {
         let system = INSTRUCTIONS.replace("{language}", language);
-        return (system, prompt(branch, subjects, changes));
+        return (system, prompt(language, branch, subjects, changes));
     };
     let recent: Vec<_> = subjects.iter().map(|s| format!("- {s}")).collect();
     let values = [
@@ -272,7 +306,7 @@ fn request(
     ];
     let mut text = fill(template, &values);
     if !template.contains("{diff}") {
-        text = format!("{}\n\nChanges to commit:\n{changes}", text.trim_end());
+        text = format!("{}\n\nCode changes:\n{changes}", text.trim_end());
     }
     (String::new(), text)
 }
@@ -299,21 +333,32 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-/// 返回发送给模型的内容：分支、最近提交的首行和将要提交的改动。
-fn prompt(branch: Option<&str>, subjects: &[String], changes: &str) -> String {
+/// 返回发送给模型的内容：分支、供参照的最近提交、将要提交的改动，以及语言等要求。
+fn prompt(language: &str, branch: Option<&str>, subjects: &[String], changes: &str) -> String {
     let mut input = String::new();
     if let Some(branch) = branch {
         let _ = writeln!(input, "Branch: {branch}\n");
     }
     if !subjects.is_empty() {
-        input.push_str("Recent commit subjects:\n");
+        input.push_str(
+            "Recent commit messages (use them to infer this project's type and scope conventions):\n",
+        );
         for subject in subjects {
             let _ = writeln!(input, "- {subject}");
         }
         input.push('\n');
     }
-    input.push_str("Changes to commit:\n");
+    input.push_str("Code changes:\n");
     input.push_str(changes);
+    if !input.ends_with('\n') {
+        input.push('\n');
+    }
+    let _ = write!(
+        input,
+        "\nAdditional requirements:\n\
+         - The output language of the commit message MUST be {language}.\n\
+         - The output MUST contain ONLY the commit message."
+    );
     input
 }
 
@@ -450,8 +495,22 @@ fn message_from(reply: &str) -> String {
         let body = rest.split_once('\n').map_or("", |(_, body)| body);
         text = body.trim_end().strip_suffix("```").unwrap_or(body).trim();
     }
+    let text = unquote(text);
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     lines.join("\n")
+}
+
+/// 去掉包围整段文字的成对引号：首尾同为一个 `"` 或 `'` 时才去掉。提示词要求不加引号，模型
+/// 偶尔仍会加上。
+fn unquote(text: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(rest) = text.strip_prefix(quote)
+            && let Some(inner) = rest.strip_suffix(quote)
+        {
+            return inner.trim();
+        }
+    }
+    text
 }
 
 /// 返回调用模型失败的原因，以及提示中是否给出证书设置的入口：只在验证开着、失败于验证服务器
