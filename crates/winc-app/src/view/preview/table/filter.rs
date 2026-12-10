@@ -44,7 +44,7 @@ pub(super) fn draw_filter_button(
 ) {
     let p = &*app.palette;
     if hovered {
-        frame.rect_corners(rect, [RADIUS_ROW; 4], p.hover, clip);
+        frame.rect_clipped(rect, [RADIUS_ROW; 4], p.hover, clip);
     }
     let color = if active {
         p.accent
@@ -67,7 +67,7 @@ pub(super) fn draw_freeze_button(
 ) {
     let p = &*app.palette;
     if hovered {
-        frame.rect_corners(rect, [RADIUS_ROW; 4], p.hover, clip);
+        frame.rect_clipped(rect, [RADIUS_ROW; 4], p.hover, clip);
     }
     let color = if frozen {
         p.accent
@@ -175,7 +175,7 @@ pub(super) fn draw_search_bar(
     let (mouse_x, mouse_y) = app.mouse_position();
     let hot = !app.pointer_dragging() && close.contains(mouse_x, mouse_y);
     if hot {
-        frame.rect_corners(close, [RADIUS_ROW; 4], p.hover, bar);
+        frame.rect_clipped(close, [RADIUS_ROW; 4], p.hover, bar);
     }
     icons::close(
         frame,
