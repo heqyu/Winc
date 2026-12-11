@@ -47,6 +47,8 @@ impl Action {
             CloseTab => t!("cmd-close-tab"),
             CloseOtherTabs => t!("cmd-close-other-tabs"),
             CloseAllTabs => t!("cmd-close-all-tabs"),
+            PinTab => t!("cmd-pin-tab"),
+            UnpinTab => t!("cmd-unpin-tab"),
             ReopenClosed => t!("cmd-reopen-closed"),
             NextTab => t!("cmd-next-tab"),
             PreviousTab => t!("cmd-previous-tab"),

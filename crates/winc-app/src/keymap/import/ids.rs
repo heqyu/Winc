@@ -175,6 +175,8 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         &["CloseAllEditors"],
         &["workbench.action.closeAllEditors"],
     ),
+    (PinTab, &[], &["workbench.action.pinEditor"]),
+    (UnpinTab, &[], &["workbench.action.unpinEditor"]),
     (
         ReopenClosed,
         &["ReopenClosedTab"],

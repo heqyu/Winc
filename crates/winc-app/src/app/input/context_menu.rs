@@ -162,6 +162,10 @@ pub enum MenuCommand {
     /// 关闭所有没有未保存修改的标签。
     CloseSaved,
     CloseAll,
+    /// 固定右键点击的标签。
+    Pin,
+    /// 取消固定右键点击的标签。
+    Unpin,
     /// 在右边、下边拆出新窗格打开这个标签。
     SplitRight,
     SplitDown,
@@ -783,6 +787,8 @@ impl MenuCommand {
             MenuCommand::SaveAs => Action::SaveAs,
             MenuCommand::Close => Action::CloseTab,
             MenuCommand::CloseOthers => Action::CloseOtherTabs,
+            MenuCommand::Pin => Action::PinTab,
+            MenuCommand::Unpin => Action::UnpinTab,
             MenuCommand::SplitRight => Action::SplitRight,
             MenuCommand::SplitDown => Action::SplitDown,
             MenuCommand::MoveToSplitRight => Action::MoveToSplitRight,

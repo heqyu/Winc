@@ -72,6 +72,7 @@ pub use workspace::tree::{
 pub use workspace::watch::{Changes, Watcher};
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// 编辑器状态：打开的文档（每个对应一个标签）和工作区。
@@ -566,18 +567,71 @@ impl Editor {
         self.insert_document(document)
     }
 
-    /// 把新文档作为前台窗格的最后一个标签，沿用窗口的只读状态，返回它的标签序号（从 0 起）。
+    /// 把新文档作为前台窗格的标签，沿用窗口的只读状态，返回它的标签序号（从 0 起）：
+    /// 未固定的排在最后，固定的排在其他固定标签之后。
     fn insert_tab(&mut self, mut document: Document) -> usize {
         document.set_all_locked(self.all_locked);
         document.set_align_columns(self.align_columns);
         document.claim_view(self.panes.focused);
-        let index = self.panes.shown;
+        let index = match document.pinned {
+            true => self.pinned_count(),
+            false => self.panes.shown,
+        };
         self.documents.insert(index, document);
         self.panes.shown += 1;
         if let Some(active) = self.active.as_mut().filter(|a| **a >= index) {
             *active += 1;
         }
         index
+    }
+
+    /// 返回前台窗格固定的标签个数。固定的标签排在标签栏最前面（见 [`Self::set_pinned`]）。
+    pub fn pinned_count(&self) -> usize {
+        self.tabs().iter().filter(|doc| doc.pinned).count()
+    }
+
+    /// 固定或取消固定第 `index` 个标签，返回是否改动。
+    ///
+    /// 固定后移到前面固定区的末尾，取消后移到固定区之后的第一个位置；当前标签跟着同一个文档走。
+    /// 同一文档开在其他窗格时，那里的顺序也一并调整。批量关闭（关闭其他、关闭全部等）保留固定
+    /// 的标签，快捷键和中键也不能关闭它们（见 `App::close_tab`）。
+    pub fn set_pinned(&mut self, index: usize, pinned: bool) -> bool {
+        if index >= self.panes.shown || self.documents[index].pinned == pinned {
+            return false;
+        }
+        self.documents[index].pinned = pinned;
+        self.sort_pinned();
+        true
+    }
+
+    /// 把固定的标签移到各窗格标签的最前面，其余标签的相对顺序不变；返回是否有改动。
+    ///
+    /// 恢复现场、合并窗格之后调用：固定状态记在文档上，恢复出来的顺序里可能夹着终端等未固定
+    /// 的标签。
+    pub fn sort_pinned(&mut self) -> bool {
+        let shown = self.panes.shown;
+        let active = self.active().map(|doc| doc.id);
+        let before: Vec<DocumentId> = self.tabs().iter().map(|doc| doc.id).collect();
+        if let Some(front) = self.documents.get_mut(..shown) {
+            front.sort_by_key(|doc| !doc.pinned);
+        }
+        let after: Vec<DocumentId> = self.tabs().iter().map(|doc| doc.id).collect();
+        let mut changed = before != after;
+        if changed {
+            self.active = active.and_then(|id| self.index_of(id));
+        }
+        let pinned: HashMap<DocumentId, bool> = self
+            .documents
+            .iter()
+            .map(|doc| (doc.id, doc.pinned))
+            .collect();
+        for pane in &mut self.panes.others {
+            let before = pane.tabs.clone();
+            pane.tabs
+                .sort_by_key(|id| !pinned.get(id).copied().unwrap_or(false));
+            changed |= before != pane.tabs;
+        }
+        changed
     }
 
     /// 窗口是否把全部文档设为只读。
@@ -687,11 +741,22 @@ impl Editor {
 
     /// 把第 `from` 个标签移动到第 `to` 个的位置，活动标签仍然指向同一个文档。
     ///
-    /// `from` 或 `to` 越界，或二者相等时不做任何改动。
-    pub fn move_document(&mut self, from: usize, to: usize) {
+    /// 固定的标签只能在前面的固定区里移动，未固定的只能在其后：目标跨过两者的分界时改放到所在
+    /// 区的边界。`from` 或 `to` 越界、或移动前后位置相同时不做任何改动，返回 `None`；否则返回
+    /// 标签最后所在的下标。
+    pub fn move_document(&mut self, from: usize, to: usize) -> Option<usize> {
         let shown = self.panes.shown;
-        if from >= shown || to >= shown || from == to {
-            return;
+        if from >= shown || to >= shown {
+            return None;
+        }
+        let pinned = self.documents[from].pinned;
+        let boundary = self.pinned_count();
+        let to = match pinned {
+            true => to.min(boundary.saturating_sub(1)),
+            false => to.max(boundary),
+        };
+        if from == to {
+            return None;
         }
 
         let document = self.documents.remove(from);
@@ -703,6 +768,7 @@ impl Editor {
             a if to <= a && a < from => a + 1,
             a => a,
         });
+        Some(to)
     }
 
     /// 同步磁盘上 `from` 到 `to` 的改名（文件或目录）。
@@ -950,6 +1016,7 @@ fn replace_document(slot: &mut Document, mut fresh: Document) {
     fresh.set_locked(slot.is_locked());
     fresh.set_all_locked(slot.all_locked());
     fresh.set_align_columns(slot.aligns_columns());
+    fresh.pinned = slot.pinned;
     fresh.adopt_parked(slot);
     *slot = fresh;
 }

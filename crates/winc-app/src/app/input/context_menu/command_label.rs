@@ -71,6 +71,8 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::EditTheme => t!("menu-edit-theme"),
         MenuCommand::DeleteTheme => t!("menu-delete-theme"),
         MenuCommand::CloseAll => t!("cmd-close-all-tabs"),
+        MenuCommand::Pin => t!("cmd-pin-tab"),
+        MenuCommand::Unpin => t!("cmd-unpin-tab"),
         MenuCommand::RevealInTree => t!("menu-reveal-in-tree"),
         MenuCommand::RunEdit => t!("cmd-edit-run-configurations"),
         MenuCommand::LspStart => t!("cmd-lsp-start"),

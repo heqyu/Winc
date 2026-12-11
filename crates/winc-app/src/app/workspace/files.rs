@@ -50,6 +50,17 @@ pub enum PlaceholderAction {
     OpenInBrowser,
 }
 
+/// 标签上可以点击的部位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabPart {
+    /// 标签本身：切换、拖动、双击。
+    Body,
+    /// 右端的关闭按钮（未固定的标签）。
+    Close,
+    /// 右端的图钉按钮（固定的标签）：点击取消固定。
+    Pin,
+}
+
 /// 一个标签在标签栏上的位置，绘制时记录，点击时使用。
 #[derive(Debug, Clone, Copy)]
 pub struct TabHit {
@@ -57,8 +68,8 @@ pub struct TabHit {
     pub index: usize,
     /// 标签的矩形（窗口坐标，逻辑像素）。
     pub tab: Rect,
-    /// 关闭按钮的矩形（窗口坐标，逻辑像素）。
-    pub close: Rect,
+    /// 标签右端的按钮（未固定时是关闭，固定时是图钉）的矩形（窗口坐标，逻辑像素）。
+    pub control: Rect,
     /// 标签上的名称是否被截短；没有对应文件的标签据此决定是否显示提示。
     pub elided: bool,
 }
@@ -74,6 +85,11 @@ pub struct TabBar {
     pub list: Option<Rect>,
     /// 全部标签排开的总宽度（逻辑像素）。
     pub content: f32,
+    /// 固定的标签占去的宽度（逻辑像素，含最后一个固定标签后的间距）。这些标签不随横向滚动移动，
+    /// 未固定的标签在其右侧的区域内滚动。
+    pub pinned_width: f32,
+    /// 固定的标签个数；固定的标签总是排在最前面。
+    pub pinned_count: usize,
     /// 每个标签的宽度（逻辑像素），顺序与标签一致。
     pub widths: Vec<f32>,
     /// 用鼠标关闭标签时锁定的宽度：关掉的标签的下标和宽度。
@@ -124,6 +140,8 @@ pub struct TabGhost {
     pub log: bool,
     /// 是终端标签（画终端图标）。
     pub terminal: bool,
+    /// 是固定的标签：不随横向滚动移动。
+    pub pinned: bool,
     /// 关掉时是当前标签（凸起的底色跟着淡出）。
     pub active: bool,
     /// 内容淡出的时钟。
@@ -134,23 +152,48 @@ pub struct TabGhost {
 
 impl TabBar {
     /// 返回最大横向滚动位置（逻辑像素）：全部标签的总宽度超出可见范围的部分。
+    ///
+    /// 固定的标签不滚动；全部标签都固定时没有可滚动的内容。
     pub fn max_scroll(&self) -> f32 {
+        if self.pinned_count > 0 && self.pinned_count >= self.widths.len() {
+            return 0.0;
+        }
         (self.content - self.view.w).max(0.0)
     }
 }
 
 impl App {
-    /// 返回坐标 (`x`, `y`) 处的标签下标，以及该点是否在该标签的关闭按钮上。
+    /// 返回坐标 (`x`, `y`) 处的标签下标，以及该点在标签的哪个部位。
     ///
-    /// 不在任何标签上时返回 `None`。关闭按钮的判定范围向四周各扩大 2 逻辑像素。
-    pub(in crate::app) fn tab_at(&self, x: f32, y: f32) -> Option<(usize, bool)> {
+    /// 不在任何标签上时返回 `None`。关闭、图钉按钮的判定范围向四周各扩大 2 逻辑像素；固定标签
+    /// 不随横向滚动，未固定的标签滚到固定标签下面时被遮住，不算命中。
+    pub(in crate::app) fn tab_at(&self, x: f32, y: f32) -> Option<(usize, TabPart)> {
         if !self.tabs.view.contains(x, y) {
             return None;
         }
 
         // 被拖动的标签最后绘制、压在其他标签之上，因此从后向前查找，先判断被拖动的标签。
-        let hit = self.hits.tabs.iter().rev().find(|h| h.tab.contains(x, y))?;
-        Some((hit.index, hit.close.inset(-2.0, -2.0).contains(x, y)))
+        // 未固定的标签滚到固定区下面时被遮住，不算命中。
+        let pinned_count = self.editor.pinned_count();
+        let boundary = self.tabs.view.x + self.tabs.pinned_width;
+        let hit =
+            self.hits.tabs.iter().rev().find(|hit| {
+                hit.tab.contains(x, y) && (hit.index < pinned_count || x >= boundary)
+            })?;
+        let control = hit.control.inset(-2.0, -2.0).contains(x, y);
+        let pinned = self
+            .editor
+            .documents
+            .get(hit.index)
+            .is_some_and(|d| d.pinned);
+        Some((
+            hit.index,
+            match control {
+                false => TabPart::Body,
+                true if pinned => TabPart::Pin,
+                true => TabPart::Close,
+            },
+        ))
     }
 
     /// 打开文件或目录 `path`（拖入窗口的，或在「打开」面板中选择的）。
@@ -200,14 +243,53 @@ impl App {
         self.config.close_tab_on_double_click == Some(true)
     }
 
-    /// 返回预览标签的序号；未启用预览标签、预览标签已关闭或已修改时为 `None`。
+    /// 返回预览标签的序号；未启用预览标签、预览标签已关闭、已修改或已固定时为 `None`。
     ///
-    /// 修改过（有可撤销或重做的修改）的预览标签成为普通标签，撤销修改后仍是普通标签。
+    /// 修改过（有可撤销或重做的修改）的预览标签成为普通标签，撤销修改后仍是普通标签；固定的
+    /// 标签不会被新打开的预览替换。
     pub(crate) fn preview_index(&self) -> Option<usize> {
         let id = self.preview_tab.filter(|_| self.preview_on_click())?;
         let index = self.editor.index_of(id)?;
         let doc = &self.editor.documents[index];
-        (!doc.history.has_changes()).then_some(index)
+        (!doc.history.has_changes() && !doc.pinned).then_some(index)
+    }
+
+    /// 固定或取消固定第 `index` 个标签，返回是否改动。
+    ///
+    /// 固定的标签移到前面固定区的末尾，取消固定后移到固定区之后。固定会让预览标签成为普通标签，
+    /// 因此打开的预览不会再替换它。状态记入现场。
+    pub(in crate::app) fn set_tab_pinned(&mut self, index: usize, pinned: bool) -> bool {
+        let Some(id) = self.editor.tabs().get(index).map(|d| d.id) else {
+            return false;
+        };
+        if pinned {
+            self.keep_tab(index);
+        }
+        if !self.editor.set_pinned(index, pinned) {
+            return false;
+        }
+        if self.preview_tab == Some(id) {
+            self.preview_tab = None;
+        }
+        // 位置变了，下次绘制时按新的位置把当前标签滚入可见范围。
+        self.tabs.revealed = None;
+        self.remember_session();
+        self.request_redraw();
+        true
+    }
+
+    /// 切换第 `index` 个标签的固定状态，返回改动后的状态。
+    pub(in crate::app) fn toggle_tab_pinned(&mut self, index: usize) -> Option<bool> {
+        let doc = self.editor.tabs().get(index)?;
+        let pinned = !doc.pinned;
+        self.set_tab_pinned(index, pinned).then_some(pinned)
+    }
+
+    /// 切换当前标签的固定状态。
+    pub(in crate::app) fn toggle_active_pinned(&mut self) {
+        if let Some(index) = self.editor.active {
+            self.toggle_tab_pinned(index);
+        }
     }
 
     /// 第 `index` 个标签是预览标签时，使其成为普通标签。

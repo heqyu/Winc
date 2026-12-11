@@ -42,6 +42,8 @@ impl Action {
             | CloseTab
             | CloseOtherTabs
             | CloseAllTabs
+            | PinTab
+            | UnpinTab
             | ReopenClosed
             | NextTab
             | PreviousTab

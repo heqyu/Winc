@@ -147,7 +147,10 @@ fn dragging_a_tab_reorders_the_tabs() {
     let lifted = tab_rect(&app, 1);
     assert_eq!(lifted.x + 20.0, x + config.w / 2.0 + 10.0);
     // 鼠标下命中的是正在拖动的标签，而不是被遮挡的标签。
-    assert_eq!(app.tab_at(x + config.w / 2.0 + 10.0, y), Some((1, false)));
+    assert_eq!(
+        app.tab_at(x + config.w / 2.0 + 10.0, y),
+        Some((1, crate::app::TabPart::Body))
+    );
 
     // 拖到最右边之外也只能到最后一个位置，不会拖出标签栏。
     app.on_mouse_move(app.layout.window.w - 4.0, y);
@@ -790,6 +793,96 @@ fn recent_items_are_not_recorded_when_disabled() {
     app.note_opened_file(&dir.join("short.rs"));
     assert!(app.state.recent.is_empty() && app.state.recent_files.is_empty());
     assert_eq!(app.state.last.as_deref(), Some(dir.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 固定标签：移到最前面，仍是当前标签；「关闭全部」保留固定的标签，关闭命令也不能关掉它。
+#[test]
+fn pinning_a_tab_keeps_it_first_and_out_of_bulk_close() {
+    use crate::keymap::Action;
+
+    let dir = search_folder("tabs-pin");
+    let mut app = app_with(&dir, false);
+    for name in ["src/main.rs", "src/config.rs", "Cargo.toml"] {
+        app.open_path(&dir.join(name));
+    }
+    paint(&mut app);
+    assert_eq!(names(&app), ["main.rs", "config.rs", "Cargo.toml"]);
+
+    // 当前是最后打开的 Cargo.toml：固定后移到最前面，仍是当前标签。
+    app.run_action(Action::PinTab);
+    assert_eq!(names(&app), ["Cargo.toml", "main.rs", "config.rs"]);
+    assert_eq!(app.editor.active().unwrap().name(), "Cargo.toml");
+    assert!(app.editor.documents[0].pinned);
+    // 命令面板只列出当前状态下可用的那一个。
+    assert!(!app.action_available(Action::PinTab));
+    assert!(app.action_available(Action::UnpinTab));
+
+    // 再固定 main.rs：排在已有固定标签之后。
+    app.activate_tab(1);
+    app.run_action(Action::PinTab);
+    assert_eq!(names(&app), ["Cargo.toml", "main.rs", "config.rs"]);
+
+    // 关闭全部：未固定的 config.rs 关掉，固定的两个保留。
+    app.run_action(Action::CloseAllTabs);
+    assert_eq!(names(&app), ["Cargo.toml", "main.rs"]);
+    // 快捷键、中键、双击关闭同样关不掉固定的标签。
+    app.close_tab(0);
+    assert_eq!(names(&app), ["Cargo.toml", "main.rs"]);
+
+    // 取消固定后落到未固定区的开头，可以正常关闭。
+    app.run_action(Action::UnpinTab);
+    assert_eq!(app.editor.active().unwrap().name(), "main.rs");
+    assert!(!app.editor.documents[1].pinned);
+    assert_eq!(names(&app), ["Cargo.toml", "main.rs"]);
+    app.run_action(Action::CloseTab);
+    assert_eq!(names(&app), ["Cargo.toml"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 标签放不下时固定标签留在左端，不随横向滚动移出视野；右端是图钉，点击取消固定。
+#[test]
+fn pinned_tabs_stay_at_the_left_when_the_bar_scrolls() {
+    use crate::app::TabPart;
+    use crate::keymap::Action;
+
+    let dir = sample_folder("tabs-pin-scroll");
+    let files: Vec<PathBuf> = (0..14)
+        .map(|i| dir.join(format!("a_fairly_long_file_name_{i}.txt")))
+        .collect();
+    for file in &files {
+        std::fs::write(file, "x\n").unwrap();
+    }
+    let mut app = app_with(&files[0], false);
+    // 固定第一个文件，再打开其余的标签；当前标签是最后打开的。
+    app.run_action(Action::PinTab);
+    for file in &files[1..] {
+        app.open_path(file);
+    }
+    paint(&mut app);
+    app.frame.renderer = Some(offscreen(&app, (700.0, 820.0), SCALE));
+    paint(&mut app);
+
+    // 当前标签在右端，标签栏已滚动；固定的标签仍在最左边、完整可见。
+    assert!(app.tabs.scroll > 0.0);
+    let pinned = app.hits.tabs.iter().find(|h| h.index == 0).unwrap();
+    assert_eq!(pinned.tab.x, app.tabs.view.x);
+    assert!(pinned.tab.right() <= app.tabs.view.right());
+    let body = (pinned.tab.x + 20.0, pinned.tab.y + pinned.tab.h / 2.0);
+    assert_eq!(app.tab_at(body.0, body.1), Some((0, TabPart::Body)));
+    let control = pinned.control;
+    let pin = (control.x + control.w / 2.0, control.y + control.h / 2.0);
+    assert_eq!(app.tab_at(pin.0, pin.1), Some((0, TabPart::Pin)));
+
+    // 点击图钉取消固定。
+    click(&mut app, pin);
+    assert!(!app.editor.documents[0].pinned);
+    assert_eq!(
+        names(&app)[0],
+        files[0].file_name().unwrap().to_string_lossy()
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
