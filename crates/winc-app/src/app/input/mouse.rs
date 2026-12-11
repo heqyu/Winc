@@ -67,7 +67,10 @@ impl App {
             && let Some((index, _)) = self.tab_at(self.pointer.mouse.0, self.pointer.mouse.1)
             && self.editor.documents.get(index).is_some_and(|d| d.id == id)
         {
-            self.tabs.width_lock = self.tabs.widths.get(index).map(|&w| (index, w));
+            // 固定的标签不会关闭，不留下宽度锁定。
+            if !self.editor.documents[index].pinned {
+                self.tabs.width_lock = self.tabs.widths.get(index).map(|&w| (index, w));
+            }
             self.close_tab(index);
         }
 

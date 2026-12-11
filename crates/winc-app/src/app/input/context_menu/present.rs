@@ -704,6 +704,7 @@ impl App {
                     targets.len(),
                     docs.len(),
                     TabFileActions {
+                        pinned: doc.pinned,
                         save,
                         save_as: savable(doc),
                         opened: path.is_some(),

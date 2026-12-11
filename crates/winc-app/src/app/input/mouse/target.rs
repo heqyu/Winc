@@ -319,7 +319,7 @@ impl App {
             Target::LatexStatus => Hover::LatexStatus,
             Target::LatexProblem(line) => Hover::LatexProblem(line),
             Target::LatexSource => Hover::None,
-            Target::Tab(index, on_close) => Hover::Tab(index, on_close),
+            Target::Tab(index, part) => Hover::Tab(index, part != crate::app::TabPart::Body),
             Target::RulerChange(hunk) => Hover::RulerChange(hunk),
             // 指针从诊断移到诊断卡片上时仍指着该诊断，卡片保持显示。
             Target::LspCopy | Target::LspFix | Target::LspTip(_) => match self.pointer.hover {
@@ -637,8 +637,8 @@ impl App {
                 self.terminal.active,
             ));
         }
-        if let Some((index, on_close)) = self.tab_at(x, y) {
-            return Target::Tab(index, on_close);
+        if let Some((index, part)) = self.tab_at(x, y) {
+            return Target::Tab(index, part);
         }
         // 概览标尺上的 Git 改动标记位于滑块左侧，先于滚动条判断。滚动条叠在文件树最下一行和
         // 编辑区右侧文字之上，在这些区域内按下时拖动的是滚动条。
@@ -1204,8 +1204,8 @@ pub(super) enum Target {
     ),
     /// 可编辑的预览中图片的把手。
     ImageHandle,
-    /// 标签，参数为标签下标与是否位于关闭按钮上。
-    Tab(usize, bool),
+    /// 标签，参数为标签下标与标签上被点到的部位。
+    Tab(usize, crate::app::TabPart),
     /// 概览标尺上的改动，参数为改动块的序号。
     RulerChange(usize),
     /// 诊断卡片中的「快速修复」。

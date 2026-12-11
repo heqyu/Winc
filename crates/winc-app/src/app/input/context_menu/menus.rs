@@ -334,6 +334,8 @@ pub fn tree_selection_menu(files: usize, remote: bool) -> Vec<MenuEntry> {
 /// 标签栏菜单中与文件有关的各项是否可用。
 #[derive(Clone, Copy, Default)]
 pub struct TabFileActions {
+    /// 菜单作用的标签已固定：「固定」变成「取消固定」。
+    pub pinned: bool,
     /// 菜单作用的标签中有可以保存的文档。
     pub save: bool,
     /// 右键点击的文档可以选择新的保存路径。
@@ -365,6 +367,10 @@ pub fn tab_menu(
     use MenuEntry::{Item, Separator};
 
     vec![
+        match file.pinned {
+            true => Item(Unpin, true),
+            false => Item(Pin, true),
+        },
         Item(Close, true),
         Item(CloseOthers, selected < count),
         Item(CloseLeft, first > 0),

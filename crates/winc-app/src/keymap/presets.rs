@@ -806,6 +806,14 @@ pub(super) const VSCODE: &[PresetRow] = &[
     row(CloseWindow, Global, &["shift+cmd+w"], &["ctrl+shift+w"]),
     row(CloseOtherTabs, Global, &["alt+cmd+t"], &[]),
     row(CloseAllTabs, Global, &["cmd+k cmd+w"], &["ctrl+k ctrl+w"]),
+    row(
+        PinTab,
+        Global,
+        &["cmd+k shift+enter"],
+        &["ctrl+k shift+enter"],
+    ),
+    // VS Code 的方案里取消固定是 `⌘K P`，这里已经是「复制当前文件路径」，改用 `⇧P`。
+    row(UnpinTab, Global, &["cmd+k shift+p"], &["ctrl+k shift+p"]),
     row(SplitRight, Global, &["cmd+\\"], &["ctrl+\\"]),
     row(SplitDown, Global, &["cmd+k cmd+\\"], &["ctrl+k ctrl+\\"]),
     row(

@@ -95,6 +95,7 @@ fn sample() -> State {
                     Tab::Untitled("untitled-1f".into()),
                     Tab::File(PathBuf::from("/a/项目/lib.rs")),
                 ],
+                pinned: vec![0],
                 active: Some(2),
                 bookmarks: vec![(PathBuf::from("/a/项目/main.rs"), vec![0, 41])],
                 outline: vec![(
@@ -202,6 +203,7 @@ fn sample() -> State {
             Session {
                 folder: PathBuf::from("/b"),
                 tabs: vec![Tab::File(PathBuf::from("/b/x"))],
+                pinned: Vec::new(),
                 active: None,
                 bookmarks: Vec::new(),
                 outline: Vec::new(),
@@ -798,6 +800,7 @@ fn sessions_are_kept_per_folder() {
     state.set_session(Session {
         folder: PathBuf::from("/b"),
         tabs: vec![],
+        pinned: Vec::new(),
         active: None,
         bookmarks: Vec::new(),
         outline: Vec::new(),

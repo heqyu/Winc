@@ -129,9 +129,17 @@ impl Editor {
         }
         let mut doc = self.documents.remove(index);
         doc.show_in(self.panes.focused, from);
-        self.documents.insert(shown, doc);
+        // 固定的标签仍然放在固定区的末尾，其余排在最后。
+        let at = match doc.pinned {
+            true => self.pinned_count(),
+            false => shown,
+        };
+        self.documents.insert(at, doc);
         self.panes.shown += 1;
-        shown
+        if let Some(active) = self.active.as_mut().filter(|a| **a >= at) {
+            *active += 1;
+        }
+        at
     }
 
     /// 前台窗格没有标签、又不是唯一的窗格时去掉它，前台换成它后面的窗格（没有时换成前面的）；
@@ -206,6 +214,7 @@ impl Editor {
             .retain(|&(pane, _), _| pane == self.panes.focused);
         self.panes.tree = Node::Pane(self.panes.focused);
         self.panes.clear_expanded_if_single();
+        self.sort_pinned();
     }
 
     /// 按窗格树和各窗格的标签恢复拆分：`panes` 中每一项是（窗格编号，标签，当前标签）。
@@ -251,5 +260,6 @@ impl Editor {
                 self.bring(index);
             }
         }
+        self.sort_pinned();
     }
 }

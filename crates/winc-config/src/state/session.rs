@@ -20,6 +20,10 @@ pub(super) fn session_json(session: &Session) -> Json {
         Tab::Untitled(name) => Json::object(vec![("untitled", Json::String(name.clone()))]),
     };
     let mut items = vec![("files", Json::Array(session.tabs.iter().map(tab).collect()))];
+    if !session.pinned.is_empty() {
+        let pinned = session.pinned.iter().map(|&i| Json::Number(i as f64));
+        items.push(("pinned", Json::Array(pinned.collect())));
+    }
     if !session.folder.as_os_str().is_empty() {
         items.insert(0, ("folder", path(&session.folder)));
     }
@@ -165,6 +169,18 @@ pub(super) fn read_session(
         .filter(|n| *n >= 0.0 && n.fract() == 0.0)
         .map(|n| n as usize)
         .filter(|&i| i < tabs.len());
+    let mut pinned: Vec<usize> = (s
+        .get("pinned")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten())
+    .filter_map(Json::as_number)
+    .filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0)
+    .map(|n| n as usize)
+    .filter(|&i| i < tabs.len())
+    .collect();
+    pinned.sort_unstable();
+    pinned.dedup();
     let bookmarks = s
         .get("bookmarks")
         .and_then(Json::as_object)
@@ -306,6 +322,7 @@ pub(super) fn read_session(
     Some(Session {
         folder,
         tabs,
+        pinned,
         active,
         bookmarks,
         outline,

@@ -1283,10 +1283,13 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             }
             let hit = app.hits.tabs.iter().find(|h| h.index == index)?;
             if close {
-                return Some((
-                    hit.close,
-                    with_key(t!("workspace-tip-close-tab"), Some(Action::CloseTab)),
-                ));
+                // 固定标签右端是图钉，点击取消固定。
+                let doc = app.editor.documents.get(index)?;
+                let label = match doc.pinned {
+                    true => with_key(t!("workspace-tip-unpin-tab"), Some(Action::UnpinTab)),
+                    false => with_key(t!("workspace-tip-close-tab"), Some(Action::CloseTab)),
+                };
+                return Some((hit.control, label));
             }
             let doc = app.editor.documents.get(index)?;
             let title = doc.name();

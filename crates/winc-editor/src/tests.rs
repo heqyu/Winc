@@ -114,6 +114,47 @@ fn moving_a_tab_keeps_the_active_document() {
 }
 
 #[test]
+fn pinned_tabs_stay_first_and_cannot_cross_into_the_other_region() {
+    let mut editor = Editor::default();
+    for _ in 0..4 {
+        editor.new_untitled();
+    }
+    let ids: Vec<_> = editor.documents.iter().map(|d| d.id).collect();
+    let order = |e: &Editor| e.documents.iter().map(|d| d.id).collect::<Vec<_>>();
+
+    // 固定最后一个标签：移到前面固定区的末尾，当前标签仍指向它。
+    editor.active = Some(3);
+    assert!(editor.set_pinned(3, true));
+    assert_eq!(order(&editor), [ids[3], ids[0], ids[1], ids[2]]);
+    assert_eq!(editor.active().unwrap().id, ids[3]);
+    assert_eq!(editor.pinned_count(), 1);
+
+    // 再固定一个：排在已有固定标签之后。
+    assert!(editor.set_pinned(3, true));
+    assert_eq!(order(&editor), [ids[3], ids[2], ids[0], ids[1]]);
+    assert_eq!(editor.pinned_count(), 2);
+
+    // 固定的标签不能移到未固定区，未固定的也不能挤进固定区：都放到分界处。
+    editor.move_document(0, 3);
+    assert_eq!(order(&editor), [ids[2], ids[3], ids[0], ids[1]]);
+    editor.move_document(3, 0);
+    assert_eq!(order(&editor), [ids[2], ids[3], ids[1], ids[0]]);
+    assert_eq!(editor.pinned_count(), 2);
+
+    // 取消固定：已经在未固定区开头的不动，否则落到那里。
+    assert!(editor.set_pinned(1, false));
+    assert_eq!(order(&editor), [ids[2], ids[3], ids[1], ids[0]]);
+    assert_eq!(editor.pinned_count(), 1);
+
+    // 恢复现场后可能夹着未固定的标签，重排后固定标签回到最前面。
+    editor.documents[0].pinned = false;
+    editor.documents[2].pinned = true;
+    assert!(editor.sort_pinned());
+    assert_eq!(order(&editor), [ids[1], ids[2], ids[3], ids[0]]);
+    assert_eq!(editor.pinned_count(), 1);
+}
+
+#[test]
 fn reading_tabs_hold_markdown_without_editable_text() {
     let mut editor = Editor::default();
     let ready = |text: &str| Reading::Ready(text.into());

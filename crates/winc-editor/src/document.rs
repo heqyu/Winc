@@ -527,6 +527,8 @@ pub struct Document {
     pub hex: Option<Box<crate::hex::HexView>>,
     /// 编辑区显示终端而不是文本；会话由界面层管理，没有对应的文件。
     pub terminal: bool,
+    /// 标签是否固定：固定的标签排在标签栏最前面，批量关闭时保留，快捷键和中键不关闭它。
+    pub pinned: bool,
     /// 切换到预览之前的 `readonly`：SVG 的预览期间强制只读，切回源代码时恢复该值。
     readonly_before_preview: bool,
     /// 分栏预览（`PreviewMode::Split`）：文本仍然显示，右侧的预览由界面管理。
@@ -679,6 +681,7 @@ impl Document {
             log: None,
             hex: None,
             terminal: false,
+            pinned: false,
             readonly_before_preview: false,
             split: false,
             rendered: false,
