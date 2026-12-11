@@ -376,6 +376,7 @@ workspace-tip-commit-menu = 更多提交方式
 workspace-tip-git-log = Git 日志
 workspace-tip-git-refresh = 刷新
 workspace-tip-more-actions = 更多操作
+workspace-tip-more-buttons = 更多按钮
 workspace-tip-file-details = { $size } · 修改于 { $time }
 workspace-tip-missed-notices = 有未查看的提示
 workspace-tip-show-as-tree = 以树形显示
@@ -571,3 +572,7 @@ workspace-project-copy-failed = 拷贝失败：{ $error }
 workspace-project-ext-invalid = 项目的 .winc/ext.json 中有 { $count } 条规则无法使用，已跳过，原因见标准错误输出
 workspace-project-confirm-run = 要运行项目扩展「{ $name }」的命令吗？
 workspace-project-confirm-run-detail = 此命令来自项目的 .winc/ext.json，将在终端中以当前用户的权限执行。请仅在信任此项目时运行。
+
+workspace-picker-snippets = { $count } 个代码片段
+workspace-picker-snippets-placeholder = 搜索代码片段
+workspace-picker-no-matching-snippets = 没有匹配的代码片段

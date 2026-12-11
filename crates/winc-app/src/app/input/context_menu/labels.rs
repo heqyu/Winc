@@ -8,6 +8,44 @@ impl App {
     /// 返回命令 `command` 的菜单项文字。
     pub(crate) fn menu_label(&self, command: MenuCommand) -> MenuLabel {
         match command {
+            MenuCommand::PluginContribution(index) => {
+                MenuLabel::plain(self.plugin_menu_title(index))
+            }
+            MenuCommand::PluginButton(index) => MenuLabel::plain(&self.plugin_button_title(index)),
+            MenuCommand::Language(index)
+            | MenuCommand::UseLanguage(index)
+            | MenuCommand::SkipOnSave(index) => MenuLabel::plain(
+                self.editor
+                    .languages()
+                    .get(index)
+                    .map_or("", |language| language.name),
+            ),
+            MenuCommand::PluginGrant(index, grant) => {
+                let label = self.plugin_grant_label(index, grant);
+                MenuLabel::plain(&label)
+            }
+            MenuCommand::PluginPick(index) => self.discover_label(index),
+            MenuCommand::PluginChoice(index) => {
+                let label =
+                    self.overlays
+                        .context_menu
+                        .as_ref()
+                        .and_then(|menu| match menu.target {
+                            MenuTarget::PluginChoice(row) => {
+                                self.plugin_setting(row)?.1.option_label(index)
+                            }
+                            MenuTarget::PluginInputChoice(field) => self
+                                .overlays
+                                .plugin_input
+                                .as_ref()?
+                                .fields
+                                .get(field)?
+                                .spec
+                                .option_label(index),
+                            _ => None,
+                        });
+                MenuLabel::plain(label.unwrap_or(""))
+            }
             MenuCommand::OpenRecent(i) | MenuCommand::RemoveRecentFolder(i) => self.recent_label(i),
             // 项目扩展的命令：标题是命令的名字，悬停提示是目标目录。
             MenuCommand::Project(i) => self.project_command_label(i),
@@ -186,6 +224,7 @@ impl App {
                 }
             }
             MenuCommand::StatusPlace(i) => self.location_menu_label(i),
+            MenuCommand::UpdatePluginFromGit => self.plugin_update_menu_label(command.label()),
             MenuCommand::CommitMessage(_) | MenuCommand::CommitCoAuthor(_) => self
                 .compose_menu_label(command)
                 .unwrap_or_else(|| MenuLabel::plain("")),

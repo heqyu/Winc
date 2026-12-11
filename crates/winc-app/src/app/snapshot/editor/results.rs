@@ -8,6 +8,16 @@ use crate::layout::{
     RESULTS_DEFAULT_ROWS, ResultsHit, Scrollbar, SearchButton, SearchParts, results_max_rows,
 };
 
+/// 在 `at` 处双击：第二次按下紧接着第一次。`snapshot::double_click` 标了 `#[cfg(unix)]`，
+/// 这里留一份不受限制的，Windows 上也跑这条测试。
+fn double_click(app: &mut App, at: (f32, f32)) {
+    click(app, at);
+    if let Some(last) = &mut app.pointer.last_click {
+        last.at = std::time::Instant::now();
+    }
+    click(app, at);
+}
+
 /// 生成一份 80 行的日志样本：第 7、27、47、67 行含 `ERROR`，返回临时目录和文件路径。
 fn sample(name: &str) -> (PathBuf, PathBuf) {
     claim_folder(name);

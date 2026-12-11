@@ -448,6 +448,7 @@ workspace-tip-commit-menu = More commit options
 workspace-tip-git-log = Git log
 workspace-tip-git-refresh = Refresh
 workspace-tip-more-actions = More actions
+workspace-tip-more-buttons = More Buttons
 workspace-tip-file-details = { $size } · Modified { $time }
 workspace-tip-missed-notices = Missed notices
 workspace-tip-show-as-tree = Show as Tree
@@ -674,3 +675,7 @@ workspace-project-copy-failed = Couldn’t copy the files: { $error }
 workspace-project-ext-invalid = { $count } rules in the project’s .winc/ext.json can’t be used and were skipped; the reasons go to standard error
 workspace-project-confirm-run = Run the command of the project extension “{ $name }”?
 workspace-project-confirm-run-detail = This command comes from the project’s .winc/ext.json and runs in the terminal with your user permissions. Run it only if you trust this project.
+
+workspace-picker-snippets = { $count } snippets
+workspace-picker-snippets-placeholder = Search snippets
+workspace-picker-no-matching-snippets = No matching snippets
