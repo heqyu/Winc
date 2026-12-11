@@ -186,6 +186,8 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::LogCopyMessage => t!("menu-log-copy-message"),
         MenuCommand::LogCopyPatch => t!("menu-log-copy-patch"),
         MenuCommand::CommitLink(_) => t!("menu-log-open-link"),
+        // 项目扩展的命令：标题就是命令的名字，见 `App::project_command_label`。
+        MenuCommand::Project(_) => "",
         MenuCommand::LogOpenInBrowser => t!("git-open-in-browser"),
         MenuCommand::LogCopyWebLink => t!("git-copy-web-link"),
         MenuCommand::LogCompareWithLocal => t!("menu-log-compare-with-local"),

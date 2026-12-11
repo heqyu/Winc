@@ -663,3 +663,14 @@ workspace-recent-clear-title = Clear Recent?
 workspace-recent-clear-detail = Only recent records will be removed. Files and folders on disk will stay as they are.
 workspace-recent-more = More…
 workspace-recent-remote = { $name } ({ $host })
+
+## Project extensions (.winc/ext.json)
+
+workspace-project-allow = Allow
+workspace-project-confirm-copy = Allow “{ $name }” to empty the folder { $path }?
+workspace-project-confirm-copy-detail = This command comes from the project’s .winc/ext.json: before copying, it deletes every existing file in this folder so that only the files copied now remain. Allow it only if you trust this project.
+workspace-project-copy-done = Copied { $count } file(s) to { $path }
+workspace-project-copy-failed = Couldn’t copy the files: { $error }
+workspace-project-ext-invalid = { $count } rules in the project’s .winc/ext.json can’t be used and were skipped; the reasons go to standard error
+workspace-project-confirm-run = Run the command of the project extension “{ $name }”?
+workspace-project-confirm-run-detail = This command comes from the project’s .winc/ext.json and runs in the terminal with your user permissions. Run it only if you trust this project.

@@ -343,3 +343,8 @@ editor-json-too-deep = Couldn’t { $action ->
         [compact] minify
        *[pretty] pretty-print
     } JSON: nesting is deeper than { $depth } levels
+
+## Localization hints (the localize section of .winc/ext.json)
+
+editor-localize-no-table = Couldn’t read the localization table (see localize in .winc/ext.json)
+editor-localize-synced = Updated { $updated } localization comment(s); { $unchanged } already up to date; { $skipped } without IDs

@@ -190,18 +190,26 @@ impl App {
             self.overlays.picker.recent = recent.len();
             hits.splice(0..0, recent);
         }
+        // 项目扩展（`.winc/ext.json`）的命令接在面板自带的命令之后，行号见
+        // `project_ext::project_palette_hit`。
+        let project = self.project_palette_hits(&query);
+        hits.extend(project);
         self.overlays.picker.hits = hits;
     }
 
     /// 执行选中的命令：关闭面板，并将该命令记为最近执行（最多保留 5 条）。
     pub(in crate::app) fn palette_accept(&mut self) {
-        let Some(&action) = self
-            .overlays
-            .picker
-            .hits
-            .get(self.overlays.picker.selected)
-            .and_then(|&i| palette().get(i))
-        else {
+        let Some(&hit) = self.overlays.picker.hits.get(self.overlays.picker.selected) else {
+            return;
+        };
+        // 项目扩展的命令没有键位表里的条目（不记入最近执行），按规则文件中的序号执行。
+        if let Some(index) = crate::app::project_ext::project_palette_command(hit) {
+            self.close_picker();
+            self.run_palette_project_command(index);
+            self.request_redraw();
+            return;
+        }
+        let Some(&action) = palette().get(hit) else {
             return;
         };
         self.close_picker();

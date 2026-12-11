@@ -560,3 +560,14 @@ workspace-recent-clear-title = 清空最近列表？
 workspace-recent-clear-detail = 仅移除最近打开的记录，磁盘上的文件和目录不会更改。
 workspace-recent-more = 更多…
 workspace-recent-remote = { $name }（{ $host }）
+
+## 项目扩展（.winc/ext.json）
+
+workspace-project-allow = 允许
+workspace-project-confirm-copy = 允许「{ $name }」清空目录 { $path } 吗？
+workspace-project-confirm-copy-detail = 此命令来自项目的 .winc/ext.json：拷贝前先删除这个目录中的全部现有文件，只留下这次拷入的文件。请仅在信任此项目时允许。
+workspace-project-copy-done = 已拷贝 { $count } 个文件到 { $path }
+workspace-project-copy-failed = 拷贝失败：{ $error }
+workspace-project-ext-invalid = 项目的 .winc/ext.json 中有 { $count } 条规则无法使用，已跳过，原因见标准错误输出
+workspace-project-confirm-run = 要运行项目扩展「{ $name }」的命令吗？
+workspace-project-confirm-run-detail = 此命令来自项目的 .winc/ext.json，将在终端中以当前用户的权限执行。请仅在信任此项目时运行。

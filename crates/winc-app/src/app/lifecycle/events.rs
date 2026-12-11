@@ -681,6 +681,9 @@ impl App {
             UserEvent::GitUndoCommit => self.undo_last_commit(),
             UserEvent::ReplaceAllConfirmed(total) => self.replace_all_confirmed(total),
             UserEvent::RunApproved(config) => self.approved_run(*config),
+            UserEvent::ProjectCommandApproved(approved) => {
+                self.approved_project_command(*approved);
+            }
             UserEvent::TerminalClose(id, whole) => self.confirmed_terminal_close(id, whole),
             UserEvent::TerminalRestart(id) => self.confirmed_terminal_restart(id),
             UserEvent::PythonEnvironment(venv, load) => {
@@ -1012,6 +1015,8 @@ impl App {
         earliest(&mut wake, self.sync_outline(now));
 
         earliest(&mut wake, self.blame_tick(now));
+
+        self.localize_tick();
 
         earliest(&mut wake, self.auto_fetch_tick(now));
 

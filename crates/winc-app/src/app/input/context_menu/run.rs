@@ -7,6 +7,11 @@ use super::*;
 impl App {
     /// 处理菜单中选中的命令 `command`：作用于弹出菜单时记录的目标。
     pub(in crate::app) fn run_menu_command(&mut self, command: MenuCommand) {
+        // 项目扩展的命令作用于弹出菜单时记下的目标，见 `App::run_project_command`。
+        if let MenuCommand::Project(index) = command {
+            self.run_project_command(index);
+            return;
+        }
         // 「未提交的更改」中的逐行追溯作用于所有文件，同命令「Git：逐行追溯」。
         if command == MenuCommand::ToggleBlame && self.combined_active() {
             self.overlays.context_menu = None;

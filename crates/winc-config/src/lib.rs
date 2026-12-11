@@ -10,6 +10,7 @@ pub mod files;
 mod font;
 mod json;
 mod project;
+mod project_ext;
 mod run;
 mod state;
 mod version;
@@ -28,6 +29,10 @@ pub use json::Json;
 pub use project::{
     PROJECT_EXTENSION, PROJECT_EXTENSIONS, ProjectError, ProjectFolder, ProjectKind, idea_folders,
     is_project_file, parse_project, project_kind, read_project, write_project,
+};
+pub use project_ext::{
+    Copy, CopyMode, LinkRule, LinkTarget, Localize, Menu, Op, ProjectCommand, ProjectExt,
+    SyncScope, load_project_ext, parse_project_ext, project_ext_path,
 };
 pub use run::{
     RunConfig, affects_detected_configs, create_run_configs, detected_run_configs,

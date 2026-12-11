@@ -32,7 +32,7 @@ pub use document::disk::{
 };
 pub use document::encoding::Encoding;
 pub use document::large::LargeText;
-pub use document::lsp::Inlay;
+pub use document::lsp::{EXTRA_SERVER, Inlay};
 pub use document::progress::ReadProgress;
 pub use document::swatches::SWATCH_CELLS;
 pub use document::{
