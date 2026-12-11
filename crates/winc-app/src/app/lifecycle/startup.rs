@@ -58,6 +58,8 @@ impl App {
             terminal: terminal::TerminalPanel::default(),
             run: terminal::run::RunConfigs::default(),
             remote_projects: Default::default(),
+            project_ext: Default::default(),
+            localize: Default::default(),
             store: crate::app::settings::Store {
                 saved_config: config.clone(),
                 config_path: None,

@@ -13,6 +13,7 @@ use winc_lsp::{Change, Diagnostic, DocumentChanges, PositionEncoding, SyncKind};
 use super::Document;
 use super::diagnostics::{Diagnostics, ProblemLines, char_span, lines_changed};
 use super::edits::ByteEdit;
+pub use inlays::EXTRA_SERVER;
 pub use inlays::Inlay;
 pub(crate) use inlays::Inlays;
 
@@ -358,6 +359,37 @@ impl Document {
             return;
         };
         if let Some(lines) = self.inlays.remove(rope, server) {
+            self.inlays_changed(lines);
+        }
+    }
+
+    /// 用 `inlays` 替换项目扩展（例如本地化提示）放在 `lines` 行范围内的内联提示。它们与语言
+    /// 服务器的提示一样参与排版（顶开后面的文字），但不属于任何一个服务器：服务器刷新、解除
+    /// 接入或关闭内联提示时不动它们。范围外的旧提示一并去掉。返回是否有变化。
+    pub fn set_extra_inlays(&mut self, lines: Range<usize>, inlays: Vec<Inlay>) -> bool {
+        let Some(rope) = self.text.rope() else {
+            return false;
+        };
+        let revision = self.revision;
+        let inlays = (inlays.into_iter())
+            .map(|inlay| Inlay { revision, ..inlay })
+            .collect();
+        let Some(changed) = self
+            .inlays
+            .replace(rope, inlays::EXTRA_SERVER, lines, inlays)
+        else {
+            return false;
+        };
+        self.inlays_changed(changed);
+        true
+    }
+
+    /// 清除项目扩展放的内联提示。
+    pub fn clear_extra_inlays(&mut self) {
+        let Some(rope) = self.text.rope() else {
+            return;
+        };
+        if let Some(lines) = self.inlays.remove(rope, Some(inlays::EXTRA_SERVER)) {
             self.inlays_changed(lines);
         }
     }

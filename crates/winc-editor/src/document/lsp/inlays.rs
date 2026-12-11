@@ -18,6 +18,10 @@ use crate::document::swatches::{SWATCH_CELLS, Swatch};
 /// 排入。
 const LINE_LIMIT: usize = MAX_LINE_CHARS;
 
+/// 项目扩展（`.winc/ext.json`）放的内联提示用的“服务器”标识：与语言服务器分开，服务器刷新、
+/// 解除接入时不影响它们。
+pub const EXTRA_SERVER: u64 = u64::MAX;
+
 /// 一个已放入文档的内联提示。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inlay {

@@ -9,6 +9,8 @@ impl App {
     pub(crate) fn menu_label(&self, command: MenuCommand) -> MenuLabel {
         match command {
             MenuCommand::OpenRecent(i) | MenuCommand::RemoveRecentFolder(i) => self.recent_label(i),
+            // 项目扩展的命令：标题是命令的名字，悬停提示是目标目录。
+            MenuCommand::Project(i) => self.project_command_label(i),
             // 块把手菜单里的各项：标题随操作而定。
             MenuCommand::MarkdownBlock(op) => MenuLabel::plain(op.label()),
             MenuCommand::GroupFolder(i, j) => self.group_folder_label(i, j),

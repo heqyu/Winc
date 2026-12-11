@@ -1,5 +1,6 @@
 //! 源代码中的链接：`⌘` 单击（其他平台为 `Ctrl` 单击）、右键菜单和命令打开光标处的网址、
-//! Markdown 链接、维基链接，或引号中指向现有文件的路径；按住修饰键时鼠标下的链接加下划线，
+//! Markdown 链接、维基链接、引号中指向现有文件的路径，或项目扩展的链接规则
+//! （`.winc/ext.json`，见 `project_ext`）命中的一处文字；按住修饰键时鼠标下的链接加下划线，
 //! 代码中可以转到定义的名字同样加下划线。
 
 use super::*;
@@ -57,6 +58,9 @@ pub(crate) struct TextLink {
     /// 地址，写法同预览中链接的地址：维基链接以 [`WIKI`] 开头；为 `None` 时是名字，单击转到
     /// 定义。
     pub url: Option<String>,
+    /// 项目扩展（`.winc/ext.json`）的链接规则指向的行号，从 1 起；打开后跳到这一行。其他链接
+    /// 没有行号。
+    pub line: Option<usize>,
 }
 
 impl App {
@@ -81,8 +85,10 @@ impl App {
         let start = pos - col;
         let content = doc.text_range(start, start + len)?;
         let markdown = doc.highlighter.language().id == "markdown";
-        let link = link_at(&content, col, markdown)
-            .or_else(|| self.quoted_file_at(doc.path.as_deref()?, &content, col))?;
+        let (link, line) = link_at(&content, col, markdown)
+            .or_else(|| self.quoted_file_at(doc.path.as_deref()?, &content, col))
+            .map(|link| (link, None))
+            .or_else(|| self.project_link_at(&content, col))?;
         let url = match link.target {
             LinkTarget::Address(address) => address,
             LinkTarget::Wiki(name) => format!("{WIKI}{name}"),
@@ -93,6 +99,7 @@ impl App {
             from: start + link.cols.start,
             to: start + link.cols.end,
             url: Some(url),
+            line,
         })
     }
 
@@ -162,6 +169,7 @@ impl App {
             from: start + range.start,
             to: start + range.end,
             url: None,
+            line: None,
         })
     }
 
@@ -173,9 +181,19 @@ impl App {
 
     /// 打开光标处的链接，返回光标是否在链接上。
     pub(in crate::app) fn open_link_at_caret(&mut self) -> bool {
-        let Some(url) = self.link_at_caret().and_then(|link| link.url) else {
+        self.load_project_ext();
+        let Some(link) = self.link_at_caret() else {
             return false;
         };
+        let Some(url) = link.url else {
+            return false;
+        };
+        // 项目扩展的链接规则指向文件的一行：打开后跳到那一行；文件已不在时按地址打开。
+        if let Some(line) = link.line
+            && self.open_project_link_file(&url, line)
+        {
+            return true;
+        }
         self.open_link(&url);
         true
     }
@@ -190,6 +208,10 @@ impl App {
     /// 记下按住修饰键时鼠标下的链接或名字，供绘制下划线和切换指针；鼠标移动、修饰键变化时
     /// 调用，按住修饰键期间每绘制完一帧也调用（滚动、输入会改变鼠标下的文字）。
     pub(in crate::app) fn update_text_link(&mut self) {
+        // 按住修饰键时鼠标下的链接可能来自项目扩展的规则：先看规则文件是否变了。
+        if self.link_modifier() {
+            self.load_project_ext();
+        }
         let link = (self.link_modifier())
             .then(|| self.in_hovered_pane(|app| app.link_under_mouse()))
             .flatten();

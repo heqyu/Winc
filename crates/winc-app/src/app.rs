@@ -13,8 +13,10 @@ pub(crate) mod hits;
 mod hover;
 mod input;
 mod lifecycle;
+mod localize;
 pub(crate) mod lsp;
 pub(crate) mod preview;
+mod project_ext;
 mod release_notes;
 pub(crate) mod remote;
 pub(crate) mod scroll;
@@ -251,6 +253,8 @@ pub enum UserEvent {
     ToolChoice(Box<ToolAnswer>),
     /// 确认框中同意运行参数所指的运行配置。
     RunApproved(Box<terminal::run::RunEntry>),
+    /// 确认框中同意项目扩展的命令清空目标目录。
+    ProjectCommandApproved(Box<project_ext::Approved>),
     /// 提示框中回答了是否信任 Git 仓库（第一个参数）指纹为第二个参数的配置。
     GitTrust(PathBuf, u64, bool),
     /// 已取得用户 shell 的环境，格式化工具在其 `PATH` 中查找。
@@ -830,6 +834,10 @@ pub struct App {
     pub(crate) run: terminal::run::RunConfigs,
     /// 远端目录的项目配置（排除规则和格式化设置）。
     pub(crate) remote_projects: workspace::exclude::RemoteProjects,
+    /// 打开目录的项目扩展（`.winc/ext.json`）：链接规则和右键菜单中的命令。
+    pub(crate) project_ext: project_ext::ProjectExt,
+    /// 本地化提示（项目扩展的 `localize` 一节）：本地化表和各行算好的译文。
+    pub(crate) localize: localize::Localization,
     /// 当前生效的配置。
     pub config: Config,
     /// 配置与状态文件的写回：文件的路径、配置文件当前的内容和配置的版本号。

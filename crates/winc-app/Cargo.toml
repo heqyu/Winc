@@ -30,6 +30,8 @@ arboard.workspace = true
 notify.workspace = true
 unicode-segmentation.workspace = true
 roxmltree.workspace = true
+# 项目扩展（app/project_ext.rs）的链接规则是项目里写的正则；已是工作区依赖，不增加依赖。
+regex.workspace = true
 tempfile = "3"
 # SHA-256：核对下载的远端服务进程（remote/programs.rs）和 Windows 的更新包。签名库已经带着这个
 # 包，版本与它保持一致。

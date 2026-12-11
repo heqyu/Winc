@@ -598,6 +598,8 @@ pub enum MenuCommand {
     /// 日志里的提交：打开说明中编号对应的网页，参数是提交链接规则的序号（规则的来源与顺序见
     /// [`winc_config::load_commit_links`]）。
     CommitLink(usize),
+    /// 项目扩展（`.winc/ext.json`）的一条命令，参数是文件中命令的序号；文字随命令而定。
+    Project(usize),
     /// 在浏览器中打开远程仓库里的这个提交。
     LogOpenInBrowser,
     /// 复制远程仓库里这个提交的网页链接。

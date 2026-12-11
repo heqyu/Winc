@@ -189,6 +189,8 @@ impl App {
     ///
     /// 目标文档已不存在时不弹出。
     pub(in crate::app) fn open_context_menu(&mut self, target: MenuTarget, at: (f32, f32)) {
+        // 项目扩展的规则文件先读到最新的：编辑区菜单的「打开链接」和菜单末尾的命令按它列出。
+        self.load_project_ext();
         // 提交菜单里的操作都在日志所在的仓库里做：先换到这个仓库，菜单按它的分支列出。
         if matches!(target, MenuTarget::LogCommit(_) | MenuTarget::LogCommits(_)) {
             self.follow_log_root();
@@ -1002,6 +1004,8 @@ impl App {
             }
             _ => entries,
         };
+        // 项目扩展（`.winc/ext.json`）中作用于所指文件的命令加在菜单末尾。
+        let entries = self.with_project_commands(&target, entries);
 
         // 菜单上显示的快捷键按菜单弹出的位置取：文件树中取文件树的键位，编辑区中取编辑区的键位，
         // 编辑 Markdown 时取 Markdown 的键位（「粘贴为纯文本」只在这里有键）。

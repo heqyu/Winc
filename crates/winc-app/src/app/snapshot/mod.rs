@@ -26,6 +26,7 @@ mod git_blame_preview;
 mod git_layout;
 mod git_repository_log;
 mod input;
+mod localize;
 #[cfg(unix)]
 mod lsp;
 #[cfg(target_os = "macos")]
@@ -33,6 +34,7 @@ mod memory;
 mod notices;
 mod pictures;
 mod preview;
+mod project_ext;
 #[cfg(unix)]
 mod remote;
 mod selected;
