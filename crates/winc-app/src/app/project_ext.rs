@@ -46,13 +46,13 @@ pub(crate) struct ProjectExt {
 }
 
 /// 命令面板里项目命令的行号接在面板自带的命令之后（`palette()` 的长度起）。
-pub(in crate::app) fn project_palette_hit(index: usize) -> usize {
-    crate::app::palette().len() + index
+pub(in crate::app) fn project_palette_hit(base: usize, index: usize) -> usize {
+    base + index
 }
 
-/// 命令面板中第 `hit` 行对应的项目命令序号；这一行是面板自带的命令时返回 `None`。
-pub(in crate::app) fn project_palette_command(hit: usize) -> Option<usize> {
-    hit.checked_sub(crate::app::palette().len())
+/// 命令面板中第 `hit` 行对应的项目命令序号；这一行不是项目命令时返回 `None`。
+pub(in crate::app) fn project_palette_command(base: usize, hit: usize) -> Option<usize> {
+    hit.checked_sub(base)
 }
 
 impl ProjectExt {
@@ -75,6 +75,7 @@ impl App {
             .active()
             .and_then(|doc| self.document_file_target(doc.id));
         let needle = needle(query);
+        let base = self.overlays.picker.project_base;
         (0..self.project_ext.commands.len())
             .filter(|&index| {
                 self.project_ext.commands.get(index).is_some_and(|command| {
@@ -86,13 +87,13 @@ impl App {
                     matched && applies
                 })
             })
-            .map(project_palette_hit)
+            .map(|index| project_palette_hit(base, index))
             .collect()
     }
 
     /// 命令面板中第 `hit` 行的项目命令的名字；这一行是面板自带的命令时返回 `None`。
     pub(crate) fn project_palette_title(&self, hit: usize) -> Option<String> {
-        let index = project_palette_command(hit)?;
+        let index = project_palette_command(self.overlays.picker.project_base, hit)?;
         Some(self.project_ext.commands.get(index)?.name.clone())
     }
 

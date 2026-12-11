@@ -11,13 +11,16 @@ use super::{
 };
 
 #[test]
-fn palette_rows_follow_the_builtin_commands() {
+fn palette_rows_follow_the_builtin_commands_and_plugins() {
     let builtin = crate::app::palette().len();
-    assert_eq!(project_palette_hit(0), builtin);
-    assert_eq!(project_palette_command(builtin), Some(0));
-    assert_eq!(project_palette_command(builtin + 3), Some(3));
-    assert_eq!(project_palette_command(0), None);
-    assert_eq!(project_palette_command(builtin - 1), None);
+    // 插件条目多少随查询与已装插件变化，项目命令一律排在它们后面。
+    let base = builtin + 4;
+    assert_eq!(project_palette_hit(base, 0), base);
+    assert_eq!(project_palette_command(base, base), Some(0));
+    assert_eq!(project_palette_command(base, base + 3), Some(3));
+    assert_eq!(project_palette_command(base, 0), None);
+    assert_eq!(project_palette_command(base, builtin), None);
+    assert_eq!(project_palette_command(base, base - 1), None);
 }
 
 #[test]

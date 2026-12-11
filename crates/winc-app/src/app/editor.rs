@@ -24,6 +24,7 @@ pub(super) mod navigation;
 pub(super) mod paste;
 pub(crate) mod results;
 pub(super) mod scrollbar;
+pub(super) mod snippet;
 pub(super) mod sticky;
 pub(super) mod symbols;
 

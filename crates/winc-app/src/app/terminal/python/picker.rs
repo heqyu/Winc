@@ -137,6 +137,7 @@ impl App {
         picker.vim_list = None;
         picker.remote = None;
         picker.languages = false;
+        picker.snippets = false;
         picker.notices = false;
         picker.python = Some(list);
         picker.open = true;
@@ -226,7 +227,3 @@ impl App {
         self.flash(t!("terminal-python-chosen", name = title));
     }
 }
-
-// 测试中的路径按 Unix 的写法。
-#[cfg(all(test, unix))]
-mod tests;

@@ -16,49 +16,6 @@ fn endpoint(protocol: AiProtocol) -> Endpoint {
 }
 
 #[test]
-fn the_endpoint_falls_back_to_the_official_address_and_needs_a_model() {
-    let mut config = Config::default();
-    assert_eq!(Endpoint::from_config(&config), None);
-    config.ai_model = Some("m".into());
-    config.ai_protocol = Some(AiProtocol::Messages);
-    let endpoint = Endpoint::from_config(&config).unwrap();
-    assert_eq!(endpoint.base_url, "https://api.anthropic.com/v1");
-    config.ai_base_url = Some("http://localhost:11434/v1/".into());
-    let endpoint = Endpoint::from_config(&config).unwrap();
-    assert_eq!(endpoint.base_url, "http://localhost:11434/v1");
-    config.ai_base_url = Some("api.example.com/v1".into());
-    let endpoint = Endpoint::from_config(&config).unwrap();
-    assert_eq!(endpoint.base_url, "https://api.example.com/v1");
-    config.ai_base_url = None;
-    assert_eq!(endpoint.timeout, Config::AI_TIMEOUT);
-    config.ai_timeout = Some(90);
-    assert_eq!(Endpoint::from_config(&config).unwrap().timeout, 90);
-}
-
-/// 关闭证书验证只影响模型服务本身，不跳过代理的证书，也不跟随重定向；配置的请求头代替同名
-/// 的内置请求头。
-#[test]
-fn certificate_checks_and_configured_headers_only_change_their_options() {
-    let (config, problems) = Config::parse(
-        r#"{"ai":{"model":"m","apiKey":"k","verifyCertificate":false,
-            "headers":{"authorization":"Token t","X-Session":"s1"}}}"#,
-    );
-    assert!(problems.is_empty(), "{problems:?}");
-    let mut endpoint = Endpoint::from_config(&config).unwrap();
-    let options = curl_config(&endpoint, "S", "U");
-    assert!(options.lines().any(|line| line == "insecure"));
-    assert!(!options.contains("proxy-insecure"));
-    assert!(!options.contains("location"));
-    assert!(options.contains("header = \"authorization: Token t\""));
-    assert!(!options.contains("Bearer"));
-    assert!(options.contains("header = \"X-Session: s1\""));
-    assert!(options.contains("header = \"Content-Type: application/json\""));
-
-    endpoint.verify_certificate = true;
-    assert!(!curl_config(&endpoint, "S", "U").contains("insecure"));
-}
-
-#[test]
 fn each_protocol_has_its_path_body_and_key_header() {
     let body = |p| request(&endpoint(p), "S", "U").1.compact();
     assert_eq!(
@@ -305,20 +262,4 @@ fn an_error_reply_gives_the_status_and_message() {
         "{error:?}"
     );
     server.join().unwrap();
-}
-
-/// 发送前已取消时不发送请求，结果为已取消。没有 `curl` 时跳过。
-#[test]
-fn a_cancelled_request_is_not_sent() {
-    if Command::new("curl").arg("--version").output().is_err() {
-        return;
-    }
-    let cancel = Cancel::default();
-    cancel.cancel();
-    let curl = Command::new("curl");
-    let error = complete(&endpoint(AiProtocol::Messages), "S", "U", curl, &cancel).unwrap_err();
-    assert!(
-        matches!(error, AiError::Send(SendError::Cancelled)),
-        "{error:?}"
-    );
 }

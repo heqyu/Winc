@@ -553,6 +553,7 @@ impl App {
                 env: Vec::new(),
             },
             detected: false,
+            plugin: None,
         });
     }
 

@@ -5,6 +5,7 @@ git-unavailable-not-found = 找不到设置的 Git 程序「{ $program }」，�
 git-unavailable-no-developer-tools = 尚未安装命令行开发者工具
 git-version-too-old = Git { $version } 版本过低，部分操作需要 { $minimum } 或更高版本
 git-status-unreadable = 无法读取 git status 的输出
+git-remote-head-missing = 仓库没有提供默认分支
 git-status-truncated = 仓库中更改的文件过多，仅显示前 { $count } 个
 git-push-no-remote = 此仓库未配置远程仓库
 git-branch-no-upstream = 分支「{ $name }」未设置上游
@@ -312,11 +313,12 @@ git-log-hint-open-diff = 打开差异
 git-log-hint-return = 返回
 git-log-hint-file-list = 文件列表
 git-log-hint-exit-compare = 退出比较
+git-log-hint-exit-multi = 退出多选
 git-log-hint-click = 单击
 git-log-hint-view-commit = 查看单个提交
 git-log-hint-double-click = 双击
 git-log-hint-cmd-click = { $key } 单击
-git-log-hint-compare = 比较
+git-log-hint-multi-select = 多选
 git-log-hint-go-back = 后退
 
 ## 提交时间
