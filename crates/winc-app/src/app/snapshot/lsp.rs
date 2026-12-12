@@ -210,11 +210,14 @@ fn server_app(name: &str, fail: bool) -> (App, PathBuf, ServerKey, PathBuf) {
     app.config.lsp_enabled = Some(true);
     app.config.lsp_commands.insert(
         "rust".into(),
-        vec![format!(
-            "\"{}\" \"{uri}\" \"{}\" {mode}",
-            script.display(),
-            trace.display(),
-        )],
+        vec![
+            format!(
+                "\"{}\" \"{uri}\" \"{}\" {mode}",
+                script.display(),
+                trace.display(),
+            )
+            .into(),
+        ],
     );
     let id = app.editor.active().unwrap().id;
     app.probe_lsp(id, false);
@@ -224,6 +227,8 @@ fn server_app(name: &str, fail: bool) -> (App, PathBuf, ServerKey, PathBuf) {
         args: vec![uri.into(), trace.clone().into_os_string(), mode.into()],
         options: None,
         user_options: None,
+        overrides: Vec::new(),
+        plugin_env: false,
         env: Vec::new(),
     };
     (app, dir, key, trace)
@@ -343,6 +348,24 @@ fn lsp_approved_servers_start_without_asking() {
     wait_for(&mut app, |app| !app.lsp_running());
 
     next_run(&mut app);
+    // 将已批准的字符串命令改写为带参数的对象。
+    use winc_config::Json;
+    let args = key
+        .args
+        .iter()
+        .map(|s| Json::String(s.to_str().unwrap().into()));
+    let object = Json::object([
+        (
+            "command",
+            Json::String(key.program.to_str().unwrap().into()),
+        ),
+        ("args", Json::Array(args.collect())),
+    ]);
+    let text = format!(
+        r#"{{"lsp":{{"commands":{{"rust":{}}}}}}}"#,
+        object.compact()
+    );
+    app.config.lsp_commands = winc_config::Config::parse(&text).0.lsp_commands;
     let id = app.editor.active().unwrap().id;
     app.probe_lsp(id, false);
     assert!(!offers(&app, &key));
@@ -362,8 +385,10 @@ fn lsp_approved_servers_start_without_asking() {
     wait_for(&mut app, |app| !app.lsp_running());
 
     let command = &app.config.lsp_commands["rust"][0];
-    let command = format!("{} changed", command.strip_suffix(" ok").unwrap());
-    app.config.lsp_commands.insert("rust".into(), vec![command]);
+    let command = format!("{} changed", command.line.strip_suffix(" ok").unwrap());
+    app.config
+        .lsp_commands
+        .insert("rust".into(), vec![command.into()]);
     app.probe_lsp(second, false);
     let changed = matches!(
         &app.notices.top().unwrap().action,
@@ -382,9 +407,9 @@ fn external_definition_app(name: &str) -> (App, PathBuf, PathBuf, PathBuf, PathB
     let uri = winc_lsp::file_uri(&project.join("short.rs")).unwrap();
     let other_trace = source.join("other-messages.jsonl");
     let commands = app.config.lsp_commands.get_mut("rust").unwrap();
-    let other = commands[0].replace(trace.to_str().unwrap(), other_trace.to_str().unwrap());
-    commands[0].push_str(&format!(" \"{uri}\""));
-    commands.push(other);
+    let other = (commands[0].line).replace(trace.to_str().unwrap(), other_trace.to_str().unwrap());
+    commands[0].line.push_str(&format!(" \"{uri}\""));
+    commands.push(other.into());
     app.config.lsp_auto_start = Some(true);
     next_run(&mut app);
     let source_id = app.editor.active().unwrap().id;
@@ -616,6 +641,8 @@ fn plugin_servers_found_in_project_folders_ask_before_starting() {
         args: vec![uri.into(), trace.clone().into_os_string(), "ok".into()],
         options: None,
         user_options: None,
+        overrides: Vec::new(),
+        plugin_env: false,
         env: Vec::new(),
     };
     assert!(offers(&app, &key));

@@ -52,7 +52,7 @@ pub(super) fn read_commands(
 pub(super) fn read_server_commands(
     value: &Json,
     name: &str,
-    out: &mut BTreeMap<String, Vec<String>>,
+    out: &mut BTreeMap<String, Vec<crate::LspCommand>>,
     problems: &mut Problems,
 ) {
     let Some(commands) = value.as_object() else {
@@ -66,7 +66,7 @@ pub(super) fn read_server_commands(
         };
         let entry = format!("{name}.{language}");
         let items = match value {
-            Json::String(_) => std::slice::from_ref(value),
+            Json::String(_) | Json::Object(_) => std::slice::from_ref(value),
             Json::Bool(false) => &[],
             Json::Array(items) => items.as_slice(),
             _ => {
@@ -74,16 +74,24 @@ pub(super) fn read_server_commands(
                 continue;
             }
         };
-        let mut list: Vec<String> = Vec::new();
+        let mut list = Vec::new();
         for (index, item) in items.iter().enumerate() {
-            let problems = &mut problems.index(index);
-            match item.as_str().map(str::trim) {
-                Some("") => {}
-                Some(command) if !list.iter().any(|known| known == command) => {
-                    list.push(command.to_owned());
+            let read = |problems: &mut Problems| match item {
+                Json::String(_) | Json::Object(_) => crate::LspCommand::parse(item, problems),
+                _ => {
+                    problems.push(t!("config-lsp-command-item", name = entry.as_str()));
+                    None
                 }
-                Some(_) => {}
-                None => problems.push(t!("config-item-not-string", name = entry.as_str())),
+            };
+            let command = if value.as_array().is_some() {
+                read(&mut problems.index(index))
+            } else {
+                read(problems)
+            };
+            if let Some(command) = command
+                && !list.contains(&command)
+            {
+                list.push(command);
             }
         }
         let off = matches!(value, Json::Bool(false))
@@ -114,14 +122,16 @@ pub(super) fn commands_json(commands: &BTreeMap<String, String>) -> Option<Json>
     (!commands.is_empty()).then(|| Json::object(pairs))
 }
 
-/// 把「语言 → 服务器命令」写成 JSON 对象：只有一条命令的语言写成字符串，不启动服务器的语言写成
+/// 把「语言 → 服务器命令」写成 JSON 对象：只有一条命令的语言直接写出，不启动服务器的语言写成
 /// `false`，其余写成数组。
-pub(super) fn server_commands_json(commands: &BTreeMap<String, Vec<String>>) -> Option<Json> {
+pub(super) fn server_commands_json(
+    commands: &BTreeMap<String, Vec<crate::LspCommand>>,
+) -> Option<Json> {
     let pairs = commands.iter().map(|(id, list)| {
         let value = match list.as_slice() {
             [] => Json::Bool(false),
-            [command] => Json::String(command.clone()),
-            _ => Json::Array(list.iter().cloned().map(Json::String).collect()),
+            [command] => command.json(),
+            _ => Json::Array(list.iter().map(crate::LspCommand::json).collect()),
         };
         (id.as_str(), value)
     });

@@ -4,6 +4,7 @@
 
 mod auto_pairs;
 mod display;
+mod edit;
 mod fields;
 mod plugins;
 mod proxy;
@@ -544,7 +545,7 @@ pub struct Config {
     /// 服务器，配置文件中写作 `false`。
     ///
     /// 第一项为主服务器：只能取一个结果的请求先交给它。
-    pub lsp_commands: BTreeMap<String, Vec<String>>,
+    pub lsp_commands: BTreeMap<String, Vec<crate::LspCommand>>,
     /// 各语言服务器的设置，键是服务器的程序名（不含扩展名，如 `rust-analyzer`）。
     pub lsp_servers: BTreeMap<String, LspServer>,
 }
@@ -1138,7 +1139,7 @@ impl Config {
     fn render(&self, original: Option<(&BTreeMap<String, Json>, &Config)>) -> String {
         /// 顶层的一项：按固定顺序写出的一节，或单个值。
         enum Entry<'a> {
-            Section(Vec<(&'a str, Json)>),
+            Section(&'a str, Vec<(&'a str, Json)>),
             Value(Json),
         }
 
@@ -1199,7 +1200,7 @@ impl Config {
                 items.extend(unknown.map(|(key, value)| (key.as_str(), value.clone())));
             }
             if !items.is_empty() {
-                entries.push((name, Entry::Section(items)));
+                entries.push((name, Entry::Section(name, items)));
             }
         }
         for field in TOP_LEVEL {
@@ -1214,10 +1215,10 @@ impl Config {
 
         let mut out = String::new();
         json::write_object(&mut out, 0, entries, |out, entry, indent| match entry {
-            Entry::Section(items) => {
-                let pairs = items.iter().map(|(key, value)| (*key, value));
-                json::write_object(out, indent, pairs, |out, v, indent| {
-                    v.write_into(out, indent)
+            Entry::Section(section, items) => {
+                let pairs = items.iter().map(|(key, value)| (*key, (*key, value)));
+                json::write_object(out, indent, pairs, |out, (key, v), indent| {
+                    edit::write_field(out, section, key, v, indent)
                 });
             }
             Entry::Value(value) => value.write_into(out, indent),
@@ -1270,8 +1271,8 @@ impl Config {
 
     /// 把相对 `base`（上次读入或写出该文件时的配置）修改过的项写入指定文件，目录不存在时先创建。
     ///
-    /// 其余内容按文件当前的内容保留，其他位置在程序运行期间手动修改的设置不会被覆盖。原文件无法
-    /// 解析或含有注释时，先原样另存为同目录下的 `config.json.bak`，再写出 `self` 的全部设置。
+    /// 单独修改服务器命令时优先编辑对应的条目，保留注释。需要整份写出且原文件无法解析
+    /// 或含有注释时，先原样另存为同目录下的 `config.json.bak`。
     ///
     /// # Errors
     ///
@@ -1290,13 +1291,22 @@ impl Config {
         let original = root.as_ref().and_then(|(root, _)| root.as_object());
         let comments = root.as_ref().is_some_and(|&(_, comments)| comments);
 
+        let edited = original.and_then(|_| {
+            let change = edit::command_change(self, base)?;
+            let source = std::str::from_utf8(&old).ok()?;
+            change.apply(if source.trim().is_empty() {
+                "{}\n"
+            } else {
+                source
+            })
+        });
         let mut backup = None;
-        if original.is_none() || comments {
+        if edited.is_none() && (original.is_none() || comments) {
             let path = path.with_extension("json.bak");
             write_backup(&path, &old, base.has_credentials())?;
             backup = Some(Backup { path, comments });
         }
-        let text = self.render(original.map(|root| (root, base)));
+        let text = edited.unwrap_or_else(|| self.render(original.map(|root| (root, base))));
         if self.has_credentials() {
             write_private(path, &text)?;
         } else {
@@ -1325,7 +1335,7 @@ pub struct Saved {
 pub struct Backup {
     /// 另存的位置。
     pub path: PathBuf,
-    /// 原文件可以解析但含有注释（写出的文件不保留注释）时为真；原文件无法解析时为假。
+    /// 原文件可以解析且含有注释时为真，普通保存会丢失注释。原文件无法解析时为假。
     pub comments: bool,
 }
 

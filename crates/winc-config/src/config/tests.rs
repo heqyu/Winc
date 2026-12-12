@@ -379,3 +379,91 @@ fn forwarded_ports_are_parsed_from_their_remote_side() {
     assert_eq!(ForwardPort::parse("[::1]:80").unwrap().remote(), "[::1]:80");
     assert_eq!(ForwardPort::parse("localhost:80").unwrap().remote(), "80");
 }
+
+#[test]
+fn saving_a_server_preserves_comments_and_other_entries_without_a_backup() {
+    use crate::LspCommand;
+    let text = r#"{
+      // 自定义
+      "lsp":{"commands":{"Python":["ruff server", " ", "ruff server", /* 保留 */
+        {"command":"old","args":[],"env":{"A":"1"}}],
+        "Rust":false, "go":[], "C":["clangd"], "json":"one", "unknown":{"x":1}}},
+      "remote":{"hosts":{"devbox":{"lspCommands":{"Python":"remote --stdio","Rust":[]}}}}
+    }"#;
+    let dir = std::env::temp_dir().join(format!("winc-lsp-write-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    std::fs::write(&path, text).unwrap();
+    let mut config = Config::parse(text).0;
+    let base = config.clone();
+    let list = config.lsp_commands.get_mut("python").unwrap();
+    list[1] = LspCommand::edited(Some(&list[1]), "new --stdio".into());
+    let saved = config.save_to(&path, &base).unwrap();
+    let changed = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.backup.is_none());
+    assert!(!path.with_extension("json.bak").exists());
+    let mut remote = saved.config.clone();
+    remote
+        .remote_hosts
+        .get_mut("devbox")
+        .unwrap()
+        .lsp_commands
+        .get_mut("python")
+        .unwrap()[0] = "changed".to_owned().into();
+    remote.save_to(&path, &saved.config).unwrap();
+    let result = std::fs::read_to_string(&path).unwrap();
+    let single = r#"{"lsp":{"commands":{"python":{"command":"one",/* 保留 */"env":{"A":"B"}}}}}"#;
+    std::fs::write(&path, single).unwrap();
+    let base = Config::parse(single).0;
+    let mut two = base.clone();
+    two.lsp_commands
+        .get_mut("python")
+        .unwrap()
+        .push(LspCommand::edited(None, "two --stdio".into()));
+    two.save_to(&path, &base).unwrap();
+    let added = std::fs::read_to_string(&path).unwrap();
+    let source = r#"{"lsp":{"commands":{"cpp":[" "], /* 保留 */
+        "go":["a",{"command":"b","extra":1},{"command":"c","extra":2}],"C":"one"}}}"#;
+    std::fs::write(&path, source).unwrap();
+    let mut base = Config::parse(source).0;
+    let mut promoted = base.clone();
+    let go = promoted.lsp_commands.get_mut("go").unwrap();
+    go[0] = go.pop().unwrap();
+    let saved = promoted.save_to(&path, &base).unwrap();
+    assert_eq!(saved.config, promoted);
+    base = saved.config;
+    for (id, lines) in [("cpp", &["clangd"][..]), ("c", &["one", "two"])] {
+        let mut config = base.clone();
+        let commands = lines
+            .iter()
+            .map(|line| LspCommand::edited(None, (*line).into()))
+            .collect();
+        config.lsp_commands.insert(id.into(), commands);
+        let saved = config.save_to(&path, &base).unwrap();
+        assert_eq!(saved.config, config);
+        base = saved.config;
+    }
+    let final_text = std::fs::read_to_string(&path).unwrap();
+    assert!(final_text.contains("/* 保留 */"));
+    assert!(final_text.contains(r#"[{"command":"c","extra":2}, {"command":"b","extra":1}]"#));
+    assert!(final_text.contains(r#""C":["one", "two"]"#));
+    assert!(!path.with_extension("json.bak").exists());
+    std::fs::write(&path, "{").unwrap();
+    let mut removed = base.clone();
+    removed.lsp_commands.remove("go");
+    let saved = removed.save_to(&path, &base).unwrap();
+    let backup = saved.backup.unwrap();
+    assert!(!backup.comments);
+    assert_eq!(std::fs::read_to_string(backup.path).unwrap(), "{");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), removed.to_json());
+    assert_eq!(saved.config, removed);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(added.contains(r#"[{"command":"one",/* 保留 */"env":{"A":"B"}},"#));
+    assert_eq!(Config::parse(&added).0, two);
+    assert_eq!(
+        changed,
+        text.replace("\"old\"", "\"new\"")
+            .replace("\"args\":[]", r#""args":["--stdio"]"#)
+    );
+    assert_eq!(result, changed.replace("remote --stdio", "changed"));
+}

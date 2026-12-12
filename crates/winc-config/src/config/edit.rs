@@ -1,0 +1,455 @@
+//! 在原配置的字节范围内修改服务器配置，保留其他条目和注释。
+
+use std::ops::Range;
+
+use super::{Config, Json};
+use crate::LspCommand;
+use crate::plugin::authoring::tree::{self, Node};
+
+type Edit = (Range<usize>, String);
+
+fn quoted(key: &str) -> String {
+    Json::String(key.to_owned()).compact()
+}
+
+/// 跳过注释中的逗号。
+fn comma(text: &str, from: usize, to: usize) -> Option<usize> {
+    let mut rest = text.get(from..to)?.trim_start();
+    loop {
+        if rest.starts_with(',') {
+            return Some(to - rest.len());
+        }
+        rest = if rest.starts_with("//") {
+            rest.split_once(['\n', '\r'])?.1
+        } else {
+            rest.strip_prefix("/*")?.split_once("*/")?.1
+        }
+        .trim_start();
+    }
+}
+
+fn remove(text: &str, object: &Node, keys: &[&str], edits: &mut Vec<Edit>) -> Option<()> {
+    let members = object.members()?;
+    let last = members
+        .iter()
+        .rposition(|m| !keys.contains(&m.key.as_str()));
+    for (index, m) in members.iter().enumerate() {
+        let end = m.value.as_ref()?.end;
+        let removed = keys.contains(&m.key.as_str());
+        if removed {
+            edits.push((m.key_start..end, String::new()));
+        }
+        if removed || last == Some(index) && index + 1 < members.len() {
+            let next = members
+                .get(index + 1)
+                .map_or(object.end - 1, |m| m.key_start);
+            if let Some(at) = comma(text, end, next) {
+                edits.push((at..at + 1, String::new()));
+            }
+        }
+    }
+    Some(())
+}
+
+fn insert(object: &Node, mut fields: String, edits: &mut Vec<Edit>) -> Option<()> {
+    let at = object.start + 1;
+    if !object.members()?.is_empty() {
+        fields.push_str(", ");
+    }
+    edits.push((at..at, fields));
+    Some(())
+}
+
+fn checked(text: &str, edits: &mut [Edit]) -> Option<String> {
+    edits.sort_by_key(|(span, _)| std::cmp::Reverse((span.start, span.end)));
+    let mut out = text.to_owned();
+    let mut end = text.len();
+    for (span, value) in edits {
+        if span.end > end {
+            return None;
+        }
+        end = span.start;
+        out.replace_range(span.clone(), value);
+    }
+    Json::parse_jsonc(&out)?;
+    Some(out)
+}
+
+type Commands = std::collections::BTreeMap<String, Vec<LspCommand>>;
+
+pub(super) struct CommandChange<'a> {
+    host: Option<&'a str>,
+    language: &'a str,
+    old: Option<&'a Vec<LspCommand>>,
+    new: Option<&'a Vec<LspCommand>>,
+}
+
+/// 设置页每次只修改一种语言。文件中的主机名和语言名沿用原文。
+pub(super) fn command_change<'a>(
+    config: &'a Config,
+    base: &'a Config,
+) -> Option<CommandChange<'a>> {
+    if config.lsp_commands == base.lsp_commands && config.remote_hosts == base.remote_hosts {
+        return None;
+    }
+    let mut restored = config.clone();
+    let host = if config.lsp_commands != base.lsp_commands {
+        restored.lsp_commands.clone_from(&base.lsp_commands);
+        None
+    } else {
+        let name = config
+            .remote_hosts
+            .keys()
+            .chain(base.remote_hosts.keys())
+            .find(|name| config.remote_hosts.get(*name) != base.remote_hosts.get(*name))?;
+        let old = base.remote_hosts.get(name);
+        let entry = restored.remote_hosts.entry(name.clone()).or_default();
+        entry.lsp_commands = old
+            .map(|host| host.lsp_commands.clone())
+            .unwrap_or_default();
+        if old.is_none() && *entry == Default::default() {
+            restored.remote_hosts.remove(name);
+        }
+        Some(name.as_str())
+    };
+    if restored != *base {
+        return None;
+    }
+    let commands = |c: &'a Config| -> Option<&'a Commands> {
+        match host {
+            None => Some(&c.lsp_commands),
+            Some(h) => Some(&c.host(h)?.lsp_commands),
+        }
+    };
+    let before = commands(base);
+    let after = commands(config);
+    let mut changes = before
+        .into_iter()
+        .chain(after)
+        .flat_map(Commands::keys)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|language| {
+            let old = before.and_then(|map| map.get(language));
+            let new = after.and_then(|map| map.get(language));
+            (old != new).then_some(CommandChange {
+                host,
+                language,
+                old,
+                new,
+            })
+        });
+    let change = changes.next()?;
+    changes.next().is_none().then_some(change)
+}
+
+impl CommandChange<'_> {
+    pub(super) fn apply(&self, text: &str) -> Option<String> {
+        let root = tree::parse(text)?;
+        let mut path = if let Some(host) = self.host {
+            let name = root
+                .get("remote")
+                .and_then(|r| r.get("hosts"))
+                .and_then(Node::members)
+                .and_then(|ms| {
+                    ms.iter()
+                        .filter(|m| m.key.trim() == host)
+                        .map(|m| m.key.as_str())
+                        .min()
+                })
+                .unwrap_or(host);
+            vec!["remote", "hosts", name, "lspCommands"]
+        } else {
+            vec!["lsp", "commands"]
+        };
+        let mut object = &root;
+        let mut edits = Vec::new();
+        while let Some(&key) = path.first() {
+            if let Some(next) = object.get(key) {
+                object = next;
+                path.remove(0);
+            } else {
+                break;
+            }
+        }
+        let members = object.members()?;
+        let language = if path.is_empty() {
+            members
+                .iter()
+                .filter(|m| winc_syntax::find(&m.key).is_some_and(|l| l.id == self.language))
+                .map(|m| m.key.as_str())
+                .max()
+                .unwrap_or(self.language)
+        } else {
+            self.language
+        };
+        let old = path.is_empty().then(|| object.get(language)).flatten();
+        if let Some(new) = self.new {
+            if let Some(old) = old {
+                if let Some(before) = self.old
+                    && update_value(text, old, before, new, &mut edits).is_some()
+                    && let Some(out) = checked(text, &mut edits)
+                {
+                    return Some(out);
+                }
+                edits.clear();
+            }
+            let value = if new.is_empty() {
+                "false".to_owned()
+            } else {
+                let entries = entries_text(new, text, old);
+                if new.len() == 1 && (self.old.is_none() || old.is_none_or(|v| v.items().is_none()))
+                {
+                    entries
+                } else {
+                    format!("[{entries}]")
+                }
+            };
+            if let Some(old) = old {
+                edits.push((old.start..old.end, value));
+            } else {
+                let mut field = format!("{}: {value}", quoted(language));
+                for name in path.iter().rev() {
+                    field = format!("{}: {{{field}}}", quoted(name));
+                }
+                insert(object, field, &mut edits)?;
+            }
+        } else if old.is_some() {
+            remove(text, object, &[language], &mut edits)?;
+        }
+        checked(text, &mut edits)
+    }
+}
+
+/// 只修改有变化的部分，无法逐项修改时由调用方替换这一种语言的值。
+fn update_value(
+    text: &str,
+    old: &Node,
+    before: &[LspCommand],
+    after: &[LspCommand],
+    edits: &mut Vec<Edit>,
+) -> Option<()> {
+    if let Some(items) = old.items() {
+        return update_array(text, old, items, before, after, edits);
+    }
+    if let [first] = before
+        && let [head, rest @ ..] = after
+        && first == head
+        && !rest.is_empty()
+    {
+        edits.push((old.start..old.start, "[".into()));
+        edits.push((
+            old.end..old.end,
+            format!(", {}]", entries_text(rest, text, None)),
+        ));
+        return Some(());
+    }
+    if let [entry] = after {
+        return update_entry(text, old, entry, edits);
+    }
+    None
+}
+
+/// 拼接命令列表，重排时按命令匹配原对象，保留其中的未识别字段。
+fn entries_text(entries: &[LspCommand], text: &str, old: Option<&Node>) -> String {
+    let mut originals = Vec::new();
+    if let Some(old) = old {
+        for node in old.items().unwrap_or_else(|| std::slice::from_ref(old)) {
+            let source = &text[node.start..node.end];
+            if let Some((value, _)) = Json::parse_jsonc(source)
+                && let Some(command) =
+                    LspCommand::parse(&value, &mut crate::problem::Pending::default().root())
+                && !originals.iter().any(|(other, _, _)| *other == command)
+            {
+                originals.push((command, source, value));
+            }
+        }
+    }
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            if let Some((_, source, _)) = originals.iter().find(|(old, _, _)| old == entry) {
+                return (*source).to_owned();
+            }
+            let original = originals
+                .get(index)
+                .filter(|(old, _, _)| !entries.contains(old))
+                .map(|(_, _, value)| value);
+            command_text(entry, original)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 按字段顺序生成单条命令的紧凑文本。
+fn command_text(entry: &LspCommand, original: Option<&Json>) -> String {
+    let mut value = entry.json();
+    if let Json::Object(fields) = &mut value
+        && let Some(Json::Object(previous)) = original
+    {
+        for (name, field) in previous {
+            if !crate::run::SERVER_FIELDS.contains(&name.as_str()) {
+                fields.insert(name.clone(), field.clone());
+            }
+        }
+    }
+    if value.as_object().is_none() {
+        return value.compact();
+    }
+    let fields = command_fields(&value)
+        .map(|(name, v)| format!("{}:{}", quoted(name), v.compact()))
+        .collect::<Vec<_>>();
+    format!("{{{}}}", fields.join(","))
+}
+
+/// 依次列出命令、参数、环境变量和未识别字段。
+fn command_fields(value: &Json) -> impl Iterator<Item = (&str, &Json)> {
+    let names = crate::run::SERVER_FIELDS;
+    let known = names
+        .iter()
+        .filter_map(|&name| Some((name, value.get(name)?)));
+    let other = value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !names.contains(&name.as_str()))
+        .map(|(name, v)| (name.as_str(), v));
+    known.chain(other)
+}
+
+/// 只在语言服务器命令对象中按命令、参数、环境变量的顺序写出字段。
+pub(super) fn write_field(out: &mut String, section: &str, key: &str, value: &Json, indent: usize) {
+    let path: &[Option<&str>] = match (section, key) {
+        ("lsp", "commands") => &[None],
+        ("remote", "hosts") => &[None, Some("lspCommands"), None],
+        _ => return value.write_into(out, indent),
+    };
+    write_commands(out, value, indent, path);
+}
+
+/// 沿配置路径写出命令，其他字段按原规则序列化。
+fn write_commands(out: &mut String, value: &Json, indent: usize, path: &[Option<&str>]) {
+    use crate::json::{write_block, write_object};
+    match (value, path.split_first()) {
+        (Json::Object(map), Some((field, rest))) => {
+            let pairs = map.iter().map(|(k, v)| (k.as_str(), (k, v)));
+            write_object(out, indent, pairs, |out, (name, v), indent| {
+                if field.is_none_or(|f| f == name) {
+                    write_commands(out, v, indent, rest);
+                } else {
+                    v.write_into(out, indent);
+                }
+            });
+        }
+        (Json::Array(items), None) => write_block(out, indent, ['[', ']'], items, |out, item| {
+            write_commands(out, item, indent + 1, &[]);
+        }),
+        (Json::Object(_), None) => {
+            write_object(out, indent, command_fields(value), |out, v, indent| {
+                v.write_into(out, indent)
+            })
+        }
+        _ => value.write_into(out, indent),
+    }
+}
+
+/// 对象只改命令和参数，保留环境变量及未识别字段。
+fn update_entry(text: &str, node: &Node, entry: &LspCommand, edits: &mut Vec<Edit>) -> Option<()> {
+    let json = entry.json();
+    if node.members().is_none() || json.as_object().is_none() {
+        edits.push((node.start..node.end, command_text(entry, None)));
+        return Some(());
+    }
+    for name in ["command", "args"] {
+        match (node.get(name), json.get(name)) {
+            (Some(old), Some(value)) => {
+                if Json::parse_jsonc(&text[old.start..old.end])?.0 != *value {
+                    edits.push((old.start..old.end, value.compact()));
+                }
+            }
+            (Some(_), None) => remove(text, node, &[name], edits)?,
+            (None, Some(value)) => insert(
+                node,
+                format!("{}: {}", quoted(name), value.compact()),
+                edits,
+            )?,
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+/// 保留未编辑的数组元素及其间的注释。
+fn update_array(
+    text: &str,
+    array: &Node,
+    items: &[Node],
+    before: &[LspCommand],
+    after: &[LspCommand],
+    edits: &mut Vec<Edit>,
+) -> Option<()> {
+    // 数组中可能含有已被解析器跳过的空行和重复命令。
+    let mut slots = Vec::new();
+    let mut seen = Vec::new();
+    for node in items {
+        let value = Json::parse_jsonc(&text[node.start..node.end])?.0;
+        let command = LspCommand::parse(&value, &mut crate::problem::Pending::default().root());
+        let slot = command.map(|command| {
+            if let Some(index) = seen.iter().position(|old| *old == command) {
+                index
+            } else {
+                seen.push(command);
+                seen.len() - 1
+            }
+        });
+        slots.push(slot);
+    }
+    if seen != before {
+        return None;
+    }
+    if after.len() == before.len() {
+        for (node, slot) in items.iter().zip(slots) {
+            if let Some(i) = slot
+                && before[i] != after[i]
+            {
+                if before[i].env != after[i].env {
+                    return None;
+                }
+                update_entry(text, node, &after[i], edits)?;
+            }
+        }
+    } else if let Some(added) = after.strip_prefix(before) {
+        let mut entries = entries_text(added, text, None);
+        let at = if let Some(last) = items.last() {
+            entries.insert_str(0, ", ");
+            last.end
+        } else {
+            array.start + 1
+        };
+        edits.push((at..at, entries));
+    } else {
+        let index = before
+            .iter()
+            .zip(after)
+            .position(|(a, b)| a != b)
+            .unwrap_or(after.len());
+        if before.get(index + 1..) != after.get(index..) {
+            return None;
+        }
+        let removed = |slot: &Option<usize>| after.is_empty() || *slot == Some(index);
+        let last = slots.iter().rposition(|slot| !removed(slot));
+        for (i, node) in items.iter().enumerate() {
+            if removed(&slots[i]) {
+                edits.push((node.start..node.end, String::new()));
+            }
+            if removed(&slots[i]) || last == Some(i) && i + 1 < items.len() {
+                let end = items.get(i + 1).map_or(array.end - 1, |next| next.start);
+                if let Some(at) = comma(text, node.end, end) {
+                    edits.push((at..at + 1, String::new()));
+                }
+            }
+        }
+    }
+    Some(())
+}

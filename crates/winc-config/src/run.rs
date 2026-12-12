@@ -208,20 +208,53 @@ fn required(item: &Json, key: &str, problems: &mut Problems) -> Option<String> {
 }
 
 fn config(item: &Json, problems: &mut Problems) -> Option<RunConfig> {
-    let Some(object) = item.as_object() else {
+    if item.as_object().is_none() {
         problems.push(t!("config-not-object", name = "configurations[]"));
         return None;
-    };
+    }
     let name = required(item, "name", problems);
+    let command = command_fields(item, FIELDS, problems);
+    let cwd = if let Some(value) = item.get("cwd") {
+        let cwd = text(value);
+        if cwd.is_none() {
+            problems
+                .key("cwd")
+                .push(t!("config-run-string", name = "cwd"));
+            return None;
+        }
+        cwd
+    } else {
+        None
+    };
+    let (command, args, env) = command?;
+    Some(RunConfig {
+        name: name?,
+        command,
+        args,
+        cwd,
+        env,
+    })
+}
+
+pub(crate) const FIELDS: &[&str] = &["name", "command", "args", "cwd", "env"];
+pub(crate) const SERVER_FIELDS: &[&str] = &["command", "args", "env"];
+type CommandFields = (String, Vec<String>, Vec<(String, String)>);
+
+/// 读取运行配置与语言服务器共用的命令、参数和环境变量。
+pub(crate) fn command_fields(
+    item: &Json,
+    fields: &'static [&'static str],
+    problems: &mut Problems,
+) -> Option<CommandFields> {
+    let object = item.as_object()?;
     let command = required(item, "command", problems);
     let mut args = Vec::new();
     let mut env = Vec::new();
-    let mut cwd = None;
     let mut valid = true;
     for (key, value) in object {
         let problems = &mut problems.key(key);
         match key.as_str() {
-            "name" | "command" => {}
+            "command" => {}
             "args" => {
                 let Some(values) = value.as_array() else {
                     problems.push(t!("config-not-array", name = "args"));
@@ -237,13 +270,6 @@ fn config(item: &Json, problems: &mut Problems) -> Option<RunConfig> {
                             .push(t!("config-run-string", name = "args"));
                         valid = false
                     }
-                }
-            }
-            "cwd" => {
-                cwd = text(value);
-                if cwd.is_none() {
-                    problems.push(t!("config-run-string", name = "cwd"));
-                    valid = false
                 }
             }
             "env" => {
@@ -265,20 +291,15 @@ fn config(item: &Json, problems: &mut Problems) -> Option<RunConfig> {
                     }
                 }
             }
+            name if fields.contains(&name) => {}
             _ => problems.unknown(
                 key,
-                ["name", "command", "args", "cwd", "env"],
+                fields.iter().copied(),
                 t!("config-run-unsupported-key", key = key.as_str()),
             ),
         }
     }
-    valid.then_some(RunConfig {
-        name: name?,
-        command: command?,
-        args,
-        cwd,
-        env,
-    })
+    valid.then_some((command?, args, env))
 }
 
 /// 返回字符串的内容；不是字符串或含 NUL（无法传给操作系统）时返回 `None`。

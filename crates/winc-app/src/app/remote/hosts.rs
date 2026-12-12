@@ -55,7 +55,10 @@ impl App {
     }
 
     /// 返回 `language` 在打开的目录所在主机上的服务器命令：主机的设置优先于全局的设置。
-    pub(in crate::app) fn lsp_commands_for(&self, language: &str) -> Option<&Vec<String>> {
+    pub(in crate::app) fn lsp_commands_for(
+        &self,
+        language: &str,
+    ) -> Option<&Vec<winc_config::LspCommand>> {
         let host = self.workspace_host();
         self.config
             .lsp_command(language, host.as_ref().map(Target::as_str))

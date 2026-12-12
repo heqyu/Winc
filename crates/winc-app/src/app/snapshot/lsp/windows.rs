@@ -44,6 +44,8 @@ fn workspace(name: &str) -> Workspace {
         args: vec![uri.into(), trace.clone().into_os_string(), "every".into()],
         options: None,
         user_options: None,
+        overrides: Vec::new(),
+        plugin_env: false,
         env: Vec::new(),
     };
     Workspace {
@@ -59,7 +61,7 @@ fn window(winc: &mut Winc, ws: &Workspace, folder: &Path, file: &Path) -> Window
     let key = winc.add_detached(blank_app(false));
     let app = winc.app(key);
     app.config.lsp_enabled = Some(true);
-    (app.config.lsp_commands).insert("rust".into(), vec![ws.command.clone()]);
+    (app.config.lsp_commands).insert("rust".into(), vec![ws.command.clone().into()]);
     app.open_path(folder);
     app.open_path(file);
     let id = app.editor.active().unwrap().id;
@@ -119,7 +121,7 @@ fn a_file_open_in_two_windows_is_served_in_one_and_handed_over_on_close() {
     let b = winc.add_detached(blank_app(false));
     let app = winc.app(b);
     app.config.lsp_enabled = Some(true);
-    (app.config.lsp_commands).insert("rust".into(), vec![ws.command.clone()]);
+    (app.config.lsp_commands).insert("rust".into(), vec![ws.command.clone().into()]);
     app.open_path(&file);
     let id = app.editor.active().unwrap().id;
     app.probe_lsp(id, false);

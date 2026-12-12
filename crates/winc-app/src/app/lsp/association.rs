@@ -447,6 +447,8 @@ mod tests {
             options: None,
             user_options: None,
             env: Vec::new(),
+            overrides: Vec::new(),
+            plugin_env: false,
         }
     }
 

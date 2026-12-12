@@ -26,13 +26,20 @@ pub(super) fn server_name(program: &Path) -> String {
 }
 
 /// 返回设置 `servers` 中给程序 `program` 的初始化选项（JSON 原文）和环境变量。
-fn launch_of(servers: &Servers, program: &Path) -> (Option<String>, Vec<(String, String)>) {
-    let Some(server) = servers.get(&server_name(program)) else {
-        return (None, Vec::new());
-    };
-    let options = server.initialization_options.as_ref().map(Json::compact);
-    let env = server.env.iter().map(|(k, v)| (k.clone(), v.clone()));
-    (options, env.collect())
+fn launch_of(servers: &Servers, key: &ServerKey) -> (Option<String>, Vec<(String, String)>) {
+    let server = servers.get(&server_name(&key.program));
+    let options = server
+        .and_then(|s| s.initialization_options.as_ref())
+        .map(Json::compact);
+    let mut env = server.map(|s| s.env.clone()).unwrap_or_default();
+    for (name, value) in &key.overrides {
+        if key.plugin_env {
+            env.entry(name.clone()).or_insert_with(|| value.clone());
+        } else {
+            env.insert(name.clone(), value.clone());
+        }
+    }
+    (options, env.into_iter().collect())
 }
 
 /// 返回设置 `servers` 中给服务器 `key` 的 `settings`（JSON 原文）。
@@ -44,13 +51,13 @@ pub(super) fn settings_of(servers: &Servers, key: &ServerKey) -> Option<String> 
 impl ServerKey {
     /// 按设置 `servers` 填入用户的初始化选项和环境变量。
     pub(super) fn configured(mut self, servers: &Servers) -> Self {
-        (self.user_options, self.env) = launch_of(servers, &self.program);
+        (self.user_options, self.env) = launch_of(servers, &self);
         self
     }
 
     /// 是否按设置 `servers` 启动：初始化选项和环境变量与设置中的相同。
     pub(super) fn launches_with(&self, servers: &Servers) -> bool {
-        let (options, env) = launch_of(servers, &self.program);
+        let (options, env) = launch_of(servers, self);
         self.user_options == options && self.env == env
     }
 
@@ -95,6 +102,8 @@ mod tests {
             args: Vec::new(),
             options: own.map(str::to_owned),
             user_options: None,
+            overrides: Vec::new(),
+            plugin_env: false,
             env: Vec::new(),
         }
     }

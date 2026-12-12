@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use winc_config::{Json, LspServer};
+use winc_config::{Json, LspCommand, LspServer};
 use winc_core::Lines;
 use winc_editor::shell::{LspCheck, VersionCheck};
 use winc_lsp::{SERVERS, Server, settings_section};
@@ -281,6 +281,7 @@ impl App {
     fn lsp_configured(&self, id: &str, slot: usize) -> Option<&String> {
         self.effective_lsp_commands(id)?
             .get(slot)
+            .map(|entry| &entry.line)
             .filter(|command| !command.is_empty())
     }
 
@@ -609,15 +610,21 @@ impl App {
         let default = self.lsp_default_server(id).map(Server::command_line);
         let mut list = match self.lsp_commands_for(id) {
             Some(list) => list.clone(),
-            None => default.iter().cloned().collect(),
+            None => default.iter().cloned().map(LspCommand::from).collect(),
         };
         match command {
-            Some(command) if slot < list.len() => list[slot] = command,
-            Some(command) => list.push(command),
+            Some(command) if slot < list.len() => {
+                list[slot] = LspCommand::edited(
+                    self.lsp_commands_for(id)
+                        .and_then(|entries| entries.get(slot)),
+                    command,
+                )
+            }
+            Some(command) => list.push(LspCommand::edited(None, command)),
             // 清空主服务器时改回内置的选择；没有内置服务器时由下一个服务器接替。同时运行的
             // 服务器保留。
             None if slot == 0 => match &default {
-                Some(default) if !list.is_empty() => list[0] = default.clone(),
+                Some(default) if !list.is_empty() => list[0] = default.clone().into(),
                 _ if !list.is_empty() => {
                     list.remove(0);
                 }
@@ -628,7 +635,7 @@ impl App {
             }
             None => {}
         }
-        let mut kept: Vec<String> = Vec::new();
+        let mut kept: Vec<LspCommand> = Vec::new();
         for command in list {
             if !kept.contains(&command) {
                 kept.push(command);
@@ -694,9 +701,9 @@ impl App {
         let default = self.lsp_default_server(id).map(Server::command_line);
         let list = match self.lsp_commands_for(id) {
             Some(list) => list.clone(),
-            None => default.iter().cloned().collect(),
+            None => default.iter().cloned().map(LspCommand::from).collect(),
         };
-        let rest: Vec<String> = list.into_iter().skip(1).collect();
+        let rest: Vec<LspCommand> = list.into_iter().skip(1).collect();
         self.settings_forget_row(Setting::LspCommand(id, 0));
         if !rest.is_empty() {
             // 后面的各行前移一行，原来的最后一行不再列出。
@@ -739,18 +746,18 @@ impl App {
 
     /// 返回不写语言 `id` 的服务器命令时所用的命令：打开的目录在远端主机上时为全局的设置，否则
     /// （或全局没有写时）为内置的服务器 `default`。没有时返回 `None`。
-    fn lsp_fallback(&self, id: &str, default: Option<String>) -> Option<Vec<String>> {
+    fn lsp_fallback(&self, id: &str, default: Option<String>) -> Option<Vec<LspCommand>> {
         let global = (self.settings.listed.remote_host).and(self.config.lsp_commands.get(id));
         global
             .cloned()
-            .or_else(|| default.map(|default| vec![default]))
+            .or_else(|| default.map(|default| vec![default.into()]))
     }
 
     /// 把语言 `id` 的服务器命令写成 `commands`，`None` 表示去掉这一项，改变时写回配置。
     ///
     /// 打开的目录在远端主机上时写入这台主机的 `lspCommands`，去掉后改用全局的设置，否则写入
     /// 全局的 `lsp.commands`。
-    fn write_lsp_commands(&mut self, id: &str, commands: Option<Vec<String>>) {
+    fn write_lsp_commands(&mut self, id: &str, commands: Option<Vec<LspCommand>>) {
         if self.settings.listed.remote_host.is_some() {
             self.update_host(|host| {
                 match commands {
@@ -799,8 +806,8 @@ impl App {
 }
 
 /// 返回一种语言的服务器命令 `commands` 中第 `slot` 个，未配置时为 `None`。
-fn configured(commands: Option<&Vec<String>>, slot: usize) -> Option<&String> {
-    commands?.get(slot)
+fn configured(commands: Option<&Vec<LspCommand>>, slot: usize) -> Option<&String> {
+    commands?.get(slot).map(|entry| &entry.line)
 }
 
 /// 返回检查结果 `check` 在名称下方的说明和提醒。

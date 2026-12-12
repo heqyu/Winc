@@ -66,6 +66,10 @@ pub struct ServerKey {
     pub(crate) user_options: Option<String>,
     /// 用户设置中的环境变量，按名字排列。
     pub(crate) env: Vec<(String, String)>,
+    /// 单条命令覆盖的环境变量。
+    pub(crate) overrides: Vec<(String, String)>,
+    /// 插件提供的环境变量仅补充用户未设置的值。
+    pub(crate) plugin_env: bool,
 }
 
 impl ServerKey {
@@ -91,7 +95,7 @@ pub struct Probe {
     /// 查找时使用的工作区边界。
     folder: Option<PathBuf>,
     /// 查找时配置的命令；未配置时为 `None`，按内置顺序选取一个服务器。
-    configured: Option<Vec<String>>,
+    configured: Option<Vec<winc_config::LspCommand>>,
     plugin: bool,
     platform: Option<winc_config::plugin::Platform>,
     /// 查找发出时的项目操作序号。晚到的结果不得覆盖其后作出的停用决定。
@@ -351,12 +355,13 @@ impl App {
                 let dir = root.as_deref().or(path.parent())?;
                 server_missing(&formatter, dir, needs, bins.as_deref())
             });
-            let commands: Vec<Option<&str>> = match &configured {
-                Some(list) => list.iter().map(|command| Some(command.as_str())).collect(),
+            let commands: Vec<Option<&winc_config::LspCommand>> = match &configured {
+                Some(list) => list.iter().map(Some).collect(),
                 None => vec![None],
             };
             let mut servers: Vec<Found> = (commands.into_iter())
-                .map(|command| {
+                .map(|entry| {
+                    let command = entry.map(|e| e.line.as_str());
                     let root = match &missing {
                         Some(need) => Err(missing_text(need)),
                         None => root.clone().ok_or_else(|| t!("lsp-unavailable").to_owned()),
@@ -388,6 +393,8 @@ impl App {
                             options: None,
                             user_options: None,
                             env: Vec::new(),
+                            overrides: entry.map(|e| e.env.clone()).unwrap_or_default(),
+                            plugin_env: plugin && entry.is_some_and(|e| !e.env.is_empty()),
                         }
                         .configured(&settings);
                         let preset = vue::preset(language, command, &key.program);
