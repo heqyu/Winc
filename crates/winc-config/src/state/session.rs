@@ -120,6 +120,10 @@ pub(super) fn session_json(session: &Session) -> Json {
         let files = session.readonly.iter().map(&path);
         items.push(("readOnly", Json::Array(files.collect())));
     }
+    if !session.pinned.is_empty() {
+        let files = session.pinned.iter().map(&path);
+        items.push(("pinned", Json::Array(files.collect())));
+    }
     items.extend(chosen_json(&session.languages).map(|json| ("languages", json)));
     items.extend(chosen_json(&session.encodings).map(|json| ("encodings", json)));
     if let Some(name) = &session.name {
@@ -319,6 +323,14 @@ pub(super) fn read_session(
     .filter_map(Json::as_str)
     .map(PathBuf::from)
     .collect();
+    let pinned = (s
+        .get("pinned")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten())
+    .filter_map(Json::as_str)
+    .map(PathBuf::from)
+    .collect();
     Some(Session {
         folder,
         tabs,
@@ -333,6 +345,7 @@ pub(super) fn read_session(
         python: s.get("python").and_then(Json::as_str).map(PathBuf::from),
         folders,
         readonly,
+        pinned,
         languages: read_chosen(s, "languages"),
         encodings: read_chosen(s, "encodings"),
         readonly_all: s.get("readOnlyAll").and_then(Json::as_bool) == Some(true),

@@ -21,10 +21,10 @@ pub use commit_links::{CommitLink, commit_link_url, commit_links_path, load_comm
 pub use config::{
     AiProtocol, AutoPair, AutoPairs, AutoSave, BackgroundFit, Backup, BracketGuides, Config,
     CursorStyle, FolderDrop, ForwardPort, Imported, LogPlacement, LspServer, NO_TOOL, OptionAsMeta,
-    OutlinePosition, PullMode, RemoteHost, RenderWhitespace, Saved, SearchStyle, SmoothCaret,
-    SplitPosition, StartupView, TerminalRightClick, TextWidth, ThemeChoice, TreeSortOrder,
-    VimClipboard, VimMapMode, VimMapping, WorktreeOpen, config_path, export_config, import_config,
-    plugins_dir, project_config_path, set_settings_sections, themes_dir,
+    OutlinePosition, PathSeparator, PullMode, RemoteHost, RenderWhitespace, Saved, SearchStyle,
+    SmoothCaret, SplitPosition, StartupView, TerminalRightClick, TextWidth, ThemeChoice,
+    TreeSortOrder, VimClipboard, VimMapMode, VimMapping, WorktreeOpen, config_path, export_config,
+    import_config, plugins_dir, project_config_path, set_settings_sections, themes_dir,
 };
 pub use font::{FontRequest, font_list, resolve_font, resolve_font_list};
 pub use json::Json;
