@@ -272,7 +272,7 @@ impl App {
             Target::WindowControl(control) => Hover::WindowControl(control),
             Target::ResizeEdge(direction) => Hover::ResizeEdge(direction),
             Target::Notice(id) => Hover::Notice(id),
-            Target::NoticeButton(id) => Hover::NoticeButton(id),
+            Target::NoticeButton(id, secondary) => Hover::NoticeButton(id, secondary),
             Target::NoticeClose(id) => Hover::NoticeClose(id),
             Target::Change(target) => Hover::Change(target),
             Target::Merge(target) => Hover::Merge(target),
@@ -471,7 +471,10 @@ impl App {
         if let Some(hit) = self.hits.notices.iter().find(|hit| hit.card.contains(x, y)) {
             let at = |rect: Option<cpui_render::Rect>| rect.is_some_and(|rect| rect.contains(x, y));
             if at(hit.button) {
-                return Target::NoticeButton(hit.id);
+                return Target::NoticeButton(hit.id, false);
+            }
+            if at(hit.secondary) {
+                return Target::NoticeButton(hit.id, true);
             }
             if at(hit.close) {
                 return Target::NoticeClose(hit.id);
@@ -1122,7 +1125,7 @@ impl App {
             self.target_at(x, y),
             Target::Blocked
                 | Target::Notice(_)
-                | Target::NoticeButton(_)
+                | Target::NoticeButton(..)
                 | Target::NoticeClose(_)
                 | Target::Change(_)
                 | Target::Merge(_)
@@ -1152,7 +1155,7 @@ pub(super) enum Target {
     /// 提示条上没有按钮的部位，参数是提示的编号；点击时不做任何操作，悬停时推迟提示到期。
     Notice(u64),
     /// 提示条上的按钮，参数是提示的编号。
-    NoticeButton(u64),
+    NoticeButton(u64, bool),
     /// 提示条上的关闭按钮，参数是提示的编号。
     NoticeClose(u64),
     Change(crate::app::ChangeTarget),

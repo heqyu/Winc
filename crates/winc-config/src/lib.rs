@@ -9,6 +9,8 @@ pub mod files;
 mod font;
 mod json;
 pub mod plugin;
+mod problem;
+pub use problem::ConfigProblem;
 mod project;
 mod run;
 pub use run::split_tool_command;
@@ -31,7 +33,7 @@ pub use project::{
 };
 pub use run::{
     RunConfig, affects_detected_configs, create_run_configs, detected_run_configs,
-    load_run_configs, python_tool, run_configs_path,
+    load_run_configs, parse_run_configs, python_tool, run_configs_path,
 };
 pub use state::writer as state_writer;
 pub use state::{

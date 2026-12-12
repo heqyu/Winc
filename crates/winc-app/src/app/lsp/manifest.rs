@@ -58,6 +58,7 @@ pub(crate) struct ManifestResult {
 impl App {
     /// 判断文档是否按插件清单处理，是时立即检查一次，不再是时清除清单诊断。
     pub(in crate::app) fn decide_manifest(&mut self, id: DocumentId) {
+        self.config_opened(id);
         let Some(doc) = self.editor.document(id) else {
             return;
         };

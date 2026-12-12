@@ -11,14 +11,15 @@ pub(super) fn read_commands(
     value: &Json,
     name: &str,
     out: &mut BTreeMap<String, String>,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) {
     let Some(commands) = value.as_object() else {
         problems.push(t!("config-not-object", name = name));
         return;
     };
     for (language, command) in commands {
-        let Some(id) = language_id(language, name, problems) else {
+        let problems = &mut problems.key(language);
+        let Some(id) = language_id(language, name, true, problems) else {
             continue;
         };
         let command = match command.as_str().map(str::trim) {
@@ -26,13 +27,16 @@ pub(super) fn read_commands(
             Some(command) => command.to_owned(),
             None if command.as_bool() == Some(false) => NO_TOOL.to_owned(),
             None => {
-                problems.push(t!("config-not-string", name = format!("{name}.{language}")));
+                problems.push(t!(
+                    "config-format-command-type",
+                    name = format!("{name}.{language}")
+                ));
                 continue;
             }
         };
         if out.insert(id, command).is_some() {
             let language = language.as_str();
-            problems.push(t!(
+            problems.on_key(t!(
                 "config-duplicate-language",
                 name = name,
                 language = language
@@ -49,14 +53,15 @@ pub(super) fn read_server_commands(
     value: &Json,
     name: &str,
     out: &mut BTreeMap<String, Vec<String>>,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) {
     let Some(commands) = value.as_object() else {
         problems.push(t!("config-not-object", name = name));
         return;
     };
     for (language, value) in commands {
-        let Some(id) = language_id(language, name, problems) else {
+        let problems = &mut problems.key(language);
+        let Some(id) = language_id(language, name, true, problems) else {
             continue;
         };
         let entry = format!("{name}.{language}");
@@ -70,7 +75,8 @@ pub(super) fn read_server_commands(
             }
         };
         let mut list: Vec<String> = Vec::new();
-        for item in items {
+        for (index, item) in items.iter().enumerate() {
+            let problems = &mut problems.index(index);
             match item.as_str().map(str::trim) {
                 Some("") => {}
                 Some(command) if !list.iter().any(|known| known == command) => {
@@ -87,7 +93,7 @@ pub(super) fn read_server_commands(
         }
         if out.insert(id, list).is_some() {
             let language = language.as_str();
-            problems.push(t!(
+            problems.on_key(t!(
                 "config-duplicate-language",
                 name = name,
                 language = language

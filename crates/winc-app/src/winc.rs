@@ -539,6 +539,9 @@ impl Winc {
 
     /// 加入编号为 `key` 的窗口，接上共用的状态；第一个窗口同时是当前窗口。
     pub fn add(&mut self, key: WindowKey, mut app: App) {
+        if let Some(source) = self.active_key().and_then(|key| self.by_key(key)) {
+            app.config_notice(source.user_config_problems());
+        }
         if app.plugins_enabled()
             && let Some(catalog) = &self.plugin_catalog
         {

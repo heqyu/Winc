@@ -19,6 +19,8 @@ pub use stack::{Logged, Notice, NoticeKey, Notices};
 /// 点击提示条按钮后执行的操作。
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoticeAction {
+    /// 打开配置文件并定位到问题所在的行列。
+    OpenConfig(PathBuf, usize, usize),
     /// 启用提示中列出的服务器。
     EnableLsp(crate::app::lsp::ServerKey),
     /// 「查看输出」：在只读标签中打开格式化工具的完整输出。
@@ -90,9 +92,18 @@ impl NoticeAction {
         matches!(self, NoticeAction::CancelConnect | NoticeAction::CancelCopy)
     }
 
+    /// 第二个按钮的文字，没有此按钮时返回空值。
+    pub(crate) fn secondary_label(&self) -> Option<&'static str> {
+        match self {
+            Self::OpenConfig(..) => Some(t!("config-details")),
+            _ => None,
+        }
+    }
+
     /// 按钮上显示的文字。
     pub fn label(&self) -> &'static str {
         match self {
+            NoticeAction::OpenConfig(..) => t!("config-open"),
             NoticeAction::EnableLsp(_) => t!("lsp-enable"),
             NoticeAction::ShowOutput(_) | NoticeAction::GitOutput | NoticeAction::PluginLog(_) => {
                 t!("workspace-notice-show-output")
@@ -351,7 +362,7 @@ impl App {
     pub(in crate::app) fn notice_tick(&mut self, now: Instant) -> Option<Instant> {
         if matches!(
             self.pointer.hover,
-            Hover::Notice(_) | Hover::NoticeButton(_) | Hover::NoticeClose(_)
+            Hover::Notice(_) | Hover::NoticeButton(..) | Hover::NoticeClose(_)
         ) {
             self.notices.hold(now);
         }
@@ -369,9 +380,27 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn secondary_notice_action(&mut self, id: u64) {
+        let Some(card) = self.notices.cards().iter().find(|c| c.id == id && c.live()) else {
+            return;
+        };
+        if let Some(NoticeAction::OpenConfig(..)) = &card.action {
+            self.show_config_problems();
+        }
+        self.request_redraw();
+    }
+
     /// 执行提示上的按钮 `action` 对应的操作。
     pub(in crate::app) fn perform_notice_action(&mut self, action: NoticeAction) {
         match action {
+            NoticeAction::OpenConfig(target, line, column) => {
+                self.open_file_tab(&target, false, false, None);
+                self.when_loaded(move |app| {
+                    if app.editor.active().and_then(|doc| doc.path.as_ref()) == Some(&target) {
+                        app.go_to(line - 1, column - 1, 0);
+                    }
+                });
+            }
             NoticeAction::EnableLsp(key) => self.enable_lsp(key),
             NoticeAction::ShowOutput(text) => {
                 self.editor
@@ -449,6 +478,8 @@ pub(crate) struct NoticeHit {
     pub(crate) card: Rect,
     /// 按钮的矩形；没有按钮时为 `None`。
     pub(crate) button: Option<Rect>,
+    /// 第二个按钮的点击区域。
+    pub(crate) secondary: Option<Rect>,
     /// 关闭按钮的矩形；正在进行的事情的提示没有关闭按钮，为 `None`。
     pub(crate) close: Option<Rect>,
 }

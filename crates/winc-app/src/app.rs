@@ -481,6 +481,8 @@ pub enum UserEvent {
     RunConfigsLoaded,
     /// 后台读好了远端目录的项目配置。
     ProjectConfigRead,
+    /// 后台检查完刚打开的配置文档。
+    ConfigChecked(DocumentId, Box<settings::diagnostics::Checked>),
     /// 后台读好了恢复标签要用的备份和文件信息。
     TabsPrepared,
     /// 后台读写完了状态文件：第几次请求，和文件里现在的状态。

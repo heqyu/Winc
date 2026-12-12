@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use winc_config::{
-    RunConfig, affects_detected_configs, create_run_configs, detected_run_configs,
+    ConfigProblem, RunConfig, affects_detected_configs, create_run_configs, detected_run_configs,
     load_run_configs, run_configs_path,
 };
 use winc_i18n::t;
@@ -77,8 +77,6 @@ pub(crate) struct RunConfigs {
     pub list: Vec<RunEntry>,
     /// 用户选中的配置所属的目录和名字；为 `None` 或已不存在时使用第一个。
     pub selected: Option<(PathBuf, String)>,
-    /// 上一次报告的问题：文件没有变化时不重复提示。
-    problems: Vec<String>,
     /// 向后台发出过几次读取；只采用最后一次的结果。
     loads: u64,
     /// 后台读好的配置的通道：发送端交给工作线程，接收端由界面线程轮询。
@@ -92,7 +90,6 @@ impl Default for RunConfigs {
         Self {
             list: Vec::new(),
             selected: None,
-            problems: Vec::new(),
             loads: 0,
             results: mpsc::channel(),
             after: Vec::new(),
@@ -110,7 +107,7 @@ struct Loaded {
     folders: Vec<PathBuf>,
     list: Vec<RunEntry>,
     /// 遇到的问题，每项是一条完整的提示。
-    problems: Vec<String>,
+    problems: Vec<ConfigProblem>,
     /// 读取之前新建了哪个目录的配置文件，以及结果（是否新建）：见 [`App::edit_run_configs`]。
     created: Option<(PathBuf, std::io::Result<bool>)>,
 }
@@ -137,10 +134,10 @@ impl RunConfigs {
 
 /// 读取目录 `folders` 中的运行配置，返回各目录的配置和遇到的问题；`folders` 的第一个是打开的
 /// 目录。
-fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<String>) {
+fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<ConfigProblem>) {
     let mut entries = Vec::new();
     let mut messages = Vec::new();
-    for (i, folder) in folders.iter().enumerate() {
+    for folder in folders {
         let (mut list, problems) = load_run_configs(folder);
         // 配置文件优先；没有文件时列出识别到的命令。文件存在但为空时尊重用户的选择。
         let detected = !winc_backend::fs::exists(run_configs_path(folder));
@@ -153,21 +150,9 @@ fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<String>) {
             detected,
             plugin: None,
         }));
-        messages.extend(problems.iter().map(|problem| {
-            let problem = problem.as_str();
-            if i == 0 {
-                t!("terminal-run-config-problem", problem = problem).to_owned()
-            } else {
-                let folder = winc_editor::display_name(folder);
-                t!(
-                    "terminal-run-config-problem-in",
-                    folder = folder,
-                    problem = problem
-                )
-                .to_owned()
-            }
-        }));
+        messages.extend(problems);
     }
+    messages.sort_by(|a, b| a.path.cmp(&b.path));
     (entries, messages)
 }
 
@@ -563,15 +548,10 @@ impl App {
     }
 
     /// 换上读好的运行配置，报告其中新出现的问题，再做等着它的事。
-    fn run_configs_loaded(&mut self, list: Vec<RunEntry>, problems: Vec<String>) {
+    fn run_configs_loaded(&mut self, list: Vec<RunEntry>, problems: Vec<ConfigProblem>) {
         let changed = self.run.list != list;
         self.run.list = list;
-        if self.run.problems != problems {
-            if let Some(problem) = problems.first() {
-                self.notify(NoticeKind::Error, problem.clone());
-            }
-            self.run.problems = problems;
-        }
+        self.update_config_notice(&problems, |p| p.path.ends_with(".winc/run.json"));
         if changed {
             self.relayout();
             self.request_redraw();
@@ -592,7 +572,6 @@ impl App {
         self.run.selected = run
             .zip(folder.or(root))
             .map(|(name, folder)| (folder, name));
-        self.run.problems.clear();
         self.run.list.clear();
         self.run.after.clear();
         self.reload_run_configs();

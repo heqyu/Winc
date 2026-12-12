@@ -13,7 +13,12 @@ use winc_editor::{SaveJob, Saved};
 use super::*;
 
 /// 后台保存完成的结果：文档、成功时是否不提示、保存结果。
-type Done = (DocumentId, bool, Saved);
+type Done = (
+    DocumentId,
+    bool,
+    Saved,
+    Option<Box<crate::app::settings::diagnostics::Checked>>,
+);
 
 /// 等待后台保存期间检查远端连接是否还有响应的间隔（毫秒）。
 const STALL_CHECK: std::time::Duration = std::time::Duration::from_millis(250);
@@ -47,8 +52,9 @@ impl App {
     pub(in crate::app) fn save_in_background(&mut self, id: DocumentId, job: SaveJob, quiet: bool) {
         self.disk.saves.running.insert(id);
         let sender = self.disk.saves.results.0.clone();
+        let snapshot = self.config_snapshot(id);
         let save = move || {
-            let _ = sender.send((id, quiet, job.run()));
+            let _ = sender.send((id, quiet, job.run(), snapshot.map(|s| s.check())));
         };
         // 远端的文件与改名、移动、删除在同一个线程上按顺序执行。
         let remote = (self.editor.document(id))
@@ -110,7 +116,7 @@ impl App {
         })
     }
 
-    fn saved_in_background(&mut self, (id, quiet, saved): Done) {
+    fn saved_in_background(&mut self, (id, quiet, saved, checked): Done) {
         self.disk.saves.running.remove(&id);
         let Some(doc) = self.editor.document_mut(id) else {
             return;
@@ -127,7 +133,9 @@ impl App {
                 self.lsp_saved(id);
                 self.run_file_saved(id);
                 self.exclude_file_saved(id);
-                self.config_file_saved(id);
+                if let Some(checked) = checked {
+                    self.config_checked(id, checked, true)
+                }
                 self.snippet_file_saved(id);
                 if let Some(path) = &path
                     && self
@@ -218,11 +226,17 @@ impl App {
         };
         self.disk.saves.running.insert(id);
         let sender = self.disk.saves.results.0.clone();
+        let snapshot = self.config_snapshot(id);
         let owner = crate::elevated::Owner::of(self.window.handle.as_deref());
         self.spawn_blocking_then(UserEvent::Saved, move || {
             let result = crate::elevated::write(&copy, handed.target(), owner);
             let _ = winc_backend::fs::remove_all(&dir);
-            let _ = sender.send((id, false, handed.finish(result)));
+            let _ = sender.send((
+                id,
+                false,
+                handed.finish(result),
+                snapshot.map(|s| s.check()),
+            ));
         });
     }
 }

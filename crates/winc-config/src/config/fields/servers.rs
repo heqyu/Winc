@@ -24,13 +24,14 @@ pub(super) fn read_servers(
     value: &Json,
     name: &str,
     out: &mut BTreeMap<String, LspServer>,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) {
     let Some(servers) = value.as_object() else {
         problems.push(t!("config-not-object", name = name));
         return;
     };
     for (server, value) in servers {
+        let problems = &mut problems.key(server);
         let entry = format!("{name}.{server}");
         let Some(fields) = value.as_object().filter(|_| !server.trim().is_empty()) else {
             problems.push(t!("config-not-object", name = entry));
@@ -38,16 +39,18 @@ pub(super) fn read_servers(
         };
         let mut read = LspServer::default();
         for (key, value) in fields {
+            let problems = &mut problems.key(key);
             let item = format!("{entry}.{key}");
             match key.as_str() {
                 "settings" if value.as_object().is_some() => read.settings = Some(value.clone()),
                 "settings" => problems.push(t!("config-not-object", name = item)),
                 "initializationOptions" => read.initialization_options = Some(value.clone()),
-                "env" => match string_map(value) {
-                    Some(env) => read.env = env,
-                    None => problems.push(t!("config-not-string-map", name = item)),
-                },
-                _ => problems.push(unknown_key(server, &entry, &item)),
+                "env" => read.env = string_map(value, &item, problems).unwrap_or_default(),
+                _ => problems.unknown(
+                    key,
+                    ["settings", "initializationOptions", "env"],
+                    unknown_key(server, &entry, &item),
+                ),
             }
         }
         out.insert(server.clone(), read);
@@ -73,10 +76,26 @@ fn unknown_key(server: &str, entry: &str, item: &str) -> String {
 }
 
 /// 值都是字符串的对象转成映射；不是这样的对象时返回 `None`。
-pub(super) fn string_map(value: &Json) -> Option<BTreeMap<String, String>> {
-    (value.as_object()?.iter())
-        .map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
-        .collect()
+pub(super) fn string_map(
+    value: &Json,
+    name: &str,
+    problems: &mut Problems,
+) -> Option<BTreeMap<String, String>> {
+    let Some(object) = value.as_object() else {
+        problems.push(t!("config-not-string-map", name = name));
+        return None;
+    };
+    let mut map = BTreeMap::new();
+    for (key, value) in object {
+        if let Some(text) = value.as_str() {
+            map.insert(key.clone(), text.to_owned());
+        } else {
+            problems
+                .key(key)
+                .push(t!("config-not-string", name = format!("{name}.{key}")));
+        }
+    }
+    (map.len() == object.len()).then_some(map)
 }
 
 /// 返回 `lsp.servers` 要写出的值；没有任何一项时不写出。

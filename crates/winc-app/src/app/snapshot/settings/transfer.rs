@@ -51,3 +51,33 @@ fn imported_settings_replace_the_current_ones() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 用户配置和项目配置同名时，提示只跳转到实际出错的文件和数组项。
+#[test]
+fn config_notice_opens_the_reported_file_and_nested_value() {
+    let dir = sample_folder("config-notice-target");
+    let mut app = app_with_config(&dir);
+    let path = dir.join("config.json");
+    let source = "{\n  \"lsp\": {\"commands\": {\n    \"rust\": [\"工𠮷具\", 42]\n  }}\n}";
+    std::fs::write(&path, source).unwrap();
+    let other = winc_config::project_config_path(&dir);
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "{}").unwrap();
+    app.open_path(&other);
+    let (_, problems) = Config::load_from(&path);
+    app.config_notice(&problems);
+    app.run_notice_action(app.notices.top().unwrap().id);
+    let doc = app.editor.active().unwrap();
+    let offset = source.split_once("42").unwrap().0.chars().count();
+    assert_eq!(doc.path.as_ref(), Some(&path));
+    assert_eq!(doc.selection.from(), offset);
+    assert_eq!(
+        doc.plugin_diagnostics(0..usize::MAX)
+            .next()
+            .unwrap()
+            .0
+            .start,
+        offset
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

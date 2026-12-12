@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use super::Config;
 use crate::files::write_atomic;
-use crate::json::Json;
 
 /// [`import_config`] 的结果。
 #[derive(Debug)]
@@ -48,9 +47,8 @@ pub fn import_config(from: &Path, config: &Path) -> io::Result<Imported> {
     let bytes = std::fs::read(from)?;
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
-    if !Json::parse_jsonc(text).is_some_and(|(root, _)| root.as_object().is_some()) {
-        return Err(invalid());
-    }
+    let (parsed, problems) = Config::parse_at(from, text, false);
+    let parsed = parsed.ok_or_else(invalid)?;
     let backup = match std::fs::read(config) {
         Ok(old) if !old.trim_ascii().is_empty() => {
             let path = config.with_extension("json.bak");
@@ -62,10 +60,9 @@ pub fn import_config(from: &Path, config: &Path) -> io::Result<Imported> {
         Err(e) => return Err(e),
     };
     write_atomic(config, text)?;
-    let (config, problems) = Config::parse(text);
     Ok(Imported {
-        config,
-        problems,
+        config: parsed,
+        problems: problems.iter().map(ToString::to_string).collect(),
         backup,
     })
 }

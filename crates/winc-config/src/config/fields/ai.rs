@@ -30,7 +30,7 @@ pub(super) const AI: &[Field] = &[
                     let whole = v.fract() == 0.0;
                     if !whole {
                         let value = v.to_string();
-                        problems.push(t!("config-not-integer", name = name, value = value));
+                        problems.with_value(t!("config-not-integer", name = name, value = value));
                     }
                     whole
                 })
@@ -46,6 +46,7 @@ pub(super) const AI: &[Field] = &[
                 return;
             };
             for (header, value) in headers {
+                let problems = &mut problems.key(header);
                 match value.as_str().map(str::trim) {
                     Some(value) if Config::ai_header_valid(header, value) => {
                         config.ai_headers.insert(header.clone(), value.to_owned());

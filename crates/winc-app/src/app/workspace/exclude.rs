@@ -6,14 +6,14 @@
 use std::collections::HashMap;
 use std::sync::mpsc;
 
-use winc_config::project_config_path;
+use winc_config::{ConfigProblem, project_config_path};
 use winc_editor::{DEFAULT_EXCLUDE, rules_for, set_exclude};
 use winc_i18n::t;
 
 use super::*;
 
 /// 远端目录项目配置的一次读取结果：目录和其中的项目配置，没有项目配置时为 `None`。
-type Read = (PathBuf, Option<Config>);
+type Read = (PathBuf, Option<(Config, Vec<ConfigProblem>)>);
 
 /// 远端目录的项目配置，在后台经连接读取。
 pub(crate) struct RemoteProjects {
@@ -42,12 +42,7 @@ impl App {
         if winc_backend::is_remote(root) {
             let (sender, root) = (self.remote_projects.results.0.clone(), root.to_path_buf());
             self.spawn_blocking_then(UserEvent::ProjectConfigRead, move || {
-                let config = Config::load_project(&root).map(|(config, problems)| {
-                    for problem in problems {
-                        eprintln!("winc: .winc/config.json：{problem}");
-                    }
-                    config
-                });
+                let config = Config::load_project(&root);
                 let _ = sender.send((root, config));
             });
         }
@@ -64,7 +59,8 @@ impl App {
         let project = if winc_backend::is_remote(root) {
             (self.remote_project(root)).and_then(|config| config.files_exclude.clone())
         } else {
-            project_exclude(root)
+            self.local_project(root)
+                .and_then(|config| config.files_exclude)
         };
         let patterns = match (&self.config.files_exclude, project) {
             (None, None) => None,
@@ -107,6 +103,7 @@ impl App {
     pub(in crate::app) fn poll_remote_projects(&mut self) {
         let mut changed = false;
         while let Ok((root, config)) = self.remote_projects.results.1.try_recv() {
+            let config = self.project_read(&root, config);
             let known = &mut self.remote_projects.configs;
             if known.get(&root) == config.as_ref() {
                 continue;
@@ -145,9 +142,28 @@ impl App {
             self.refresh_exclude();
         }
     }
-}
 
-/// 返回本机目录 `root` 的项目配置中的排除规则。
-fn project_exclude(root: &Path) -> Option<Vec<String>> {
-    Config::load_project(root).and_then(|(config, _)| config.files_exclude)
+    /// 读取本机项目配置并报告问题。
+    pub(in crate::app) fn local_project(&mut self, root: &Path) -> Option<Config> {
+        self.project_read(root, Config::load_project(root))
+    }
+
+    fn project_read(
+        &mut self,
+        root: &Path,
+        read: Option<(Config, Vec<ConfigProblem>)>,
+    ) -> Option<Config> {
+        let (config, problems) = read.unzip();
+        if !winc_backend::is_remote(root)
+            || self.link.proxy.is_none()
+            || self
+                .editor
+                .workspace
+                .as_ref()
+                .is_some_and(|ws| ws.folders().any(|p| p == root))
+        {
+            self.project_problems(root, problems.as_deref().unwrap_or_default());
+        }
+        config
+    }
 }

@@ -316,6 +316,17 @@ impl App {
             return;
         }
 
+        self.open_file_tab(path, preview, new, opened);
+    }
+
+    /// 打开已知是文件的路径，无须再查询它是否为目录。
+    pub(in crate::app) fn open_file_tab(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        new: bool,
+        opened: Option<winc_editor::Opened>,
+    ) {
         let replace = self.preview_index();
         if replace.is_none()
             && let Some(id) = self.preview_tab.take()
@@ -1200,7 +1211,9 @@ impl App {
                 self.lsp_saved(id);
                 self.run_file_saved(id);
                 self.exclude_file_saved(id);
-                self.config_file_saved(id);
+                if let Some(snapshot) = self.config_snapshot(id) {
+                    self.config_checked(id, snapshot.check(), true)
+                }
                 self.snippet_file_saved(id);
                 if saved_as {
                     if let Some((other, _)) = other {

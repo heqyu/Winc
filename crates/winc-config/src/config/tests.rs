@@ -68,13 +68,16 @@ fn remote_local_folders_are_normalised_and_checked() {
 
 #[test]
 fn project_configs_only_read_the_format_and_files_sections() {
-    let (config, problems) = Config::parse_project(
+    let (config, problems) = Config::parse_at(
+        Path::new(".winc/config.json"),
         r#"{
                 "format": { "onSave": true, "commands": { "TypeScript": "biome format --stdin-file-path={file}" } },
                 "files": { "exclude": ["**/.vscode", 3] },
                 "editor": { "size": 30 }
             }"#,
+        true,
     );
+    let config = config.unwrap();
     assert_eq!(config.files_exclude, Some(vec!["**/.vscode".to_owned()]));
     assert_eq!(config.format_on_save, Some(true));
     assert_eq!(
@@ -83,11 +86,21 @@ fn project_configs_only_read_the_format_and_files_sections() {
     );
     assert_eq!(config.editor_size, None, "项目改不了编辑器的字号");
     let expected = [
-        "项目设置仅支持 format 和 files，已忽略 editor",
-        "files.exclude 中的项应为字符串，已忽略",
+        "files.exclude 中的项应为字符串，已忽略。实际值为 3",
+        "项目设置仅支持 format、files 和 plugins.active，已忽略 editor",
     ];
-    assert_eq!(problems, expected);
-    assert!(!Config::parse_project("[]").1.is_empty());
+    assert_eq!(
+        problems
+            .iter()
+            .map(|p| p.message.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(
+        !Config::parse_at(Path::new(".winc/config.json"), "[]", true)
+            .1
+            .is_empty()
+    );
 
     let dir = std::env::temp_dir().join(format!("winc-project-config-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -250,8 +263,12 @@ fn configs_are_read_as_jsonc_and_comments_are_kept_aside_when_writing() {
     std::fs::write(&path, "{\"editor\": {\"size\": 16,},}").unwrap();
     assert_eq!(config.save_to(&path, &config).unwrap().backup, None);
 
-    let (project, problems) =
-        Config::parse_project("{\n  // 团队用的\n  \"format\": {\"onSave\": true,},\n}");
+    let (project, problems) = Config::parse_at(
+        Path::new(".winc/config.json"),
+        "{\n  // 团队用的\n  \"format\": {\"onSave\": true,},\n}",
+        true,
+    );
+    let project = project.unwrap();
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(project.format_on_save, Some(true));
 

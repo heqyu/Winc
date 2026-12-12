@@ -36,7 +36,8 @@ pub(super) const EDITOR: &[Field] = &[
                 return;
             };
             let range = Config::RULER_RANGE;
-            for item in items {
+            for (index, item) in items.iter().enumerate() {
+                let problems = &mut problems.index(index);
                 let column = item
                     .as_number()
                     .filter(|n| n.fract() == 0.0)
@@ -67,7 +68,7 @@ pub(super) const EDITOR: &[Field] = &[
                     let whole = v.fract() == 0.0;
                     if !whole {
                         let value = v.to_string();
-                        problems.push(t!("config-not-integer", name = name, value = value));
+                        problems.with_value(t!("config-not-integer", name = name, value = value));
                     }
                     whole
                 })
@@ -84,7 +85,7 @@ pub(super) const EDITOR: &[Field] = &[
                     let whole = v.fract() == 0.0;
                     if !whole {
                         let value = v.to_string();
-                        problems.push(t!("config-not-integer", name = name, value = value));
+                        problems.with_value(t!("config-not-integer", name = name, value = value));
                     }
                     whole
                 })

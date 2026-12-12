@@ -15,7 +15,7 @@ pub(super) struct Field {
     pub(super) key: &'static str,
     /// 把 `value` 读入 `config`；类型不符、超出范围等问题记入 `problems`，文案中用 `name`（如
     /// `editor.size`）指代这一项。
-    pub(super) read: fn(config: &mut Config, value: &Json, name: &str, problems: &mut Vec<String>),
+    pub(super) read: fn(config: &mut Config, value: &Json, name: &str, problems: &mut Problems),
     /// 返回要写出的值；`None` 表示用户没写过，不写出。
     pub(super) write: fn(config: &Config) -> Option<Json>,
 }
@@ -423,7 +423,7 @@ const VIM: &[Field] = &[
                     let whole = v.fract() == 0.0;
                     if !whole {
                         let value = v.to_string();
-                        problems.push(t!("config-not-integer", name = name, value = value));
+                        problems.with_value(t!("config-not-integer", name = name, value = value));
                     }
                     whole
                 })
@@ -445,6 +445,7 @@ const VIM: &[Field] = &[
             };
             config.vim_handle_keys.clear();
             for (key, owner) in keys {
+                let problems = &mut problems.key(key);
                 let key = key.trim().to_lowercase();
                 let vim = match owner.as_str() {
                     Some("vim") => true,
@@ -481,7 +482,7 @@ const VIM: &[Field] = &[
                     let whole = v.fract() == 0.0;
                     if !whole {
                         let value = v.to_string();
-                        problems.push(t!("config-not-integer", name = name, value = value));
+                        problems.with_value(t!("config-not-integer", name = name, value = value));
                     }
                     whole
                 })
@@ -503,7 +504,7 @@ const VIM: &[Field] = &[
                     let whole = v.fract() == 0.0;
                     if !whole {
                         let value = v.to_string();
-                        problems.push(t!("config-not-integer", name = name, value = value));
+                        problems.with_value(t!("config-not-integer", name = name, value = value));
                     }
                     whole
                 })
@@ -534,10 +535,25 @@ const VIM: &[Field] = &[
                 return;
             };
             for (index, item) in items.iter().enumerate() {
-                let text = |key: &str| {
-                    let value = item.as_object()?.iter().find(|(name, _)| *name == key)?.1;
-                    value.as_str().filter(|text| !text.is_empty())
+                let problems = &mut problems.index(index);
+                let Some(fields) = item.as_object() else {
+                    problems.push(t!(
+                        "config-not-object",
+                        name = format!("{name}[{}]", index + 1)
+                    ));
+                    continue;
                 };
+                for field in fields
+                    .keys()
+                    .filter(|k| !matches!(k.as_str(), "mode" | "keys" | "to"))
+                {
+                    problems.key(field).unknown(
+                        field,
+                        ["mode", "keys", "to"],
+                        t!("config-unknown-key", key = field.as_str()),
+                    );
+                }
+                let text = |key: &str| item.get(key)?.as_str().filter(|text| !text.is_empty());
                 let mode = text("mode").and_then(|mode| {
                     let mut names = VimMapMode::NAMES.iter();
                     names.find(|(_, name)| *name == mode).map(|(mode, _)| *mode)
@@ -549,8 +565,21 @@ const VIM: &[Field] = &[
                         to: to.to_owned(),
                     }),
                     _ => {
-                        let name = format!("{name}[{index}]");
-                        problems.push(t!("config-vim-keys-invalid", name = name));
+                        for field in ["mode", "keys", "to"] {
+                            if !fields.contains_key(field) {
+                                problems
+                                    .key(field)
+                                    .on_key(t!("config-missing-field", key = field));
+                            } else if field == "mode" && mode.is_none() {
+                                problems
+                                    .key(field)
+                                    .push(t!("config-vim-keys-invalid", name = name));
+                            } else if text(field).is_none() {
+                                problems
+                                    .key(field)
+                                    .push(t!("config-item-not-non-empty-string", name = name));
+                            }
+                        }
                     }
                 }
             }
@@ -730,7 +759,7 @@ const GIT: &[Field] = &[
                     let whole = v.fract() == 0.0;
                     if !whole {
                         let value = v.to_string();
-                        problems.push(t!("config-not-integer", name = name, value = value));
+                        problems.with_value(t!("config-not-integer", name = name, value = value));
                     }
                     whole
                 })
@@ -815,7 +844,8 @@ const GIT: &[Field] = &[
                 problems.push(t!("config-not-array", name = name));
                 return;
             };
-            for item in items {
+            for (index, item) in items.iter().enumerate() {
+                let problems = &mut problems.index(index);
                 match item.as_str() {
                     Some(glob) if !glob.trim().is_empty() => {
                         config.git_worktree_copy.push(glob.to_owned());
@@ -907,13 +937,14 @@ fn read_forges(
     value: &Json,
     name: &str,
     out: &mut BTreeMap<String, String>,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) {
     let Some(pairs) = value.as_object() else {
         problems.push(t!("config-not-object", name = name));
         return;
     };
     for (host, forge) in pairs {
+        let problems = &mut problems.key(host);
         let entry = format!("{name}.{host}");
         let forge = forge.as_str().map(str::to_ascii_lowercase);
         match forge.as_deref() {
@@ -934,13 +965,14 @@ fn read_local_folders(
     value: &Json,
     name: &str,
     out: &mut BTreeMap<String, String>,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) {
     let Some(folders) = value.as_object() else {
         problems.push(t!("config-not-object", name = name));
         return;
     };
     for (remote, local) in folders {
+        let problems = &mut problems.key(remote);
         let entry = format!("{name}.{remote}");
         let local = match local.as_str().map(str::trim) {
             Some("") => continue,
@@ -998,21 +1030,34 @@ const KEYBOARD: &[Field] = &[
     Field {
         key: "shortcuts",
         read: |config, value, name, problems| {
-            let entries = value.as_object().and_then(|object| {
-                (object.iter())
-                    .map(|(command, keys)| {
-                        let keys = keys.as_array()?.iter().map(|key| key.as_str());
-                        let keys: Option<Vec<&str>> = keys.collect();
-                        Some((
-                            command.clone(),
-                            keys?.into_iter().map(str::to_owned).collect(),
-                        ))
-                    })
-                    .collect::<Option<BTreeMap<String, Vec<String>>>>()
-            });
-            match entries {
-                Some(entries) => config.shortcuts = entries,
-                None => problems.push(t!("config-shortcuts-invalid", name = name)),
+            let Some(object) = value.as_object() else {
+                problems.push(t!("config-shortcuts-invalid", name = name));
+                return;
+            };
+            let mut entries = BTreeMap::new();
+            let mut valid = true;
+            for (command, keys) in object {
+                let problems = &mut problems.key(command);
+                let Some(keys) = keys.as_array() else {
+                    problems.push(t!("config-not-array", name = command.as_str()));
+                    valid = false;
+                    continue;
+                };
+                let mut list = Vec::new();
+                for (index, key) in keys.iter().enumerate() {
+                    if let Some(key) = key.as_str() {
+                        list.push(key.to_owned());
+                    } else {
+                        problems
+                            .index(index)
+                            .push(t!("config-not-string", name = command.as_str()));
+                        valid = false;
+                    }
+                }
+                entries.insert(command.clone(), list);
+            }
+            if valid {
+                config.shortcuts = entries;
             }
         },
         write: |config| {
@@ -1038,7 +1083,8 @@ pub(super) const FILES: &[Field] = &[
                 problems.push(t!("config-not-array", name = name));
                 return;
             };
-            let strings = items.iter().filter_map(|item| {
+            let strings = items.iter().enumerate().filter_map(|(index, item)| {
+                let problems = &mut problems.index(index);
                 let text = item.as_str();
                 if text.is_none() {
                     problems.push(t!("config-item-not-string", name = name));
@@ -1068,12 +1114,13 @@ pub(super) const FORMAT: &[Field] = &[
                 problems.push(t!("config-not-array", name = name));
                 return;
             };
-            for item in items {
+            for (index, item) in items.iter().enumerate() {
+                let problems = &mut problems.index(index);
                 let Some(language) = item.as_str() else {
                     problems.push(t!("config-item-not-string", name = name));
                     continue;
                 };
-                if let Some(id) = language_id(language, name, problems)
+                if let Some(id) = language_id(language, name, false, problems)
                     && !config.format_on_save_exclude.contains(&id)
                 {
                     config.format_on_save_exclude.push(id);
@@ -1150,16 +1197,21 @@ pub(super) fn read_section(
     name: &str,
     fields: &[Field],
     section: &Json,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) {
     let Some(values) = section.as_object() else {
         problems.push(t!("config-not-object", name = name));
         return;
     };
     for (key, value) in values {
+        let problems = &mut problems.key(key);
         match find(fields, key).or_else(|| moved_to(name, key)) {
             Some(field) => (field.read)(config, value, &format!("{name}.{key}"), problems),
-            None => problems.push(t!("config-unknown-key", key = format!("{name}.{key}"))),
+            None => problems.unknown(
+                key,
+                fields.iter().map(|f| f.key),
+                t!("config-unknown-key", key = format!("{name}.{key}")),
+            ),
         }
     }
 }
@@ -1173,16 +1225,17 @@ fn read_extension_languages(
     value: &Json,
     name: &str,
     out: &mut BTreeMap<String, String>,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) {
     let Some(pairs) = value.as_object() else {
         problems.push(t!("config-not-object", name = name));
         return;
     };
     for (key, language) in pairs {
+        let problems = &mut problems.key(key);
         let extension = key.trim().trim_start_matches('.').to_ascii_lowercase();
         if extension.is_empty() || extension.contains(['.', '/', '\\']) {
-            problems.push(t!(
+            problems.on_key(t!(
                 "config-invalid-extension",
                 name = name,
                 extension = key.as_str()
@@ -1193,7 +1246,7 @@ fn read_extension_languages(
             problems.push(t!("config-not-string", name = format!("{name}.{key}")));
             continue;
         };
-        if let Some(id) = language_id(language, name, problems) {
+        if let Some(id) = language_id(language, name, false, problems) {
             out.insert(extension, id);
         }
     }
@@ -1202,14 +1255,28 @@ fn read_extension_languages(
 /// 把用户写的语言（id 或名字）转成语言的 id，无法识别时记入 `problems` 并返回 `None`。
 ///
 /// 文案中用 `name` 指代所在的设置。
-fn language_id(language: &str, name: &str, problems: &mut Vec<String>) -> Option<String> {
+fn language_id(
+    language: &str,
+    name: &str,
+    on_key: bool,
+    problems: &mut Problems,
+) -> Option<String> {
     let id = winc_syntax::find(language).map(|l| l.id.to_owned());
     if id.is_none() {
-        problems.push(t!(
-            "config-unknown-language",
-            name = name,
-            language = language
-        ));
+        let ids = winc_syntax::languages().iter().map(|l| l.id);
+        let message = match crate::plugin::issue::suggestion(language, ids) {
+            Some(suggestion) => t!(
+                "config-language-suggest",
+                language = language,
+                suggestion = suggestion
+            ),
+            None => t!("config-unknown-language", name = name, language = language),
+        };
+        if on_key {
+            problems.on_key(message);
+        } else {
+            problems.with_value(message);
+        }
     }
     id
 }
@@ -1220,7 +1287,7 @@ fn number(value: f32) -> Json {
 }
 
 /// 读取字符串设置，类型不符或只有空白时向 `problems` 记录问题并返回 `None`。
-fn read_string(value: &Json, key: &str, problems: &mut Vec<String>) -> Option<String> {
+fn read_string(value: &Json, key: &str, problems: &mut Problems) -> Option<String> {
     match value.as_str() {
         Some(text) if !text.trim().is_empty() => Some(text.to_string()),
         Some(_) => {
@@ -1235,7 +1302,7 @@ fn read_string(value: &Json, key: &str, problems: &mut Vec<String>) -> Option<St
 }
 
 /// 读取布尔设置，类型不符时向 `problems` 记录问题并返回 `None`。
-pub(super) fn read_bool(value: &Json, key: &str, problems: &mut Vec<String>) -> Option<bool> {
+pub(super) fn read_bool(value: &Json, key: &str, problems: &mut Problems) -> Option<bool> {
     let value = value.as_bool();
     if value.is_none() {
         problems.push(t!("config-not-bool", name = key));
@@ -1251,7 +1318,7 @@ fn read_number(
     key: &str,
     range: std::ops::RangeInclusive<f32>,
     label: &str,
-    problems: &mut Vec<String>,
+    problems: &mut Problems,
 ) -> Option<f32> {
     let Some(number) = value.as_number() else {
         problems.push(t!("config-not-number", name = key));
@@ -1274,11 +1341,7 @@ fn read_number(
 }
 
 /// 读取三态的括号对引导线设置：`false`、`true` 或 `"active"`。
-fn read_bracket_guides(
-    value: &Json,
-    name: &str,
-    problems: &mut Vec<String>,
-) -> Option<BracketGuides> {
+fn read_bracket_guides(value: &Json, name: &str, problems: &mut Problems) -> Option<BracketGuides> {
     match value {
         Json::Bool(false) => Some(BracketGuides::Off),
         Json::Bool(true) => Some(BracketGuides::All),

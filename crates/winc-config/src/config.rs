@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 
 use crate::files::{config_dir, write_atomic, write_private};
 use crate::json::{self, Json};
+use crate::{
+    ConfigProblem,
+    problem::{self, Problems},
+};
 use fields::*;
 use winc_i18n::{LocaleChoice, t};
 
@@ -994,68 +998,102 @@ impl Config {
     ///
     /// 配置文件不存在或无法确定配置路径时返回默认值；内容无法理解的部分同样退回默认值，
     /// 原因写入问题列表，由调用方提示用户。
-    pub fn load() -> (Config, Vec<String>) {
-        match config_path() {
-            Some(path) => Config::load_from(&path),
-            None => (Config::default(), Vec::new()),
-        }
+    pub fn load() -> (Config, Vec<ConfigProblem>) {
+        config_path().map_or_else(Default::default, |path| Self::load_from(&path))
     }
 
-    /// 读取指定文件中的配置，返回值含义同 [`Config::load`]。
-    ///
-    /// 文件不存在时返回默认值，不报告问题。
-    pub fn load_from(path: &Path) -> (Config, Vec<String>) {
+    /// 读取指定文件中的配置，文件不存在时返回默认值。
+    pub fn load_from(path: &Path) -> (Config, Vec<ConfigProblem>) {
+        let (config, problems, _) = Self::load_with_source(path);
+        (config, problems)
+    }
+
+    /// 启动时保留原文供快捷键检查定位，避免重复读取。
+    pub fn load_with_source(path: &Path) -> (Config, Vec<ConfigProblem>, String) {
         match std::fs::read_to_string(path) {
-            Ok(text) => Config::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), Vec::new()),
+            Ok(text) => {
+                let (config, problems) = Self::parse_at(path, &text, false);
+                (config.unwrap_or_default(), problems, text)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
             Err(e) => (
                 Config::default(),
-                vec![t!("config-read-failed", error = e.to_string())],
+                vec![ConfigProblem::file(
+                    path,
+                    t!("config-read-failed", error = e.to_string()),
+                )],
+                String::new(),
             ),
         }
     }
 
-    /// 重新读入配置文件 `path`（程序运行时用户改写了它），返回值含义同 [`Config::load_from`]。
-    ///
-    /// 读不了或不是 JSON 对象时返回 `None`：调用方保留现有的配置，不退回默认设置。
-    pub fn reload_from(path: &Path) -> Option<(Config, Vec<String>)> {
+    /// 重新读取用户配置，读取失败或顶层不是对象时保留现有设置。
+    pub fn reload_from(path: &Path) -> Option<(Config, Vec<ConfigProblem>)> {
         let text = std::fs::read_to_string(path).ok()?;
-        Json::parse_jsonc(&text)?.0.as_object()?;
-        Some(Config::parse(&text))
+        let (config, problems) = Self::parse_at(path, &text, false);
+        Some((config?, problems))
     }
 
-    /// 解析配置文件内容，返回设置和所有无法理解的地方；任何输入都不会 panic。
-    ///
-    /// 内容按 JSONC 解析：允许行注释、块注释、开头的 BOM，以及最后一项后面的逗号。
+    /// 解析未指定来源的用户配置。
     pub fn parse(text: &str) -> (Config, Vec<String>) {
+        let (config, problems) = Self::parse_at(Path::new("config.json"), text, false);
+        (
+            config.unwrap_or_default(),
+            problems.iter().map(ToString::to_string).collect(),
+        )
+    }
+
+    /// 按用户或项目配置解析文件，无效时返回空值以保留当前设置。
+    pub fn parse_at(
+        path: &Path,
+        text: &str,
+        project: bool,
+    ) -> (Option<Config>, Vec<ConfigProblem>) {
+        let root = match problem::root(path, text) {
+            Ok(root) => root,
+            Err(problems) => return (None, problems),
+        };
         let mut config = Config::default();
-        let mut problems = Vec::new();
-
-        let Some((root, _)) = Json::parse_jsonc(text) else {
-            problems.push(t!("config-invalid-json").to_owned());
-            return (config, problems);
+        let mut pending = problem::Pending::default();
+        let mut problems = pending.root();
+        let sections: &[(&str, &[Field])] = if project {
+            &[
+                ("format", FORMAT),
+                ("files", FILES),
+                ("plugins", plugins::PROJECT_PLUGINS),
+            ]
+        } else {
+            SECTIONS
         };
-
-        let Some(object) = root.as_object() else {
-            problems.push(t!("config-root-not-object").to_owned());
-            return (config, problems);
-        };
-
-        for &(name, fields) in SECTIONS {
-            if let Some(section) = object.get(name) {
-                read_section(&mut config, name, fields, section, &mut problems);
+        let top = if project { &[][..] } else { TOP_LEVEL };
+        for &(name, fields) in sections {
+            if let Some(section) = root.get(name) {
+                read_section(&mut config, name, fields, section, &mut problems.key(name));
             }
         }
-        for field in TOP_LEVEL {
-            if let Some(value) = object.get(field.key) {
-                (field.read)(&mut config, value, field.key, &mut problems);
+        for field in top {
+            if let Some(value) = root.get(field.key) {
+                (field.read)(&mut config, value, field.key, &mut problems.key(field.key));
             }
         }
-        for key in object.keys().filter(|key| !is_known(key)) {
-            problems.push(t!("config-unknown-key", key = key.as_str()));
+        if let Json::Object(object) = &root {
+            for key in object.keys() {
+                if sections.iter().any(|(name, _)| name == key) || find(top, key).is_some() {
+                    continue;
+                }
+                let allowed = sections
+                    .iter()
+                    .map(|s| s.0)
+                    .chain(top.iter().map(|f| f.key));
+                let message = if project {
+                    t!("config-project-unsupported-key", key = key.as_str())
+                } else {
+                    t!("config-unknown-key", key = key.as_str())
+                };
+                problems.key(key).unknown(key, allowed, message);
+            }
         }
-
-        (config, problems)
+        (Some(config), pending.finish(path, text))
     }
 
     /// 序列化为缩进 2 个空格的 JSON，只写出有值的项。
@@ -1193,69 +1231,36 @@ impl Config {
     ///
     /// 文件不存在时返回 `None`；无法读取或无法理解的部分与用户配置相同，退回默认值并报告。
     /// `root` 在远端主机上时经连接读取，须在后台线程调用。
-    pub fn load_project(root: &Path) -> Option<(Config, Vec<String>)> {
-        let text = match winc_backend::fs::read_to_string(project_config_path(root)) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(e) => {
-                let problem = t!("config-project-read-failed", error = e.to_string());
-                return Some((Config::default(), vec![problem]));
+    pub fn load_project(root: &Path) -> Option<(Config, Vec<ConfigProblem>)> {
+        let path = project_config_path(root);
+        match winc_backend::fs::read_to_string(&path) {
+            Ok(text) => {
+                let (config, problems) = Self::parse_at(&path, &text, true);
+                let mut config = config.unwrap_or_default();
+                config.plugins_active.clear();
+                Some((config, problems))
             }
-        };
-        Some(Config::parse_project(&text))
+            Err(e) if winc_backend::fs::is_absent(&e) => None,
+            Err(e) => {
+                let message = t!("config-project-read-failed", error = e.to_string());
+                Some((Config::default(), vec![ConfigProblem::file(&path, message)]))
+            }
+        }
     }
 
     /// 读取项目配置中的插件开关。远端项目经文件后端读取。
-    pub fn load_project_plugins(root: &Path) -> (BTreeMap<String, bool>, Vec<String>) {
+    pub fn load_project_plugins(root: &Path) -> (BTreeMap<String, bool>, Vec<ConfigProblem>) {
         let path = project_config_path(root);
         let text = match winc_backend::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if winc_backend::fs::is_absent(&error) => return Default::default(),
             Err(error) => {
-                return (
-                    BTreeMap::new(),
-                    vec![t!("config-project-read-failed", error = error.to_string())],
-                );
+                let message = t!("config-project-read-failed", error = error.to_string());
+                return (BTreeMap::new(), vec![ConfigProblem::file(&path, message)]);
             }
         };
-        let mut config = Config::default();
-        let mut problems = Vec::new();
-        match Json::parse_jsonc(&text) {
-            Some((Json::Object(root), _)) => {
-                if let Some(value) = root.get("plugins") {
-                    read_section(
-                        &mut config,
-                        "plugins",
-                        plugins::PROJECT_PLUGINS,
-                        value,
-                        &mut problems,
-                    );
-                }
-            }
-            _ => problems.push(t!("config-project-invalid-json").to_owned()),
-        }
-        (config.plugins_active, problems)
-    }
-
-    /// 解析项目配置的内容，规则见 [`Config::load_project`]。
-    pub(crate) fn parse_project(text: &str) -> (Config, Vec<String>) {
-        let mut config = Config::default();
-        let mut problems = Vec::new();
-        let root = Json::parse_jsonc(text);
-        let Some(object) = root.as_ref().and_then(|(root, _)| root.as_object()) else {
-            problems.push(t!("config-project-invalid-json").to_owned());
-            return (config, problems);
-        };
-        for (key, value) in object {
-            if key == "format" {
-                read_section(&mut config, "format", FORMAT, value, &mut problems);
-            } else if key == "files" {
-                read_section(&mut config, "files", FILES, value, &mut problems);
-            } else if key != "plugins" {
-                problems.push(t!("config-project-unsupported-key", key = key.as_str()));
-            }
-        }
-        (config, problems)
+        let (config, problems) = Self::parse_at(&path, &text, true);
+        (config.unwrap_or_default().plugins_active, problems)
     }
 
     /// 是否写有可能含凭据的设置：接口密钥、请求头，以及可能带用户名和密码的代理地址。
