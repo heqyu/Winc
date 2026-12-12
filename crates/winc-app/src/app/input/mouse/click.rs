@@ -399,6 +399,7 @@ impl App {
             Target::Scrollbar(
                 bar @ (Scrollbar::Panel
                 | Scrollbar::Results
+                | Scrollbar::ResultsHorizontal
                 | Scrollbar::Commit
                 | Scrollbar::Outline
                 | Scrollbar::CommitHistory

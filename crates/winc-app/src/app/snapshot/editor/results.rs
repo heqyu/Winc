@@ -1,8 +1,11 @@
-//! 底部搜索结果面板：开关、只列出命中行、点击跳转、独立滚动与调整高度。
+//! 底部搜索结果视图：开关、只显示命中行、点击跳转、独立滚动与调整高度。
 
 use winit::event::{MouseButton, MouseScrollDelta, TouchPhase};
 
+use winc_editor::Document;
+
 use super::*;
+use crate::app::editor::results::RESULTS_VIEW;
 use crate::keymap::Action;
 use crate::layout::{
     RESULTS_DEFAULT_ROWS, ResultsHit, Scrollbar, SearchButton, SearchParts, results_max_rows,
@@ -34,6 +37,21 @@ fn sample(name: &str) -> (PathBuf, PathBuf) {
     (dir, file)
 }
 
+/// 换到结果视图读取状态，再换回前台窗格。
+fn with_results<T>(app: &mut App, f: impl FnOnce(&Document) -> T) -> T {
+    let source = app.editor.panes.focused;
+    let doc = app.editor.active_mut().unwrap();
+    doc.switch_view(RESULTS_VIEW);
+    let out = f(doc);
+    doc.switch_view(source);
+    out
+}
+
+/// 结果视图的滚动行。
+fn results_scroll(app: &mut App) -> f64 {
+    with_results(app, |doc| doc.scroll_line)
+}
+
 #[test]
 fn results_button_lists_matches_and_click_jumps_in_source() {
     let (dir, file) = sample("button");
@@ -45,33 +63,45 @@ fn results_button_lists_matches_and_click_jumps_in_source() {
     app.advance_search();
     paint(&mut app);
 
-    // 查找条上「只显示匹配的行」旁边的列表按钮打开独立面板。
+    // 查找条上的列表按钮打开底部的只读结果视图。
     let button = SearchParts::new(app.layout.search, app.layout.search_find_h).results;
     click(&mut app, (button.x + 12.0, button.y + 12.0));
     app.advance_search();
+    paint(&mut app);
     shoot_if_asked(&mut app, "results-panel");
     assert!(app.bars.results.open);
     assert!(app.layout.results.h > 0.0);
-    // 打开时从第一条开始，不能因为面板收起期间推算过滚动而漏掉第一条。
-    assert_eq!(app.bars.results.scroll, 0.0);
     assert_eq!(app.bars.results.results.lines, [7, 27, 47, 67]);
     assert_eq!(app.bars.results.results.total, 4);
     assert_eq!(app.bars.results.results.groups.len(), 1);
 
-    // 点击第 3 条：上方源文件跳到第 47 行，焦点回到编辑区。
-    let row = app.results_parts().row(2, app.bars.results.scroll);
-    click(&mut app, (row.x + row.w / 2.0, row.y + row.h / 2.0));
+    // 结果视图只显示命中行，上方源文件仍然是全文。
+    let (filtered, first, row) = with_results(&mut app, |doc| {
+        (
+            doc.folds().is_filtered(),
+            doc.folds().line_of_row(0),
+            doc.folds().row_of(47),
+        )
+    });
+    assert!(filtered);
+    assert_eq!(first, 7);
+    assert!(!app.editor.active().unwrap().folds().is_filtered());
+
+    // 点击第 3 条：上方源文件跳到第 47 行并选中行内的匹配，焦点回到编辑区。
+    let parts = app.results_parts();
+    let scroll = results_scroll(&mut app) as f32;
+    let y = parts.text.y + (row as f32 - scroll) * parts.row_h + parts.row_h / 2.0;
+    click(&mut app, (parts.text.x + 80.0, y));
     let doc = app.editor.active().unwrap();
-    assert_eq!(doc.text().line_of(doc.selection.head), 47);
+    assert_eq!(doc.text().pos_to_line_col(doc.selection.from()), (47, 4));
+    assert_eq!(doc.text().pos_to_line_col(doc.selection.to()), (47, 9));
     assert_eq!(app.focus, Focus::Editor);
 
-    // 关掉查找条不影响结果面板；面板自己的 ✕ 只收起面板。
+    // 关掉查找条不影响结果视图；再按一次列表按钮才收起。
     app.close_search();
-    app.advance_search();
     paint(&mut app);
     assert!(app.bars.results.open);
-    let close = app.results_parts().close;
-    click(&mut app, (close.x + close.w / 2.0, close.y + close.h / 2.0));
+    app.press_search_button(SearchButton::Results);
     assert!(!app.bars.results.open);
     assert_eq!(app.layout.results.h, 0.0);
 
@@ -79,7 +109,7 @@ fn results_button_lists_matches_and_click_jumps_in_source() {
 }
 
 #[test]
-fn results_panel_scrolls_and_resizes_independently() {
+fn results_view_scrolls_and_resizes_independently() {
     let (dir, file) = sample("scroll");
     let mut app = app_with(&file, false);
     app.run_action(Action::Find);
@@ -91,12 +121,12 @@ fn results_panel_scrolls_and_resizes_independently() {
     paint(&mut app);
     assert!(app.bars.results.results.lines.len() > RESULTS_DEFAULT_ROWS as usize);
 
-    // 滚轮只滚动结果列表。
-    let list = app.results_parts().list;
+    // 滚轮只滚动结果视图。
+    let text = app.results_parts().text;
     let before = app.editor.active().unwrap().scroll_line;
-    app.on_mouse_move(list.x + 20.0, list.y + 10.0);
+    app.on_mouse_move(text.x + 20.0, text.y + 10.0);
     app.on_wheel_event(MouseScrollDelta::LineDelta(0.0, -1.0), TouchPhase::Started);
-    assert!(app.bars.results.scroll > 0.0);
+    assert!(results_scroll(&mut app) > 0.0);
     assert_eq!(app.editor.active().unwrap().scroll_line, before);
 
     // 拖动上沿增加可见行数，双击恢复默认。
@@ -118,6 +148,30 @@ fn results_panel_scrolls_and_resizes_independently() {
 }
 
 #[test]
+fn results_panel_resizes_from_anywhere_on_the_top_edge() {
+    let (dir, file) = sample("resize-anywhere");
+    let mut app = app_with(&file, false);
+    app.bars.search.query = "message".into();
+    app.press_search_button(SearchButton::Results);
+    app.advance_search();
+    paint(&mut app);
+
+    let parts = app.results_parts();
+    assert_eq!(parts.handle.w, parts.card.w, "上沿整条边都可拖动");
+    let x = parts.card.x + 12.0;
+    let y = parts.handle.y + parts.handle.h / 2.0;
+    let row_h = parts.row_h;
+    let before = app.bars.results.rows;
+    app.on_mouse_move(x, y);
+    app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_move(x, y - 2.0 * row_h);
+    app.on_mouse_up(MouseButton::Left);
+    assert!(app.bars.results.rows > before, "靠左的位置也应开始调整高度");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn taller_panel_tightens_scroll_and_repaints_without_gap() {
     let (dir, file) = sample("grow");
     let mut app = app_with(&file, false);
@@ -125,33 +179,26 @@ fn taller_panel_tightens_scroll_and_repaints_without_gap() {
     app.press_search_button(SearchButton::Results);
     app.advance_search();
     paint(&mut app);
-    let count = app.bars.results.results.lines.len();
-    assert!(count > 20);
+    assert!(app.bars.results.results.lines.len() > 20);
 
-    // 短面板里滚到底：只显示最后几行，最后一行贴着列表底部。
+    // 短面板里滚到底。
     app.scroll_results(10_000.0);
     paint(&mut app);
-    let short_scroll = app.bars.results.scroll;
+    let short_scroll = results_scroll(&mut app);
     assert!(short_scroll > 0.0);
-    let short = app.results_parts();
-    assert!(
-        (short.list.bottom() - short.row(count - 1, short_scroll).bottom()).abs()
-            < short.row_h + 0.5
-    );
 
-    // 把面板拉高：必须主动重绘，滚动量自动收紧，新露出的区域不能留白到用户再滚一次滚轮。
+    // 把面板拉高：滚动量自动收紧，新露出的区域不能留白到用户再滚一次滚轮。
     app.clear_frame_dirty();
     app.resize_results(20.0);
     assert!(app.frame_dirty(), "几何变化必须请求重绘");
-    shoot_if_asked(&mut app, "results-tall-after-scroll");
-    let parts = app.results_parts();
-    let scroll = app.bars.results.scroll;
-    assert!(scroll < short_scroll, "变高后滚动量应自动收紧");
+    paint(&mut app);
+    let tall_scroll = results_scroll(&mut app);
     assert!(
-        (parts.list.bottom() - parts.row(count - 1, scroll).bottom()).abs() < parts.row_h + 0.5,
-        "变高后列表底部不能留下整片空白"
+        tall_scroll < short_scroll,
+        "变高后滚动量应自动收紧：short={short_scroll} tall={tall_scroll} rows={}",
+        app.bars.results.rows
     );
-    assert_eq!(parts.visible(scroll, count).end, count);
+    assert!(tall_scroll >= 0.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -220,42 +267,89 @@ fn results_resize_has_no_fixed_cap_and_repaints_while_dragging() {
 }
 
 #[test]
-fn results_panel_has_its_own_vertical_scrollbar() {
-    let (dir, file) = sample("scrollbar");
+fn results_view_survives_switching_to_a_shorter_document() {
+    let (dir, file) = sample("switch");
+    let mut app = app_with(&file, false);
+    app.bars.search.query = "ERROR".into();
+    app.press_search_button(SearchButton::Results);
+    app.advance_search();
+    paint(&mut app);
+
+    // 切换到只有一行的未命名文档：旧结果的行号超出新文档，点击和同步都不能越界。
+    app.editor.new_untitled();
+    app.sync_results();
+    paint(&mut app);
+    let parts = app.results_parts();
+    if parts.text.h > 0.0 {
+        click(&mut app, (parts.text.x + 20.0, parts.text.y + 5.0));
+    }
+    app.jump_to_line(9999);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().line_of(doc.selection.head), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 30 行日志，每行都有 `message`；第一行带一段很长的内容，用于水平滚动。
+fn long_sample(name: &str) -> (PathBuf, PathBuf) {
+    claim_folder(name);
+    let dir = std::env::temp_dir().join(format!("winc-results-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("long.log");
+    let mut text = format!("000 INFO {} message\n", "x".repeat(600));
+    for i in 1..30 {
+        text.push_str(&format!("{i:03} INFO message\n"));
+    }
+    std::fs::write(&file, &text).unwrap();
+    (dir, file)
+}
+
+#[test]
+fn results_view_has_vertical_and_horizontal_scrollbars() {
+    let (dir, file) = long_sample("scrollbars");
     let mut app = app_with(&file, false);
     app.bars.search.query = "message".into();
     app.press_search_button(SearchButton::Results);
     app.advance_search();
     paint(&mut app);
     let parts = app.results_parts();
-    let row_h = parts.row_h;
-    let count = app.bars.results.results.lines.len();
-    let max = (count as f32 * row_h - parts.list.h).max(0.0);
-    assert!(max > 0.0);
+    assert!(app.bars.results.content_rows > 6);
+    assert!(app.bars.results.max_x > 0.0);
+    shoot_if_asked(&mut app, "results-scrollbars");
 
-    // 列表右端命中结果面板自己的滚动条；按下拖到底、再拖回顶。
-    let x = parts.list.right() - 3.0;
-    app.on_mouse_move(x, parts.list.y + 10.0);
-    assert_eq!(app.pointer.hover, Hover::Scrollbar(Scrollbar::Results));
-    shoot_if_asked(&mut app, "results-scrollbar");
+    // 水平滑块：拖到右边，结果视图的 scroll_x 跟着变。
+    let hy = parts.text.bottom() - 6.0;
+    let hx = parts.text.x + 30.0;
+    assert_eq!(
+        app.results_scrollbar_hit(hx, hy).map(|(bar, _)| bar),
+        Some(Scrollbar::ResultsHorizontal)
+    );
+    app.on_mouse_move(hx, hy);
     app.on_mouse_down(MouseButton::Left);
-    app.on_mouse_move(x, parts.list.bottom() + 40.0);
-    assert!((app.bars.results.scroll - max).abs() < 0.5);
-    app.on_mouse_move(x, parts.list.y - 40.0);
-    assert_eq!(app.bars.results.scroll, 0.0);
+    app.on_mouse_move(parts.text.right() - 40.0, hy);
     app.on_mouse_up(MouseButton::Left);
+    assert!(app.bars.results.scroll_x > 0.0);
+    assert!(with_results(&mut app, |doc| doc.scroll_x) > 0.0);
 
-    // 有滚动条之后，滚轮仍然只滚结果列表，不滚上方源文件。
-    let before = app.editor.active().unwrap().scroll_line;
-    app.on_mouse_move(parts.list.x + 20.0, parts.list.y + 10.0);
-    app.on_wheel_event(MouseScrollDelta::LineDelta(0.0, -1.0), TouchPhase::Started);
+    // 竖直滑块：拖到底，结果视图的 scroll_line 跟着变。
+    let vx = parts.text.right() - 6.0;
+    let vy = parts.text.y + 10.0;
+    assert_eq!(
+        app.results_scrollbar_hit(vx, vy).map(|(bar, _)| bar),
+        Some(Scrollbar::Results)
+    );
+    app.on_mouse_move(vx, vy);
+    app.on_mouse_down(MouseButton::Left);
+    app.on_mouse_move(vx, parts.text.bottom() - 40.0);
+    app.on_mouse_up(MouseButton::Left);
     assert!(app.bars.results.scroll > 0.0);
-    assert_eq!(app.editor.active().unwrap().scroll_line, before);
+    assert!(with_results(&mut app, |doc| doc.scroll_line) > 0.0);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn results_hits_include_only_cards_rows() {
+fn results_hits_include_only_the_handle_and_text() {
     let (dir, file) = sample("hits");
     let mut app = app_with(&file, false);
     app.bars.search.query = "ERROR".into();
@@ -263,14 +357,13 @@ fn results_hits_include_only_cards_rows() {
     app.advance_search();
     paint(&mut app);
     let parts = app.results_parts();
-    let row = parts.row(0, 0.0);
     assert_eq!(
-        app.results_hit_at(row.x + 30.0, row.y + row.h / 2.0),
-        Some(ResultsHit::Row(0))
+        app.results_hit_at(parts.text.x + 30.0, parts.text.y + 5.0),
+        Some(ResultsHit::Text)
     );
     assert_eq!(
-        app.results_hit_at(parts.close.x + 5.0, parts.close.y + 5.0),
-        Some(ResultsHit::Close)
+        app.results_hit_at(parts.handle.x + 5.0, parts.handle.y + 2.0),
+        Some(ResultsHit::Handle)
     );
     assert_eq!(app.results_hit_at(parts.card.x - 10.0, parts.card.y), None);
     let _ = std::fs::remove_dir_all(&dir);

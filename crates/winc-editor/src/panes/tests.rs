@@ -53,6 +53,27 @@ fn splitting_opens_the_current_tab_in_a_new_pane_with_its_own_view() {
 }
 
 #[test]
+fn each_pane_keeps_its_own_line_filter() {
+    let mut editor = editor();
+    editor.active = Some(0);
+    let first = editor.panes.focused;
+    let second = editor.split(Axis::Column).unwrap();
+
+    // 下面这一栏只看第 2 行，上面仍然显示全文。
+    editor.active_mut().unwrap().filter_lines(Some(&[2]), 10);
+    assert!(editor.active().unwrap().folds().is_filtered());
+    assert_eq!(editor.active().unwrap().folds().line_of_row(0), 2);
+
+    editor.focus_pane(first);
+    assert!(!editor.active().unwrap().folds().is_filtered());
+
+    // 换回来，筛选还在。
+    editor.focus_pane(second);
+    assert!(editor.active().unwrap().folds().is_filtered());
+    assert_eq!(editor.active().unwrap().folds().line_of_row(0), 2);
+}
+
+#[test]
 fn views_kept_by_other_panes_move_with_edits() {
     let mut editor = editor();
     editor.active = Some(0);

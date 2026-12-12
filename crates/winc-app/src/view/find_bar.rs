@@ -194,6 +194,18 @@ fn draw_search_bar(
         let rect = parts.rect(button);
         draw_button(frame, p, rect, bar, can_step && hovered(button), false);
     }
+    // 「显示搜索结果」面板开关：与「只显示匹配的行」一样，开启时铺强调色底色、图标变色。
+    let results_on = app.bars.results.open;
+    draw_toggle(
+        frame,
+        p,
+        parts.results,
+        bar,
+        hovered(SearchButton::Results),
+        results_on,
+    );
+    let results_color = if results_on { p.accent } else { p.text_muted };
+    icons::list_view(frame, center(parts.results), results_color, bar);
     // 「只显示匹配的行」开关：开启时与三个选项开关一样铺强调色底色。差异标签里用不了（两侧
     // 按改动对齐），预览上也用不了（没有「行」），置灰。
     let on = app.bars.find.filter_lines;

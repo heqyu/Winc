@@ -16,6 +16,8 @@ pub(crate) struct View {
     scroll_line: f64,
     scroll_x: f32,
     wrap: Option<Wrap>,
+    /// 「只显示匹配的行」隐藏的行（含两端），随视图切换保存。
+    filter: Vec<(usize, usize)>,
 }
 
 /// 文档在各窗格里的视图状态：文档当前的字段属于 `live`，其余窗格的收在 `views` 里。
@@ -30,6 +32,13 @@ impl Parked {
     /// 是否没有保存任何窗格的视图状态。
     pub(crate) fn is_empty(&self) -> bool {
         self.views.is_empty()
+    }
+
+    /// 丢掉各窗格保存的行筛选：重新读取文件后行号不再对应。
+    pub(crate) fn clear_filters(&mut self) {
+        for (_, view) in &mut self.views {
+            view.filter.clear();
+        }
     }
 
     /// 文本即将被修改：从 `start` 起的 `removed` 个字符换成 `inserted` 个字符，`lines` 是修改
@@ -124,6 +133,7 @@ impl Document {
             scroll_line: self.scroll_line,
             scroll_x: self.scroll_x,
             wrap: self.folds.take_wrap(),
+            filter: self.folds.take_filter(),
         };
         self.wrap_wanted = None;
         self.parked.views.retain(|(id, _)| *id != pane);
@@ -158,6 +168,14 @@ impl Document {
         self.scroll_line = view.scroll_line.clamp(0.0, last.max(0.0));
         self.scroll_x = view.scroll_x;
         self.folds.put_wrap(view.wrap);
+        self.folds.put_filter(view.filter);
+    }
+
+    /// 把当前视图状态换到 `pane`，供编辑区以外的只读视图（底部搜索结果）借用。
+    ///
+    /// 画完或改完后再用前台窗格调用一次换回去；两个视图的光标、滚动和行筛选互不影响。
+    pub fn switch_view(&mut self, pane: PaneId) {
+        self.show_in(pane, None);
     }
 
     /// 复制窗格 `from` 的视图状态给窗格 `pane`，不含自动换行的结果，之后它从这里开始。

@@ -575,8 +575,7 @@ impl App {
         if l.search.contains(x, y) {
             return Target::Search;
         }
-        // 搜索结果面板停靠在编辑区底部：先让右端的滚动条响应，其余只处理卡片内的点，
-        // 卡片外的点继续走正常顺序。
+        // 搜索结果视图停靠在编辑区底部：先让竖直、水平滚动条响应，其余只处理卡片内的点。
         if l.results.contains(x, y) {
             if let Some((bar, grab)) = self.results_scrollbar_hit(x, y) {
                 return Target::Scrollbar(bar, grab);

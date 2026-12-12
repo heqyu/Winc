@@ -41,8 +41,10 @@ pub(crate) enum ScrollArea {
     TreeHorizontal,
     /// 全局搜索的结果列表。
     Panel,
-    /// 编辑区底部的搜索结果面板。
+    /// 编辑区底部的搜索结果面板的竖直滚动条。
     Results,
+    /// 编辑区底部的搜索结果面板的水平滚动条。
+    ResultsHorizontal,
     /// 快速打开面板、位置浮窗等选择面板的结果列表。
     Picker,
     /// 「在文件中查找」对话框或底部「搜索」标签的结果列表。
@@ -91,7 +93,7 @@ pub(crate) enum ScrollArea {
 
 impl ScrollArea {
     /// 全部区域，遍历时用。浮在其他区域之上的选择面板和查找对话框排在前面，悬停时先匹配。
-    const ALL: [ScrollArea; 30] = [
+    const ALL: [ScrollArea; 31] = [
         ScrollArea::Picker,
         ScrollArea::SearchResults,
         ScrollArea::Editor,
@@ -102,6 +104,7 @@ impl ScrollArea {
         ScrollArea::TreeHorizontal,
         ScrollArea::Panel,
         ScrollArea::Results,
+        ScrollArea::ResultsHorizontal,
         ScrollArea::Commit,
         ScrollArea::CommitHistory,
         ScrollArea::GitPanel,
@@ -135,6 +138,7 @@ impl ScrollArea {
             ScrollArea::TreeHorizontal => Some(Scrollbar::TreeHorizontal),
             ScrollArea::Panel => Some(Scrollbar::Panel),
             ScrollArea::Results => Some(Scrollbar::Results),
+            ScrollArea::ResultsHorizontal => Some(Scrollbar::ResultsHorizontal),
             ScrollArea::Picker => Some(Scrollbar::Picker),
             ScrollArea::SearchResults => Some(Scrollbar::SearchResults),
             ScrollArea::Commit => Some(Scrollbar::Commit),

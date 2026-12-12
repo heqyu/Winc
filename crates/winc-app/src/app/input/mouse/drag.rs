@@ -4,6 +4,7 @@ use super::*;
 
 use crate::app::PICKER_ROW;
 use crate::app::scroll::{ScrollTarget, set_scroll_line};
+use cpui_render::Rect;
 
 impl App {
     /// 记录鼠标所在的 Markdown 预览代码块和图片。
@@ -390,18 +391,47 @@ impl App {
                 }
                 self.request_redraw();
             }
+            // 搜索结果视图没有自己的滚动条了，滚动由滚轮完成。
             Drag::Scrollbar {
                 bar: Scrollbar::Results,
                 grab,
             } => {
-                let list = self.results_parts().list;
-                let row_h = self.results_parts().row_h;
-                let content = self.bars.results.results.lines.len() as f32 * row_h;
-                if let Some(thumb) = scrollbar_thumb(list, 0.0, content) {
-                    let max = (content - list.h).max(0.0);
-                    self.set_results_scroll(scroll_for_thumb(
-                        list.y, list.h, thumb.h, y, grab, max,
-                    ));
+                let parts = self.results_parts();
+                let text = parts.text;
+                let bar = crate::theme::SCROLLBAR_HIT;
+                if text.w > bar && text.h > bar {
+                    let track = Rect::new(text.right() - bar, text.y, bar, text.h - bar);
+                    let content = self.bars.results.content_rows as f32 * parts.row_h;
+                    if let Some(thumb) = scrollbar_thumb(track, self.bars.results.scroll, content) {
+                        let max = (content - track.h).max(0.0);
+                        self.set_results_scroll(scroll_for_thumb(
+                            track.y, track.h, thumb.h, y, grab, max,
+                        ));
+                    }
+                }
+            }
+            Drag::Scrollbar {
+                bar: Scrollbar::ResultsHorizontal,
+                grab,
+            } => {
+                let parts = self.results_parts();
+                let text = parts.text;
+                let bar = crate::theme::SCROLLBAR_HIT;
+                if text.w > bar && text.h > bar {
+                    let track = Rect::new(text.x, text.bottom() - bar, text.w - bar, bar);
+                    let content = track.w + self.bars.results.max_x;
+                    if let Some(thumb) =
+                        crate::layout::hscrollbar_thumb(track, self.bars.results.scroll_x, content)
+                    {
+                        self.set_results_scroll_x(scroll_for_thumb(
+                            track.x,
+                            track.w,
+                            thumb.w,
+                            x,
+                            grab,
+                            self.bars.results.max_x,
+                        ));
+                    }
                 }
             }
             Drag::Scrollbar {

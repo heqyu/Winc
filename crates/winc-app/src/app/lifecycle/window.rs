@@ -544,19 +544,15 @@ impl App {
         }
         let row_h = self.fonts.line_height.max(L::RESULTS_ROW_MIN);
         let gap = ISLAND_GAP;
-        let min_h = L::RESULTS_HANDLE_H + L::RESULTS_HEADER_H + row_h + L::RESULTS_PAD;
+        let min_h = L::RESULTS_HANDLE_H + row_h + crate::theme::SCROLLBAR_HIT + L::RESULTS_PAD;
         let max_h = (available - 2.0 * gap - L::RESULTS_SOURCE_MIN).max(min_h);
         let h = L::results_height(self.bars.results.rows, row_h).clamp(min_h, max_h);
         let editor = self.layout.editor;
-        let card = Rect::new(
-            editor.x + gap,
-            editor.bottom() - h - gap,
-            (editor.w - 2.0 * gap).max(0.0),
-            h,
-        );
+        // 与上方编辑区同宽、贴着卡片底边：只留一条分隔的缝隙，行号栏和文字列对齐。
+        let card = Rect::new(editor.x, editor.bottom() - h, editor.w, h);
         {
             let l = &mut self.layout;
-            let shrink = (h + 2.0 * gap).min(available);
+            let shrink = (h + gap).min(available);
             for rect in [
                 &mut l.editor,
                 &mut l.gutter,
@@ -571,8 +567,7 @@ impl App {
         }
         // 面板或窗口变高后，旧的滚动量可能已超出新上限：收紧它并主动重绘，避免新露出的
         // 区域留白、要等用户再滚一次滚轮才补齐。
-        let list_h = (h - L::RESULTS_HANDLE_H - L::RESULTS_HEADER_H - L::RESULTS_PAD).max(0.0);
-        let tightened = self.bars.results.clamp_scroll(list_h, row_h);
+        let tightened = self.clamp_results_view_scroll();
         let resized = (h - self.bars.results.placed_h).abs() > 0.5
             || (available - self.bars.results.placed_available).abs() > 0.5;
         self.bars.results.placed_h = h;

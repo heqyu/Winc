@@ -86,6 +86,108 @@ pub(super) const BRACKET_BUDGET: usize = 4_000;
 /// 超出该范围仍未找到时视为没有配对的括号，限定光标移动后单次查找的耗时。
 const BRACE_SCAN_LIMIT: usize = 20_000;
 
+/// 绘制停靠在编辑区底部的搜索结果：只读的文本视图，只画命中的行。
+///
+/// 复用编辑器的文本绘制，但不画光标、粘性滚动、LSP 内联提示与诊断、追溯等装饰；文档的
+/// 视图状态临时换成 [`crate::app::editor::results::RESULTS_VIEW`]，画完换回前台窗格。
+pub(in crate::view) fn draw_results(app: &mut App, frame: &mut Frame<'_>) {
+    let Some(index) = app.editor.active else {
+        return;
+    };
+    let card = app.layout.results;
+    let parts = app.results_parts();
+    if card.h <= 0.0 || parts.text.h <= 0.0 {
+        return;
+    }
+    let layout = app.layout;
+    let source = app.editor.panes.focused;
+    frame.rect(card, app.palette.editor_bg);
+    let hits = std::mem::take(&mut app.hits);
+    let ime = app.ime.cursor.take();
+    let background = app.panes.drawing_background;
+    app.panes.drawing_background = true;
+    app.bars.results.drawing = true;
+    let text = parts.text;
+    let bar = crate::theme::SCROLLBAR_HIT;
+    let content = Rect::new(
+        text.x,
+        text.y,
+        (text.w - bar).max(0.0),
+        (text.h - bar).max(0.0),
+    );
+    let gutter = layout.gutter.w;
+    app.layout.editor = content;
+    app.layout.gutter = Rect::new(content.x, content.y, gutter, content.h);
+    app.layout.text = Rect::new(
+        content.x + gutter,
+        content.y,
+        (content.w - gutter).max(0.0),
+        content.h,
+    );
+    app.layout.minimap = Rect::default();
+    app.layout.tabs = Rect::default();
+    app.editor.documents[index].switch_view(crate::app::editor::results::RESULTS_VIEW);
+    draw_text_area(app, frame, index);
+
+    // 结果视图自己的竖直、水平滚动条：滚动量和内容长度按结果视图的视图状态计算。
+    let max_x = app.text_max_scroll_x();
+    let (owner, scroll_y, scroll_x, rows) = {
+        let doc = &app.editor.documents[index];
+        (
+            doc.id.0,
+            doc.scroll_line as f32 * parts.row_h,
+            doc.scroll_x,
+            doc.folds().row_count(doc.text().line_count()),
+        )
+    };
+    app.bars.results.scroll = scroll_y;
+    app.bars.results.scroll_x = scroll_x;
+    app.bars.results.content_rows = rows;
+    app.bars.results.max_x = max_x;
+
+    let vertical = Rect::new(text.right() - bar, text.y, bar, content.h);
+    let vthumb = crate::layout::scrollbar_thumb(vertical, scroll_y, rows as f32 * parts.row_h);
+    let mut look = app.scrollbar_look(
+        crate::app::ScrollArea::Results,
+        owner,
+        scroll_y,
+        vthumb.map(|_| vertical),
+    );
+    // 结果视图的滚动条常显：搜索时一直能看见滑块的位置，悬停或拖动时再加深。
+    look.opacity = look.opacity.max(0.55);
+    if let Some(thumb) = vthumb {
+        super::draw_thumb(frame, &app.palette, thumb, look);
+    }
+
+    let horizontal = Rect::new(content.x, text.bottom() - bar, content.w, bar);
+    let hthumb = crate::layout::hscrollbar_thumb(horizontal, scroll_x, horizontal.w + max_x);
+    let mut look = app.scrollbar_look(
+        crate::app::ScrollArea::ResultsHorizontal,
+        owner,
+        scroll_x,
+        hthumb.map(|_| horizontal),
+    );
+    look.opacity = look.opacity.max(0.55);
+    if let Some(thumb) = hthumb {
+        super::draw_thumb(frame, &app.palette, thumb, look);
+    }
+
+    app.editor.documents[index].switch_view(source);
+    app.layout = layout;
+    app.hits = hits;
+    app.ime.cursor = ime;
+    app.panes.drawing_background = background;
+    app.bars.results.drawing = false;
+    let p = &*app.palette;
+    let dash = Rect::new(
+        card.x + ((card.w - 36.0) / 2.0).max(0.0),
+        card.y + 2.0,
+        36.0_f32.min(card.w),
+        3.0,
+    );
+    frame.rect_clipped(dash, 2.0, p.popup_border, card);
+}
+
 /// 绘制编辑区：当前标签是文本时绘制文本区（见 `area`）。
 ///
 /// 当前标签是图片、SVG、Markdown 的预览或无法显示的文件时，改为绘制相应的预览或说明；
