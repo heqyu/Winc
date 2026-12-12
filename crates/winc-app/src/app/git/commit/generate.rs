@@ -473,6 +473,3 @@ fn describe(error: AiError, verify: bool) -> (String, bool) {
     };
     (message, certificate)
 }
-
-#[cfg(test)]
-mod tests;

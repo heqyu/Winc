@@ -52,6 +52,7 @@ impl App {
 
     /// 左键松开：按下时留待松开的按钮，鼠标仍在同一个按钮上才执行。
     pub(in crate::app) fn release_button(&mut self) {
+        self.release_color_picker();
         let Some((px, py)) = self.pointer.deferred_press.take() else {
             return;
         };
@@ -264,6 +265,17 @@ impl App {
         if self.terminal.rename.is_some() && self.field_at(x, y) != Some(Focus::TerminalRename) {
             self.finish_terminal_rename(true);
         }
+        if self.tabs.rename.is_some() && self.field_at(x, y) != Some(Focus::TabRename) {
+            self.finish_tab_rename(true);
+        }
+        if self.overlays.color_picker.is_some() {
+            if button == MouseButton::Left && self.press_color_picker(x, y) {
+                return;
+            }
+            if button != MouseButton::Left {
+                self.close_color_picker(false);
+            }
+        }
 
         // 终端网格上的中键、右键：程序要了鼠标时上报给它（左键在下面按部件分发时处理）。网格被
         // 辅助栏的「搜索」标签、在文件中查找的对话框等部件遮挡时不上报。
@@ -464,7 +476,12 @@ impl App {
                 self.click_panel(x, y);
             }
             Target::Prompt => {
-                self.set_focus(Focus::Prompt);
+                let focus = if self.field_at(x, y) == Some(Focus::TabRename) {
+                    Focus::TabRename
+                } else {
+                    Focus::Prompt
+                };
+                self.set_focus(focus);
                 self.click_field(x, y);
             }
             Target::Search => self.click_search(x, y),
@@ -527,6 +544,18 @@ impl App {
                     self.close_tab(index);
                 } else {
                     let preview = self.preview_index() == Some(index);
+                    let was_active = self.editor.active == Some(index);
+                    let can_rename = !double
+                        && !preview
+                        && was_active
+                        && self.window.focused
+                        && self.pointer.modifiers.is_empty()
+                        && self
+                            .editor
+                            .documents
+                            .get(index)
+                            .is_some_and(App::can_rename_tab);
+                    self.tabs.rename_pending = can_rename.then_some(id).flatten();
                     self.pointer.pressed_tab = id;
                     self.press_tab(index, (x, y));
                     if double && preview {
@@ -629,10 +658,8 @@ impl App {
                     self.open_log_row_first_file(row);
                 }
             }
-            // 按住 `⌥` 点击最近的目录时在新窗口中打开，与项目菜单中 `⌥` 的含义保持统一。
-            Target::Start(crate::app::StartAction::Recent(i))
-                if self.pointer.modifiers.alt_key() =>
-            {
+            // 按住 `⌘`/`Ctrl` 或 `⌥` 点击最近的目录时临时在新窗口中打开，不修改默认打开方式。
+            Target::Start(crate::app::StartAction::Recent(i)) if self.new_window_held() => {
                 self.open_recent_in_new_window(i);
             }
             Target::Start(action) => self.run_start_action(action),

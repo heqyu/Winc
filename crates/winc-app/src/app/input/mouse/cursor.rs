@@ -32,6 +32,19 @@ impl App {
             });
             return;
         }
+        if let Some(picker) = &self.overlays.color_picker
+            && picker
+                .parts(self.layout.window.w, self.layout.window.h)
+                .panel
+                .contains(x, y)
+        {
+            self.set_cursor_icon(CursorIcon::Pointer);
+            return;
+        }
+        if self.swatch_at(x, y).is_some() {
+            self.set_cursor_icon(CursorIcon::Pointer);
+            return;
+        }
         if let Some(icon) = self.dialog_cursor_icon(x, y) {
             self.set_cursor_icon(icon);
             return;

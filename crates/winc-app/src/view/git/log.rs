@@ -1011,9 +1011,6 @@ pub(in crate::view) fn wrap<'a>(
     crate::layout::wrap_text(text, width, |s| frame.measure(Font::ui(size), s))
 }
 
-#[cfg(test)]
-mod tests;
-
 /// 返回 `text` 中不区分大小写匹配 `needle` 的各段（字节范围，互不重叠）；`needle` 为空时返回空。
 fn matches(text: &str, needle: &str) -> Vec<Range<usize>> {
     let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());

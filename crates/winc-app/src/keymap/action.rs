@@ -29,6 +29,8 @@ pub enum Action {
     FindReferences,
     GoBack,
     GoForward,
+    /// 显示近期跳转历史浮窗（借鉴 IDEA Recent Locations）。
+    JumpHistory,
     Settings,
     ExportSettings,
     ImportSettings,

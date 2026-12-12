@@ -368,6 +368,8 @@ pub struct TabFileActions {
     pub copy: bool,
     /// 可复制的路径在打开的目录里。
     pub relative: bool,
+    /// 菜单作用的单个标签支持重命名。
+    pub rename: bool,
     /// 系统文件管理器能显示它。
     pub reveal: bool,
 }
@@ -399,6 +401,7 @@ pub fn tab_menu(
         Item(CloseAll, true),
         Separator,
         Item(PinTab(!pinned), true),
+        Item(Rename, file.rename),
         Separator,
         Item(Save, file.save),
         Item(SaveAs, file.save_as),

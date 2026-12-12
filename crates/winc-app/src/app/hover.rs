@@ -221,6 +221,7 @@ impl Hover {
                         | PanelButton::Tool(_)
                         | PanelButton::Details
                         | PanelButton::Expand
+                        | PanelButton::History
                         | PanelButton::Case
                         | PanelButton::Word
                         | PanelButton::Regex

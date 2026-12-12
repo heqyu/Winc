@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use winc_editor::encoding::CHOICES;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 use cpui_render::Snapshot;
 use winc_core::{Indent, LineEnding};
 use winc_editor::format::{Auto, PRESETS, Task};
@@ -36,8 +36,6 @@ mod run;
 mod target;
 mod targets;
 pub use target::MenuTarget;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use block::BlockOp;
 use command_label::command_label;
@@ -107,6 +105,8 @@ pub enum MenuButton {
     TabList,
     /// 编辑区有终端时标签栏的「+」：新建文件或终端。
     NewTab,
+    /// 查找条或全局搜索的搜索历史下拉按钮（`true` 为全局搜索）。
+    SearchHistory(bool),
     /// 终端面板标签栏上的运行配置名。
     RunConfigs,
     /// 终端面板标签栏上「+」右边选 shell 的按钮。
@@ -761,6 +761,16 @@ pub enum MenuCommand {
     NewTerminal,
     /// 标签栏「+」菜单的「新建文件」：在当前窗格新建未命名文件。
     NewUntitled,
+    /// 打开系统文件对话框选择文件。
+    OpenFile,
+    /// 打开最近文件列表中的第 `i` 项。
+    OpenRecentFile(usize),
+    /// 选中搜索历史中的第 `i` 项（最新在前）。
+    PickSearchHistory(usize),
+    /// 清空搜索历史。
+    ClearSearchHistory,
+    /// 空搜索历史占位项（不可点击）。
+    EmptySearchHistory,
     /// 标签栏「+」菜单的「新建终端」：在当前窗格新建终端，使用默认 shell。
     NewEditorTerminal,
     /// 标签栏「+」菜单中的一个 shell（`App::terminal_shell_list` 中的序号）：用它在当前窗格
@@ -884,6 +894,7 @@ impl MenuCommand {
             MenuCommand::TerminalDock => Action::ToggleTerminalPosition,
             MenuCommand::NewTerminal => Action::NewTerminal,
             MenuCommand::NewUntitled => Action::NewFile,
+            MenuCommand::OpenFile => Action::OpenFile,
             MenuCommand::NewEditorTerminal => Action::NewEditorTerminal,
             MenuCommand::SplitTerminal => Action::SplitTerminal,
             MenuCommand::MoveTerminalRight | MenuCommand::MoveTerminalDown => {

@@ -12,6 +12,7 @@ cmd-open-link = Open Link
 cmd-find-references = Find References
 cmd-go-back = Back
 cmd-go-forward = Forward
+cmd-jump-history = Show Jump History
 cmd-settings = Settings
 cmd-export-settings = Export Settings…
 cmd-import-settings = Import Settings…

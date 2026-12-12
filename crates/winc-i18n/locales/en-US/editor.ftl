@@ -105,6 +105,10 @@ editor-places-bookmarks-count = { $count ->
         [one] { $count } bookmark
        *[other] { $count } bookmarks
     }
+editor-places-jump-history-count = { $count ->
+        [one] { $count } location
+       *[other] { $count } locations
+    }
 editor-places-search-count = { $count ->
         [one] { $count } result
        *[other] { $count } results
@@ -121,6 +125,8 @@ editor-places-declarations = Declarations
 editor-places-type-definitions = Type Definitions
 editor-places-usages = Usages
 editor-places-bookmarks = Bookmarks
+editor-places-jump-history = Jump History
+editor-jump-history-none = No jump history
 
 ## Diff view.
 

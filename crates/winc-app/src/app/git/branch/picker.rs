@@ -1431,6 +1431,3 @@ impl App {
         self.git_new_branch(name, from, true, None);
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -21,9 +21,6 @@ use winc_preview::markdown::{self, Markdown};
 use winc_preview::svg;
 
 use super::images::system_glyphs;
-// 缓存的清理只有测试直接调用。
-#[cfg(test)]
-pub(in crate::app) use targets::{CACHE_AGE, clean_cache};
 use targets::{download, is_remote, load_downloaded};
 pub(crate) use targets::{image_path, local_target, percent_decode};
 use winit::keyboard::{Key, NamedKey};

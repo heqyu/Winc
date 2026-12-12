@@ -83,6 +83,19 @@ impl App {
         if self.lsp_tip_key(event) {
             return;
         }
+        if self.overlays.color_picker.is_some() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    self.close_color_picker(true);
+                    return;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    self.close_color_picker(false);
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.dismiss_hover_card();
 
         let m = self.pointer.modifiers;
@@ -201,6 +214,9 @@ impl App {
             if self.focus != Focus::TerminalRename {
                 self.finish_terminal_rename(true);
             }
+            if self.focus != Focus::TabRename {
+                self.finish_tab_rename(true);
+            }
             return;
         }
 
@@ -236,6 +252,7 @@ impl App {
             Focus::TerminalFind | Focus::TerminalRename if cmd && base == "v" => self.paste(),
             Focus::TerminalFind => self.on_key_terminal_find(event, &base, cmd),
             Focus::TerminalRename => self.on_key_terminal_rename(event, &base, cmd),
+            Focus::TabRename => self.on_key_tab_rename(event, &base, cmd),
         }
     }
 

@@ -125,6 +125,8 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         | MenuCommand::RunSelect(_)
         | MenuCommand::NewTerminalShell(_)
         | MenuCommand::NewEditorTerminalShell(_)
+        | MenuCommand::OpenRecentFile(_)
+        | MenuCommand::PickSearchHistory(_)
         | MenuCommand::DefaultShell(Some(_))
         | MenuCommand::Zoom(_)
         | MenuCommand::TerminalDock
@@ -257,6 +259,9 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::TerminalMaximize => t!("menu-terminal-maximize"),
         MenuCommand::NewTerminal => t!("cmd-new-terminal"),
         MenuCommand::NewUntitled => t!("cmd-new-file"),
+        MenuCommand::OpenFile => t!("cmd-open-file"),
+        MenuCommand::ClearSearchHistory => t!("workspace-find-history-clear"),
+        MenuCommand::EmptySearchHistory => t!("workspace-find-history-empty"),
         MenuCommand::NewEditorTerminal => t!("cmd-new-terminal"),
         MenuCommand::SplitTerminal => t!("cmd-split-terminal"),
         MenuCommand::MoveTerminalRight => t!("menu-terminal-move-right"),

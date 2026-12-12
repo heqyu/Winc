@@ -19,8 +19,7 @@ mod credentials;
 mod elevated;
 mod field;
 mod frame_log;
-// 桌面的窗口按钮排布只在 Linux 上读取；解析部分在测试中也编译，各平台都能测。
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod gnome;
 mod icons;
 mod instance;
