@@ -408,13 +408,13 @@ fn log_tip(app: &App) -> Option<(Rect, String)> {
                 .log
                 .iter()
                 .find(|(_, t)| *t == LogTarget::BranchRow(i));
-            let row = app.log_branch_rows().into_iter().nth(i);
-            let name = match row {
+            let rows = app.log_branch_rows();
+            let name = match rows.get(i) {
                 Some(BranchRow::Branch { index, .. }) => {
-                    app.git.branches.get(index).map(|b| b.name.clone())
+                    app.git.branches.get(*index).map(|b| b.name.clone())
                 }
-                Some(BranchRow::Tag(index)) => app.git.tags.get(index).cloned(),
-                Some(BranchRow::Folder { path, .. }) => Some(path),
+                Some(BranchRow::Tag(index)) => app.git.tags.get(*index).cloned(),
+                Some(BranchRow::Folder { path, .. }) => Some(path.clone()),
                 _ => None,
             };
             match (hit, name) {

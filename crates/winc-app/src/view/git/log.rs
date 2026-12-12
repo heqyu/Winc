@@ -241,11 +241,19 @@ pub(in crate::view) fn draw_log(app: &mut App, frame: &mut Frame<'_>, id: Docume
 
 /// 绘制列表标题栏的提交筛选输入框，返回其位置（窗口坐标，逻辑像素）。
 fn draw_search(app: &mut App, frame: &mut Frame<'_>, parts: &LogParts) -> Rect {
+    let search = parts.search();
     let placeholder = match keymap::shortcut(Action::Find) {
-        Some(key) => t!("git-log-filter-placeholder-key", key = key),
+        Some(key) => {
+            let with_key = t!("git-log-filter-placeholder-key", key = key);
+            let room = (search.w - 32.0).max(0.0);
+            if frame.measure(Font::ui(app.fonts.ui), &with_key) <= room {
+                with_key
+            } else {
+                t!("git-log-filter-placeholder").to_owned()
+            }
+        }
         None => t!("git-log-filter-placeholder").to_owned(),
     };
-    let search = parts.search();
     let mut field = std::mem::take(&mut app.git.log.filter);
     let base = app.palette.editor_bg;
     let focus = Focus::LogFilter;
