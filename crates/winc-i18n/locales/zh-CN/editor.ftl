@@ -304,8 +304,10 @@ editor-json-too-deep = 无法{ $action ->
         [compact] 压缩
        *[pretty] 美化
     } JSON：嵌套超过 { $depth } 层
-
 ## 本地化提示（.winc/ext.json 的 localize 一节）
 
 editor-localize-no-table = 没有读到本地化表（见 .winc/ext.json 的 localize）
 editor-localize-synced = 已更新 { $updated } 行本地化注释，{ $unchanged } 行已是最新，{ $skipped } 行没有本地化 ID
+editor-readonly-preview-locked = 预览中的编辑已锁定
+editor-lock-preview = 锁定编辑
+editor-unlock-preview = 启用编辑
