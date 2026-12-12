@@ -15,7 +15,7 @@ mod tools;
 
 pub use crate::tools::shell::Cancel;
 pub use discover::{Listed, Places};
-pub use install::{guide as install_guide, knows as knows_how_to_install};
+pub use install::{LspInstall, guide as install_guide, knows as knows_how_to_install};
 pub use place::ToolPlace;
 pub use required::ProgramDirs;
 pub(crate) use tools::find_in_bins;

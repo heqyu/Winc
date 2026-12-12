@@ -337,12 +337,16 @@ impl App {
             let hub = self.link.shared.lsp.borrow();
             keys.retain(|key| hub.project_revocation(&key.root) <= epoch);
         }
-        let errors: Vec<String> = (probe.servers.iter())
-            .filter_map(|found| found.server.as_ref().err().cloned())
+        let errors: Vec<_> = (probe.servers.iter())
+            .filter_map(|found| Some((found.server.as_ref().err()?.clone(), found.install.clone())))
             .collect();
         self.start_project_servers(&keys, Some(id));
-        for error in errors {
-            self.notify(crate::app::NoticeKind::Error, error);
+        for (error, install) in errors {
+            if let Some(install) = install {
+                self.notify_lsp_install(error, install);
+            } else {
+                self.notify(crate::app::NoticeKind::Error, error);
+            }
         }
     }
 

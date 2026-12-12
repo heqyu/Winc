@@ -35,6 +35,8 @@ pub struct LspCheck {
     pub server: Option<&'static Server>,
     /// 查询版本的结果。
     pub version: VersionCheck,
+    /// 已确认程序不存在，区别于命令无效或主机无法查询。
+    pub missing: bool,
 }
 
 impl LspCheck {
@@ -48,6 +50,7 @@ impl LspCheck {
             _ => error.to_string(),
         };
         Self {
+            missing: error.kind() == ErrorKind::NotFound,
             program: Err(reason),
             server,
             version: VersionCheck::Skipped,
@@ -188,6 +191,7 @@ impl Shell {
             None => VersionCheck::Skipped,
         };
         LspCheck {
+            missing: false,
             program: Ok(resolved.program),
             server: resolved.server,
             version,

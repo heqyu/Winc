@@ -416,6 +416,7 @@ pub(super) fn check_at(
     configured: Option<&str>,
 ) -> LspCheck {
     let unknown = |server| LspCheck {
+        missing: false,
         program: Err(t!("format-tool-status-unknown").to_owned()),
         server,
         version: VersionCheck::Skipped,
@@ -446,6 +447,7 @@ pub(super) fn check_at(
         }
     }
     LspCheck {
+        missing: false,
         program: Ok(resolved.program),
         server: resolved.server,
         version: VersionCheck::Skipped,

@@ -102,3 +102,12 @@ lsp-exited-early = The server stopped before it was ready.
 lsp-exit-code = Exit code { $code }
 lsp-show-log = Show Log
 lsp-retry = Restart
+
+## Language server installation.
+
+lsp-install = Install
+lsp-install-server = Install { $server }
+lsp-install-enable-terminal = Enable Terminal and install { $server }
+lsp-install-requires = Requires { $tool } to run “{ $command }”
+lsp-install-path = The installer finished, but Winc could not find “{ $server }”. Check that its directory is on PATH.
+lsp-install-with-terminal = Enable Terminal and install

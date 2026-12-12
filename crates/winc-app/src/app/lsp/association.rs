@@ -472,6 +472,7 @@ mod tests {
                 project: false,
                 vue: false,
                 reuse: None,
+                install: None,
             }],
             missing: None,
         }

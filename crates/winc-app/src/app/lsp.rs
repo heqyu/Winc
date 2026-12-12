@@ -14,6 +14,7 @@ mod features;
 pub(crate) mod hover;
 mod hub;
 mod inlays;
+mod install;
 mod manifest;
 mod navigation;
 mod prompt;
@@ -45,6 +46,7 @@ use association::{NavigationOrigin, Reuse, Startup};
 pub(crate) use completion::{CompletionRow, symbol_kind};
 pub(crate) use hub::Hub;
 use hub::{Delivery, Owner, Server};
+pub use install::Install;
 pub(crate) use rename::RenameMarks;
 
 /// 工作区内的一种服务器命令。共享可执行文件的语言可以使用同一个进程。
@@ -115,6 +117,7 @@ struct Found {
     reuse: Option<Reuse>,
     /// 程序是在插件指定的存放程序的目录中找到的，来自项目。
     project: bool,
+    install: Option<Box<Install>>,
 }
 
 impl Probe {
@@ -360,6 +363,7 @@ impl App {
                     };
                     let mut project = false;
                     let mut vue = false;
+                    let mut install = None;
                     let server = root.and_then(|root| {
                         let resolved = match command {
                             Some(command) if plugin => {
@@ -369,8 +373,13 @@ impl App {
                                 .lsp_program(language, &root, command, &failed)
                                 .map(|(program, args)| (program, args, false)),
                         };
-                        let (program, args, from_project) =
-                            resolved.map_err(|error| error.to_string())?;
+                        let (program, args, from_project) = resolved
+                            .inspect_err(|error| {
+                                if !plugin && error.kind() == std::io::ErrorKind::NotFound {
+                                    install = Install::find(&formatter, &root, language, command);
+                                }
+                            })
+                            .map_err(|error| error.to_string())?;
                         project |= from_project;
                         let key = ServerKey {
                             root,
@@ -395,6 +404,7 @@ impl App {
                         vue,
                         reuse: None,
                         project,
+                        install,
                     }
                 })
                 .collect();
@@ -414,6 +424,7 @@ impl App {
                     vue: false,
                     reuse: None,
                     project: false,
+                    install: None,
                 });
             }
             Probe {
@@ -484,8 +495,10 @@ impl App {
                 .iter()
                 .any(|root| probe.path.starts_with(root))
         {
+            // 可以安装的服务器由安装提示说明。
             for found in &probe.servers {
                 if let Err(error) = &found.server
+                    && found.install.is_none()
                     && !self.lsp.probes.values().any(|p| {
                         p.servers
                             .iter()
@@ -503,6 +516,7 @@ impl App {
             (Some(need), Startup::Automatic) => self.notify_missing_program_once(&need),
             (Some(need), _) => self.notify_missing_program(&need),
             (None, Startup::Automatic) => {
+                self.offer_missing_lsp(id);
                 let keys: Vec<_> = {
                     let hub = self.link.shared.lsp.borrow();
                     self.lsp
@@ -1283,6 +1297,7 @@ pub enum Background {
     Probe(Probe),
     /// 设置页中一条服务器命令的检查结果。
     Checked(settings::Checked),
+    Installed(install::Installed),
     /// 后台读取完毕的工作区编辑。
     Workspace(workspace::WorkspaceResult),
     /// 已从协议列换算为字符列的语义标记。

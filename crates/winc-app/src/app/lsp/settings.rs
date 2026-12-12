@@ -42,7 +42,13 @@ fn same_check(key: &CheckKey) -> Same {
 
 /// 后台送回的一条检查结果：发出检查时的轮次（见 [`ServerChecks::round`]）、命令和结果。
 #[derive(Debug)]
-pub struct Checked(u64, CheckKey, LspCheck);
+pub struct Checked(u64, CheckKey, ServerResult);
+
+#[derive(Debug, Clone)]
+struct ServerResult {
+    check: LspCheck,
+    install: Option<Box<Install>>,
+}
 
 /// 语言服务器页各行的检查结果：在后台线程上得出，界面线程只读取，尚未得出的显示为正在查找。
 ///
@@ -54,7 +60,7 @@ pub(crate) struct ServerChecks {
     /// 本次打开设置后是否已开始检查。
     started: bool,
     /// 已得出的结果。
-    done: HashMap<CheckKey, LspCheck>,
+    done: HashMap<CheckKey, ServerResult>,
     /// 已交给后台、尚未送回的命令。
     pending: HashSet<CheckKey>,
 }
@@ -67,7 +73,9 @@ impl ServerChecks {
         configured: Option<&String>,
         plugin: Option<PluginHost>,
     ) -> Option<&LspCheck> {
-        self.done.get(&(id, configured.cloned(), plugin))
+        self.done
+            .get(&(id, configured.cloned(), plugin))
+            .map(|result| &result.check)
     }
 }
 
@@ -88,7 +96,7 @@ impl App {
         let checks = &mut self.lsp.checks;
         checks.round += 1;
         checks.pending.clear();
-        checks.done.retain(|_, check| {
+        checks.done.retain(|_, ServerResult { check, .. }| {
             check.program.is_ok() && !matches!(check.version, VersionCheck::Failed(_))
         });
         self.refresh_lsp_rows();
@@ -141,7 +149,7 @@ impl App {
         let tools = &mut self.settings.tool_rows;
         tools.retain(|(setting, _)| !matches!(setting, Setting::LspCommand(..)));
         tools.extend(rows);
-        if self.lsp.checks.started {
+        if self.lsp.checks.started && self.lsp_enabled() {
             self.check_lsp_servers();
         }
     }
@@ -189,23 +197,33 @@ impl App {
         let round = checks.round;
         // 与格式化页一样按所依据的目录所在的主机检查：远端和发行版中的服务器在那里查找。
         let dir = self.format_dir();
-        let shell = self.format.formatter.shell().clone();
+        let formatter = self.format.formatter.clone();
         // 共用同一组内置服务器的语言（例如 C 与 C++）解析结果相同，只检查一次：查询版本要启动进程。
-        let mut known: HashMap<Same, LspCheck> = HashMap::new();
+        let mut known: HashMap<Same, ServerResult> = HashMap::new();
         let mut check = move |key: CheckKey| {
             let same = same_check(&key);
             let result = known
                 .entry(same)
-                .or_insert_with(|| match (&key.1, &key.2) {
-                    (Some(command), Some((folder, _, bins))) => LspCheck {
-                        program: shell
-                            .lsp_plugin_program(key.0, folder, command, bins.as_deref())
-                            .map(|(program, ..)| program)
-                            .map_err(|error| error.to_string()),
-                        server: winc_lsp::server_with_command(key.0, command),
-                        version: VersionCheck::Skipped,
-                    },
-                    _ => shell.check_lsp(key.0, &dir, key.1.as_deref()),
+                .or_insert_with(|| {
+                    let shell = formatter.shell();
+                    let check = match (&key.1, &key.2) {
+                        (Some(command), Some((folder, _, bins))) => LspCheck {
+                            program: shell
+                                .lsp_plugin_program(key.0, folder, command, bins.as_deref())
+                                .map(|(program, ..)| program)
+                                .map_err(|error| error.to_string()),
+                            server: winc_lsp::server_with_command(key.0, command),
+                            version: VersionCheck::Skipped,
+                            missing: false,
+                        },
+                        _ => shell.check_lsp(key.0, &dir, key.1.as_deref()),
+                    };
+                    let install = if check.missing && key.2.is_none() {
+                        Install::find(&formatter, &dir, key.0, key.1.as_deref())
+                    } else {
+                        None
+                    };
+                    ServerResult { check, install }
                 })
                 .clone();
             Background::Checked(Checked(round, key, result))
@@ -243,15 +261,13 @@ impl App {
         }
     }
 
-    /// 返回语言 `id` 不配置命令时使用的内置服务器：按顺序找到的第一个；尚未检查或都未安装时为
-    /// 第一个候选，没有内置服务器时为 `None`。
+    /// 未配置命令时，依次取找到的服务器、推荐安装的服务器或首个自动候选。
     fn lsp_default_server(&self, id: &'static str) -> Option<&'static Server> {
-        let found = self
-            .lsp
-            .checks
-            .get(id, None, None)
-            .and_then(|check| check.server);
-        found.or_else(|| winc_lsp::auto_servers(id).next())
+        let result = self.lsp.checks.done.get(&(id, None, None));
+        result
+            .and_then(|r| r.check.server)
+            .or_else(|| Some(result?.install.as_ref()?.recipe.server))
+            .or_else(|| winc_lsp::auto_servers(id).next())
     }
 
     /// 语言 `id` 的主服务器是否已确定：配置了命令，或内置服务器已找到。只有此时可以添加同时
@@ -276,6 +292,30 @@ impl App {
             None if slot == 0 && !self.lsp_off(id) => self.lsp_default_server(id),
             None => None,
         }
+    }
+
+    fn lsp_row_install(&self, id: &'static str, slot: usize) -> Option<&Install> {
+        if !self.lsp_enabled() || self.lsp_off(id) {
+            return None;
+        }
+        let command = self.lsp_configured(id, slot);
+        if slot > 0 && command.is_none() {
+            return None;
+        }
+        let key = (id, command.cloned(), self.lsp_check_host(id, slot));
+        self.lsp.checks.done.get(&key)?.install.as_deref()
+    }
+
+    pub(in crate::app) fn settings_install_lsp(&mut self, id: &'static str, slot: usize) {
+        let Some(install) = self.lsp_row_install(id, slot).cloned() else {
+            return;
+        };
+        if !install.on_host(&self.format_dir()) {
+            self.reset_lsp_settings();
+            return;
+        }
+        self.close_settings();
+        self.install_lsp(install, !self.terminal_enabled());
     }
 
     /// 计算语言 `id` 第 `slot` 个服务器一行上显示的内容：按钮上是所用的服务器，名称下方是程序
@@ -320,6 +360,17 @@ impl App {
             .map_or(detail, |(_, name)| {
                 t!("settings-tool-from-plugin", name = name)
             });
+        let mut install = Vec::new();
+        let detail = match self.lsp_row_install(id, slot) {
+            Some(offer) if offer.recipe.available => {
+                install.push(offer.recipe.server.name.to_owned());
+                configured
+                    .cloned()
+                    .unwrap_or_else(|| offer.recipe.server.command_line())
+            }
+            Some(offer) => offer.instructions(),
+            None => detail,
+        };
         FormatRow {
             tool: tool.to_owned(),
             unset,
@@ -327,7 +378,7 @@ impl App {
             auto: None,
             project: None,
             warning,
-            install: Vec::new(),
+            install,
             removal: Some(self.lsp_removal(id, slot)),
         }
     }

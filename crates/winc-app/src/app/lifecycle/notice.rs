@@ -25,6 +25,12 @@ pub enum NoticeAction {
     LspFailure(crate::app::lsp::ServerKey),
     /// 启用提示中列出的服务器。
     EnableLsp(crate::app::lsp::ServerKey),
+    /// 在目标主机的终端中安装内置语言服务器。
+    InstallLsp {
+        install: Box<crate::app::lsp::Install>,
+        label: String,
+        enable_terminal: bool,
+    },
     /// 「查看输出」：在只读标签中打开格式化工具的完整输出。
     ShowOutput(String),
     /// 「安装方法」：在只读标签中打开各个格式化工具的安装说明。
@@ -104,11 +110,12 @@ impl NoticeAction {
     }
 
     /// 按钮上显示的文字。
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             NoticeAction::LspFailure(_) => t!("lsp-show-log"),
             NoticeAction::OpenConfig(..) => t!("config-open"),
             NoticeAction::EnableLsp(_) => t!("lsp-enable"),
+            NoticeAction::InstallLsp { label, .. } => label,
             NoticeAction::ShowOutput(_) | NoticeAction::GitOutput | NoticeAction::PluginLog(_) => {
                 t!("workspace-notice-show-output")
             }
@@ -413,6 +420,11 @@ impl App {
                 });
             }
             NoticeAction::EnableLsp(key) => self.enable_lsp(key),
+            NoticeAction::InstallLsp {
+                install,
+                enable_terminal,
+                ..
+            } => self.install_offered_lsp(*install, enable_terminal),
             NoticeAction::ShowOutput(text) => {
                 self.editor
                     .show_output(t!("workspace-format-output-title"), &text);

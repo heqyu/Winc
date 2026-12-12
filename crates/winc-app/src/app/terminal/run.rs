@@ -55,6 +55,8 @@ pub(crate) struct RunEntry {
     pub config: RunConfig,
     /// 配置是从项目文件识别出来的，不是写在配置文件里的。
     pub detected: bool,
+    /// 安装任务在内置服务器表中的下标，与同名项目命令区分。
+    pub install: Option<u8>,
     /// 插件命令的完整标识，项目配置没有该标识。
     pub plugin: Option<Box<crate::app::plugins::PluginCommand>>,
 }
@@ -67,7 +69,10 @@ impl RunEntry {
 
     /// 是否是同一个配置：所属目录和名字相同（内容可能已经改了）。
     fn same(&self, folder: &Path, name: &str) -> bool {
-        self.plugin.is_none() && self.folder == folder && self.config.name == name
+        self.install.is_none()
+            && self.plugin.is_none()
+            && self.folder == folder
+            && self.config.name == name
     }
 }
 
@@ -148,6 +153,7 @@ fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<ConfigProblem>) {
             folder: folder.clone(),
             config,
             detected,
+            install: None,
             plugin: None,
         }));
         messages.extend(problems);
@@ -691,6 +697,9 @@ impl App {
 
     /// 启动 `entry`：还在运行时先停止，退出后再启动；已退出的标签被新标签替换。
     pub(in crate::app) fn start_run(&mut self, entry: RunEntry) {
+        if entry.install.is_some() && (!self.lsp_enabled() || !self.terminal_enabled()) {
+            return;
+        }
         if let Some(command) = &entry.plugin
             && !self.plugin_run_available(command, &entry.folder)
         {
@@ -704,7 +713,9 @@ impl App {
         let (folder, name) = (&entry.folder, &entry.config.name);
         let has = |tab: &TermTab| {
             tab.run.as_ref().is_some_and(|run| {
-                if let Some(plugin) = &entry.plugin {
+                if entry.install.is_some() {
+                    run.install == entry.install && run.folder == *folder
+                } else if let Some(plugin) = &entry.plugin {
                     run.plugin.as_ref().is_some_and(|old| old.id == plugin.id)
                         && run.folder == *folder
                 } else {
@@ -723,6 +734,10 @@ impl App {
             .map(|(index, tab)| (index, tab.id, tab.ended.is_none()));
         if let Some((index, id, true)) = old {
             t.active = index;
+            if entry.install.is_some() {
+                self.reveal_run_panel();
+                return;
+            }
             t.tabs[index].rerun = true;
             // 退出后按这一次的配置启动：配置文件在运行期间可能已修改。
             t.tabs[index].run = Some(entry);
@@ -736,7 +751,12 @@ impl App {
         // 运行配置不经过交互式 shell 的集成脚本，不涉及 Python 环境的加载。
         let prompt = self.config.terminal_prompt != Some(false);
         let env = environment(prompt, &super::python::TermPython::Found, false);
-        let shell = self.config.terminal_shell.as_deref();
+        // 安装时使用默认 shell，避免本机命令被转到配置的 WSL 发行版。
+        let shell = self
+            .config
+            .terminal_shell
+            .as_deref()
+            .filter(|_| entry.install.is_none());
         let config = &entry.config;
         let plugin_shell = entry
             .plugin
@@ -902,18 +922,36 @@ impl App {
         self.running_config(entry).is_some()
     }
 
+    pub(in crate::app) fn discard_lsp_installs(&mut self) {
+        self.terminal
+            .run_queue
+            .retain(|start| start.entry.install.is_none());
+    }
+
     /// 编号是 `id` 的运行配置标签的程序退出了：不在眼前时用标签上的小点提醒，失败时再提示一声。
     pub(super) fn run_tab_exited(&mut self, id: u16, code: i32) {
         let t = &mut self.terminal;
         let seen = t.group_shown(t.group_at) && t.index_of(id) == Some(t.active);
-        let Some(tab) = t.by_id(id).filter(|tab| !tab.stopped && !seen) else {
+        let Some(tab) = t.by_id(id).filter(|tab| !tab.stopped) else {
             return;
         };
-        if tab.run.is_none() {
+        let Some(run) = &tab.run else { return };
+        if !seen {
+            tab.unseen = Some(code != 0);
+        }
+        if let Some(index) = run.install {
+            if self.config.lsp_enabled != Some(true) {
+                return;
+            }
+            if code == 0 {
+                let dir = run.folder.clone();
+                self.recheck_lsp_install(index, dir);
+                return;
+            }
+        } else if seen {
             return;
         }
         let name = tab.name.clone();
-        tab.unseen = Some(code != 0);
         if code != 0 {
             self.notify(
                 NoticeKind::Error,

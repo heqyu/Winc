@@ -93,3 +93,12 @@ lsp-exited-early = 服务器在就绪前已退出。
 lsp-exit-code = 退出码 { $code }
 lsp-show-log = 查看日志
 lsp-retry = 重新启动
+
+## 安装语言服务器
+
+lsp-install = 安装
+lsp-install-server = 安装 { $server }
+lsp-install-enable-terminal = 启用终端并安装 { $server }
+lsp-install-requires = 请先安装 { $tool }，再运行「{ $command }」
+lsp-install-path = 安装命令已执行完毕，但 Winc 未找到「{ $server }」。请检查其所在目录是否已加入 PATH。
+lsp-install-with-terminal = 启用终端并安装

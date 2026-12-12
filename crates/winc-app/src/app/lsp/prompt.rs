@@ -36,6 +36,7 @@ impl App {
             Background::Manifest(result) => self.manifest_checked(result),
             Background::Workspace(result) => self.finish_lsp_workspace(result),
             Background::Checked(checked) => self.lsp_checked(checked),
+            Background::Installed(result) => self.lsp_installed(result),
         }
     }
 
@@ -106,6 +107,9 @@ impl App {
             return;
         }
         self.stop_all_lsp();
+        self.close_lsp_installs(|_| true);
+        self.discard_lsp_installs();
+        self.reset_lsp_settings();
         self.close_lsp_offers(|_| true);
         let mut asked = self.link.shared.lsp_asked.borrow_mut();
         for found in self.lsp.probes.values().flat_map(|probe| &probe.servers) {
