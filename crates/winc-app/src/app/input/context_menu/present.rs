@@ -84,6 +84,13 @@ impl App {
             return;
         }
 
+        // 完整引用弹窗打开时优先响应弹窗内右键（否则先关闭弹窗）。
+        if let Some(target) = self.log_ref_context_target(x, y) {
+            self.open_context_menu(target, (x, y));
+            return;
+        }
+        self.close_log_refs_popover();
+
         // Git 面板最大化时盖在侧栏、编辑区和终端上面：面板中只有日志的菜单。
         if self.in_git_panel(x, y) {
             let target = if let Some((i, path)) = self.log_file_context_target(x, y) {
