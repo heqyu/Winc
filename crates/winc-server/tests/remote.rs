@@ -36,14 +36,41 @@ fn connect(name: &str) -> Target {
     target
 }
 
-fn scratch(name: &str) -> PathBuf {
+/// 测试用的目录，值被丢弃时连同内容删除，测试失败时也不残留。
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+        // 本进程的目录都已删除时，上一级目录为空，一并删除。
+        if let Some(parent) = self.0.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir()
         .join(format!("winc-server-{}", std::process::id()))
         .join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // 临时目录可能经过符号链接，取真实路径作为远端路径。
-    dir.canonicalize().unwrap()
+    Scratch(dir.canonicalize().unwrap())
 }
 
 /// 本机路径 `path` 在连接 `target` 上对应的虚拟路径。
@@ -117,7 +144,6 @@ fn files_read_through_a_connection_match_the_local_ones() {
     }
 
     remote::disconnect(&target);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -143,7 +169,6 @@ fn remote_errors_keep_their_kind() {
     assert_eq!(fs::read(far.join("file")).unwrap(), b"x");
 
     remote::disconnect(&target);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -214,11 +239,15 @@ fn files_are_copied_between_this_machine_and_remote_hosts() {
     std::fs::write(near.join("big.bin"), &big).unwrap();
     std::fs::write(dir.join("far-big.bin"), &big).unwrap();
     for (from, to, seen) in [
-        (near.join("big.bin"), far.join("stopped.bin"), dir.clone()),
+        (
+            near.join("big.bin"),
+            far.join("stopped.bin"),
+            dir.to_path_buf(),
+        ),
         (
             far.join("far-big.bin"),
             near.join("stopped.bin"),
-            near.clone(),
+            near.to_path_buf(),
         ),
     ] {
         let reported = std::cell::Cell::new(0u64);
@@ -389,7 +418,6 @@ fn documents_are_opened_and_saved_through_a_connection() {
     assert_eq!(std::fs::read(dir.join("sub/other")).unwrap(), b"both");
 
     remote::disconnect(&target);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 在 `dir` 所在的主机上运行命令，不取消。
@@ -441,7 +469,6 @@ fn commands_run_on_the_remote_host_and_report_their_output() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 
     remote::disconnect(&target);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -497,7 +524,6 @@ fn a_running_command_can_be_cancelled_and_does_not_block_other_requests() {
         }
         assert!(!left(), "连接断开后远端的命令仍在运行");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 本机的系统和架构，写法与引导脚本报告的相同。
@@ -607,7 +633,7 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     // 以 `~/` 开头的上传目录相对于主目录。
     let relative = deployment("~/servers", "0af3");
     let mut command = bootstrap(&relative);
-    command.env("HOME", &dir);
+    command.env("HOME", &*dir);
     drop(Connection::deploy(command, &relative, &remote::Abort::default()).unwrap());
     assert!(dir.join("servers/0af3/winc-server").is_file());
 }
