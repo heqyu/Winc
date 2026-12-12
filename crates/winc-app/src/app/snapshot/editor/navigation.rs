@@ -203,6 +203,78 @@ fn definitions_fall_back_to_dependency_folders() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 跨文件跳转打开尚未读取的文件时，后退仍然回到发起跳转的位置：真实应用中打开与读入分属两个
+/// 事件批次，读取完成前光标停在未读标签的开头（行 0），但读入会使版本号递增（`replace_document`），
+/// 光标就位被当作随编辑的移动，原地更新当前项而不另记一条。
+#[test]
+fn a_jump_to_an_unread_file_still_goes_back_to_the_origin() {
+    let dir = sample_folder("navigation-unread");
+    let main = dir.join("main.py");
+    let util = dir.join("util.py");
+    std::fs::write(&main, "import util\n\nutil.work()\n").unwrap();
+    let mut text = String::new();
+    for i in 0..30 {
+        text.push_str(&format!("# line {i}\n"));
+    }
+    text.push_str("def work():\n    pass\n");
+    std::fs::write(&util, text).unwrap();
+    let mut app = app_with(&main, false);
+    caret_on(&mut app, "work", 0);
+    app.track_navigation();
+
+    // 转到定义先打开未读的标签（`open_place` → `open_path_then`），光标要等读好后才就位。
+    let index = app.editor.open_tab(&util);
+    app.jump_to(30, 4, 4);
+    app.track_navigation();
+
+    // 下一个事件批次读入文件，执行记录的跳转。
+    let id = app.editor.documents[index].id;
+    let job = app.editor.begin_load(index).unwrap();
+    let ticket = app.disk.loads.tickets.issue(id);
+    app.disk.loads.results.0.send((id, ticket, job.run())).unwrap();
+    app.poll_loads();
+    app.track_navigation();
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().pos_to_line_col(doc.selection.from()), (30, 4));
+
+    // 后退一步回到 main.py 的 `work` 上（后退只恢复光标位置，不恢复选区）。
+    app.navigate_history(false);
+    assert_eq!(active_name(&app), "main.py");
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().pos_to_line_col(doc.selection.head), (2, 6));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 转到定义落在同一文件、且距离不超过 [`FAR`]（10 行）内时，位置历史只把当前项原地更新成
+/// 目的地：发起跳转的位置没有记入历史，后退无从后退（已确认的问题；接入语言服务器后转到
+/// 定义是常用跳转，短距离的同文件跳转并不少见）。修复后移除此标记。
+#[test]
+#[ignore = "已确认：同文件 10 行内的跳转不记入位置历史，后退失效"]
+fn a_short_definition_jump_in_the_same_file_leaves_nowhere_to_go_back() {
+    let dir = sample_folder("navigation-short");
+    let file = dir.join("main.py");
+    let mut text = String::new();
+    for i in 0..20 {
+        text.push_str(&format!("# line {i}\n"));
+    }
+    text.push_str("def near():\n    pass\n\nnear()\n");
+    std::fs::write(&file, text).unwrap();
+    let mut app = app_with(&file, false);
+    caret_on(&mut app, "near", 1);
+    app.track_navigation();
+
+    // 转到定义跳到 3 行之外的 `def near`，随后后退应回到用法上。
+    app.go_to_definition();
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().pos_to_line_col(doc.selection.from()), (20, 4));
+    app.track_navigation();
+
+    app.navigate_history(false);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().pos_to_line_col(doc.selection.from()), (23, 4));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn usages_skip_other_definitions_comments_and_unrelated_files() {
     let dir = winc_config::files::canonicalize(sample_folder("usages")).unwrap();
