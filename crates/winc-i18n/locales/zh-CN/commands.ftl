@@ -10,6 +10,7 @@ cmd-open-link = 打开链接
 cmd-find-references = 查找引用
 cmd-go-back = 后退
 cmd-go-forward = 前进
+cmd-jump-history = 显示跳转历史
 cmd-settings = 设置
 cmd-export-settings = 导出设置…
 cmd-import-settings = 导入设置…

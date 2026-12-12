@@ -37,6 +37,7 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         &["Forward"],
         &["workbench.action.navigateForward"],
     ),
+    (JumpHistory, &["RecentLocations"], &[]),
     (
         ShowCommands,
         &["GotoAction"],

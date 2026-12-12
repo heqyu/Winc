@@ -267,6 +267,7 @@ pub(in crate::view) fn draw_title(
             (places.name.as_str(), kind)
         }
         PlacesKind::Bookmarks => (t!("editor-places-bookmarks"), ""),
+        PlacesKind::JumpHistory => (t!("editor-places-jump-history"), ""),
         PlacesKind::Search => (places.name.as_str(), ""),
     };
     let title = ellipsize(frame, title, app.fonts.ui, (clip.right() - x) * 0.5);

@@ -17,6 +17,7 @@ impl Action {
             | FindReferences
             | GoBack
             | GoForward
+            | JumpHistory
             | Settings
             | ExportSettings
             | ImportSettings

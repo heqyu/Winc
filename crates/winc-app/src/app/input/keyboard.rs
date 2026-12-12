@@ -83,6 +83,19 @@ impl App {
         if self.lsp_tip_key(event) {
             return;
         }
+        if self.overlays.color_picker.is_some() {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    self.close_color_picker(true);
+                    return;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    self.close_color_picker(false);
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.dismiss_hover_card();
 
         let m = self.pointer.modifiers;

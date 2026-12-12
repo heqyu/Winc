@@ -17,6 +17,7 @@ impl Action {
             FindReferences => "Find All References",
             GoBack => "Go Back",
             GoForward => "Go Forward",
+            JumpHistory => "Show Jump History",
             Settings => "Settings",
             ExportSettings => "Export Settings",
             ImportSettings => "Import Settings",
