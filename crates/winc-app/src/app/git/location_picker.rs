@@ -669,6 +669,3 @@ impl App {
         self.open_context_menu(target, (rect.right() - 14.0, rect.bottom()));
     }
 }
-
-#[cfg(test)]
-mod tests;

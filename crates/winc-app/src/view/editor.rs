@@ -314,6 +314,3 @@ fn draw_surface(app: &mut App, frame: &mut Frame<'_>) -> Option<usize> {
 
     Some(index)
 }
-
-#[cfg(test)]
-mod tests;

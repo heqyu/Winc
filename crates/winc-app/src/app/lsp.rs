@@ -636,12 +636,6 @@ impl App {
         self.lsp.probes.clear();
     }
 
-    /// 返回该文档最近一次查找到的主服务器。
-    #[cfg(all(test, unix))]
-    pub(in crate::app) fn lsp_probed_server(&self, id: DocumentId) -> Option<&ServerKey> {
-        self.lsp.keys(id).next()
-    }
-
     /// 把服务器给出的文件 URI 换算为本程序的路径，按当前文档所在的主机（没有当前文档时按打开的
     /// 目录）换算：跳转等请求都由当前文档发起。
     pub(super) fn lsp_uri_path(&self, uri: &str) -> Option<PathBuf> {

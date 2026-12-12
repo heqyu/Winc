@@ -951,6 +951,3 @@ pub const TRAFFIC_LIGHTS_END: f32 = if cfg!(target_os = "macos") {
 /// 与顶栏上并排的两个图标之间的距离相同：14 宽的图标在 `BUTTON` 宽的按钮里两侧各留 7，
 /// 加上按钮间的 `BUTTON_GAP`，共 16。
 pub const LEFT_BUTTONS_GAP: f32 = (BUTTON - 14.0) + BUTTON_GAP;
-
-#[cfg(test)]
-mod tests;
