@@ -3,9 +3,12 @@
 //! 每一项设置的键名和读写规则由 `fields` 模块给出。
 
 mod auto_pairs;
+mod completion;
+pub use completion::ConfigFile;
 mod display;
 mod edit;
 mod fields;
+pub use edit::move_server_options;
 mod plugins;
 mod proxy;
 mod remote_host;

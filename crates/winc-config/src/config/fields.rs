@@ -883,7 +883,7 @@ mod hosts;
 use hosts::{hosts_json, read_hosts};
 mod network;
 use network::NETWORK;
-mod servers;
+pub(super) mod servers;
 pub use servers::set_settings_sections;
 use servers::{LSP, PROJECT_LSP, string_map};
 

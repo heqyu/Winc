@@ -469,8 +469,15 @@ impl App {
             | Target::BlameCard
             | Target::BlameOpen(_)
             | Target::None => {}
-            Target::NoticeButton(id, false) => self.run_notice_action(id),
-            Target::NoticeButton(id, true) => self.secondary_notice_action(id),
+            Target::NoticeButton(id, crate::app::NoticeButton::Primary) => {
+                self.run_notice_action(id)
+            }
+            Target::NoticeButton(id, crate::app::NoticeButton::Secondary) => {
+                self.secondary_notice_action(id)
+            }
+            Target::NoticeButton(id, crate::app::NoticeButton::MoveOptions) => {
+                self.fix_config_notice(id)
+            }
             Target::NoticeClose(id) => self.close_notice(id),
             Target::Change(target) => self.press_change(target),
             Target::Merge(target) => self.press_merge(target),

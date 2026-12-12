@@ -44,6 +44,13 @@ pub fn set_settings_sections(lookup: fn(&str) -> Option<&'static str>) {
     let _ = SETTINGS_SECTION.set(lookup);
 }
 
+pub(in crate::config) const USER: &[&str] = &["settings", "initializationOptions", "env"];
+pub(in crate::config) const PROJECT: &[&str] = &["settings", "initializationOptions"];
+
+pub(in crate::config) fn section(server: &str) -> Option<&'static str> {
+    SETTINGS_SECTION.get().and_then(|lookup| lookup(server))
+}
+
 /// 把「服务器 → 设置」的对象读入 `out`，无法理解的地方记入 `problems`，文案中用 `name` 指代
 /// 这一项。
 ///
@@ -78,12 +85,35 @@ pub(super) fn read_servers(
                 _ if project && user_only(key) => {
                     problems.on_key(t!("config-project-user-only", key = item))
                 }
+                "command" | "args" => {
+                    problems.on_key(t!("config-lsp-command-location", key = item))
+                }
                 "env" => read.env = string_map(value, &item, problems).unwrap_or_default(),
-                _ => problems.unknown(
-                    key,
-                    ["settings", "initializationOptions", "env"],
-                    unknown_key(server, &entry, &item),
-                ),
+                _ => {
+                    let allowed = if project { PROJECT } else { USER };
+                    let mut message = unknown_key(server, &entry, &item);
+                    if let Some(suggestion) =
+                        crate::plugin::issue::suggestion(key, allowed.iter().copied())
+                    {
+                        message = t!(
+                            "config-lsp-server-suggest",
+                            message = message,
+                            suggestion = suggestion
+                        );
+                    }
+                    let settings = fields.get("settings");
+                    let target = match section(server) {
+                        Some(section) => settings.and_then(|s| s.get(section)),
+                        None => settings,
+                    };
+                    if settings.is_none_or(|s| s.as_object().is_some())
+                        && target.is_none_or(|t| t.as_object().is_some() && t.get(key).is_none())
+                    {
+                        problems.misplaced(message, server);
+                    } else {
+                        problems.on_key(message);
+                    }
+                }
             }
         }
         out.insert(server.clone(), read);
@@ -93,7 +123,7 @@ pub(super) fn read_servers(
 /// 返回服务器 `server`（在配置中写作 `entry`）的一项中无法识别的键 `item` 的提示：服务器自身的
 /// 选项应写在 `settings` 中，知道设置节时给出完整的位置。
 fn unknown_key(server: &str, entry: &str, item: &str) -> String {
-    let section = SETTINGS_SECTION.get().and_then(|lookup| lookup(server));
+    let section = section(server);
     match section {
         Some(section) => t!(
             "config-lsp-server-unknown-key-section",

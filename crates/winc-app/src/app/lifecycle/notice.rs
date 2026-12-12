@@ -16,11 +16,22 @@ pub(in crate::app) mod stack;
 use stack::Posted;
 pub use stack::{Logged, Notice, NoticeKey, Notices};
 
+/// 提示条上的可用操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoticeButton {
+    /// 首个操作。
+    Primary,
+    /// 第二个操作。
+    Secondary,
+    /// 移动服务器选项。
+    MoveOptions,
+}
+
 /// 点击提示条按钮后执行的操作。
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoticeAction {
     /// 打开配置文件并定位到问题所在的行列。
-    OpenConfig(PathBuf, usize, usize),
+    OpenConfig(PathBuf, usize, usize, Option<String>),
     /// 查看服务器日志或重新启动该服务器。
     LspFailure(crate::app::lsp::ServerKey),
     /// 启用提示中列出的服务器。
@@ -411,7 +422,7 @@ impl App {
     pub(in crate::app) fn perform_notice_action(&mut self, action: NoticeAction) {
         match action {
             NoticeAction::LspFailure(key) => self.lsp_failure_action(&key, false),
-            NoticeAction::OpenConfig(target, line, column) => {
+            NoticeAction::OpenConfig(target, line, column, _) => {
                 self.open_file_tab(&target, false, false, None, None);
                 self.when_loaded(move |app| {
                     if app.editor.active().and_then(|doc| doc.path.as_ref()) == Some(&target) {
@@ -503,6 +514,8 @@ pub(crate) struct NoticeHit {
     pub(crate) button: Option<Rect>,
     /// 第二个按钮的点击区域。
     pub(crate) secondary: Option<Rect>,
+    /// 移动服务器选项按钮的点击区域。
+    pub(crate) fix: Option<Rect>,
     /// 关闭按钮的矩形；正在进行的事情的提示没有关闭按钮，为 `None`。
     pub(crate) close: Option<Rect>,
 }

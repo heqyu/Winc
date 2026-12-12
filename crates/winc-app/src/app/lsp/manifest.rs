@@ -32,6 +32,8 @@ pub(super) struct Manifests {
     decided: HashMap<DocumentId, Option<PathBuf>>,
     /// 按插件清单处理的文档。
     docs: HashMap<DocumentId, Watch>,
+    /// 各配置文档中可移动的服务器选项。
+    pub(super) fixes: HashMap<DocumentId, super::config_fix::Fixes>,
 }
 
 /// 一个清单文档的检查进度。
@@ -96,6 +98,9 @@ impl App {
             .retain(|id, _| editor.index_of(*id).is_some());
         manifests
             .docs
+            .retain(|id, _| editor.index_of(*id).is_some());
+        manifests
+            .fixes
             .retain(|id, _| editor.index_of(*id).is_some());
         let moved: Vec<DocumentId> = (editor.documents.iter())
             .filter(|doc| match manifests.decided.get(&doc.id) {

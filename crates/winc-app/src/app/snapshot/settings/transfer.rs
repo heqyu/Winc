@@ -58,7 +58,11 @@ fn config_notice_opens_the_reported_file_and_nested_value() {
     let dir = sample_folder("config-notice-target");
     let mut app = app_with_config(&dir);
     let path = dir.join("config.json");
-    let source = "{\n  \"lsp\": {\"commands\": {\n    \"rust\": [\"工𠮷具\", 42]\n  }}\n}";
+    let source = r#"{
+  "lsp": {"commands": {
+    "rust": ["工𠮷具", 42]
+  }, "servers": {"gopls": {"usePlaceholders": true}}}
+}"#;
     std::fs::write(&path, source).unwrap();
     let other = winc_config::project_config_path(&dir);
     std::fs::create_dir_all(other.parent().unwrap()).unwrap();

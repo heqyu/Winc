@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{Config, Json};
+use super::{Config, Json, fields::servers};
 use crate::LspCommand;
 use crate::plugin::authoring::tree::{self, Node};
 
@@ -73,6 +73,72 @@ fn checked(text: &str, edits: &mut [Edit]) -> Option<String> {
     }
     Json::parse_jsonc(&out)?;
     Some(out)
+}
+
+/// 移动指定服务器的选项，返回按字节位置倒序排列的修改。目标已存在时保留原项。
+pub fn move_server_options(text: &str, server: &str, project: bool) -> Vec<Edit> {
+    move_options_into(text, server, project, servers::section(server))
+}
+
+pub(super) fn move_options_into(
+    text: &str,
+    server: &str,
+    project: bool,
+    section: Option<&str>,
+) -> Vec<Edit> {
+    let plan = || -> Option<Vec<Edit>> {
+        Json::parse_jsonc(text)?;
+        let root = tree::parse(text)?;
+        let entry = root.get("lsp")?.get("servers")?.get(server)?;
+        let settings = entry.get("settings");
+        let target = match section {
+            Some(name) => settings.and_then(|s| s.get(name)),
+            None => settings,
+        };
+        let members = entry.members()?;
+        let mut fields = Vec::new();
+        let mut keys = Vec::new();
+        for m in members {
+            let key = m.key.as_str();
+            if servers::USER.contains(&key)
+                || matches!(key, "command" | "args")
+                || project && super::user_only(key)
+                || target.is_some_and(|t| t.member(key).is_some())
+                || members.iter().filter(|other| other.key == key).count() != 1
+            {
+                continue;
+            }
+            keys.push(key);
+            fields.push(&text[m.key_start..m.value.as_ref()?.end]);
+        }
+        if keys.is_empty() {
+            return None;
+        }
+        let mut edits = Vec::new();
+        let mut content = fields.join(", ");
+        if let Some(target) = target {
+            insert(target, content, &mut edits)?;
+            remove(text, entry, &keys, &mut edits)?;
+        } else {
+            if let Some(section) = section {
+                content = format!("{}: {{{content}}}", quoted(section));
+            }
+            if let Some(settings) = settings {
+                insert(settings, content, &mut edits)?;
+                remove(text, entry, &keys, &mut edits)?;
+            } else {
+                let first = entry.member(keys.remove(0))?;
+                edits.push((
+                    first.key_start..first.value.as_ref()?.end,
+                    format!("\"settings\": {{{content}}}"),
+                ));
+                remove(text, entry, &keys, &mut edits)?;
+            }
+        }
+        checked(text, &mut edits)?;
+        Some(edits)
+    };
+    plan().unwrap_or_default()
 }
 
 type Commands = std::collections::BTreeMap<String, Vec<LspCommand>>;

@@ -7,6 +7,7 @@ mod association;
 pub(crate) mod card;
 mod commands;
 mod completion;
+mod config_fix;
 mod configured;
 mod edits;
 mod failure;

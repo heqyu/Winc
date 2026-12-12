@@ -23,6 +23,8 @@ pub struct ConfigProblem {
     pub field: String,
     /// 问题说明。
     pub message: String,
+    /// 可将此项移入设置的服务器名。
+    pub move_server: Option<String>,
 }
 
 impl std::fmt::Display for ConfigProblem {
@@ -68,6 +70,7 @@ impl ConfigProblem {
             column: 1,
             end_column: 1,
             field: "$".into(),
+            move_server: None,
             message,
         }
     }
@@ -75,7 +78,7 @@ impl ConfigProblem {
 
 /// 尚未换算成行列的配置问题。
 #[derive(Default)]
-pub(crate) struct Pending(Vec<(Spot, String, bool)>);
+pub(crate) struct Pending(Vec<(Spot, String, bool, Option<String>)>);
 
 enum Trail<'a> {
     Root,
@@ -124,17 +127,22 @@ impl Problems<'_> {
 
     /// 在值处记录问题并附上简短的值预览。
     pub(crate) fn push(&mut self, message: String) {
-        self.record(message, false, true);
+        self.record(message, false, true, None);
     }
 
     /// 在值处记录已包含实际值的说明。
     pub(crate) fn with_value(&mut self, message: String) {
-        self.record(message, false, false);
+        self.record(message, false, false, None);
     }
 
     /// 在字段名处记录问题。
     pub(crate) fn on_key(&mut self, message: String) {
-        self.record(message, true, false);
+        self.record(message, true, false, None);
+    }
+
+    /// 在字段名处记录可移入服务器设置的选项。
+    pub(crate) fn misplaced(&mut self, message: String, server: &str) {
+        self.record(message, true, false, Some(server.to_owned()));
     }
 
     /// 为无法识别的字段查找相近的名称。
@@ -154,7 +162,7 @@ impl Problems<'_> {
         });
     }
 
-    fn record(&mut self, message: String, key: bool, preview: bool) {
+    fn record(&mut self, message: String, key: bool, preview: bool, server: Option<String>) {
         let mut steps = Vec::new();
         self.path.collect(&mut steps);
         self.pending.0.push((
@@ -165,6 +173,7 @@ impl Problems<'_> {
             },
             message,
             preview,
+            server,
         ));
     }
 }
@@ -187,7 +196,7 @@ impl Pending {
         let tree = tree::parse(text);
         let lines = Lines::new(text);
         let mut out = Vec::new();
-        for (spot, mut message, preview) in self.0 {
+        for (spot, mut message, preview, move_server) in self.0 {
             let span = locate(text, tree.as_ref(), &spot);
             let field = field_path(&spot.steps);
             if preview && let Some(raw) = text.get(span.clone()) {
@@ -203,6 +212,7 @@ impl Pending {
                 end_column: problem.end.column + 1,
                 field,
                 message: problem.message,
+                move_server,
             });
         }
         out.sort_by_key(|p| (p.line, p.column));
@@ -289,6 +299,7 @@ pub(crate) fn root(path: &Path, text: &str) -> Result<Json, Vec<ConfigProblem>> 
             Err(vec![ConfigProblem {
                 path: path.into(),
                 line: error.line,
+                move_server: None,
                 column: error.column,
                 end_column: error.column + 1,
                 field: field_path(&steps),

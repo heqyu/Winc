@@ -6,12 +6,7 @@ use winc_lsp::{Diagnostic, Position, Range, Severity};
 
 const SOURCE: u64 = u64::MAX - 1;
 
-#[derive(Clone, Copy)]
-enum Kind {
-    User,
-    Project,
-    Run,
-}
+use winc_config::ConfigFile as Kind;
 
 /// 交给后台检查的配置文档快照。
 pub(in crate::app) struct Snapshot {
@@ -63,7 +58,17 @@ impl App {
     pub(in crate::app) fn config_snapshot(&self, id: DocumentId) -> Option<Snapshot> {
         let doc = self.editor.document(id)?;
         let path = doc.path.as_ref()?;
-        let kind = if self.store.config_path.as_ref() == Some(path) {
+        let kind = self.config_kind(path)?;
+        Some(Snapshot {
+            kind,
+            path: path.clone(),
+            revision: doc.revision,
+            rope: doc.text().rope()?.clone(),
+        })
+    }
+
+    pub(in crate::app) fn config_kind(&self, path: &Path) -> Option<Kind> {
+        Some(if self.store.config_path.as_deref() == Some(path) {
             Kind::User
         } else if path.ends_with(".winc/config.json") {
             Kind::Project
@@ -71,12 +76,6 @@ impl App {
             Kind::Run
         } else {
             return None;
-        };
-        Some(Snapshot {
-            kind,
-            path: path.clone(),
-            revision: doc.revision,
-            rope: doc.text().rope()?.clone(),
         })
     }
 
@@ -119,6 +118,7 @@ impl App {
         if current {
             let items: Vec<_> = problems.iter().map(diagnostic).collect();
             doc.set_plugin_diagnostics(SOURCE, &items);
+            self.set_config_fixes(id, revision, &problems);
             self.plugin_diagnostics_changed();
         }
         let saved_user = saved && self.store.config_path.as_ref() == Some(&path);
@@ -213,7 +213,12 @@ impl App {
                     "{path}:{}:{}  {}  {}",
                     first.line, first.column, first.field, first.message
                 ),
-                NoticeAction::OpenConfig(first.path.clone(), first.line, first.column),
+                NoticeAction::OpenConfig(
+                    first.path.clone(),
+                    first.line,
+                    first.column,
+                    first.move_server.clone(),
+                ),
             );
         }
     }

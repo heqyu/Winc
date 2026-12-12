@@ -156,6 +156,7 @@ impl App {
             return;
         }
         self.lsp.projects = Default::default();
+        self.lsp.manifests.fixes = Default::default();
         self.stop_all_lsp();
         self.close_lsp_installs(|_| true);
         self.discard_lsp_installs();

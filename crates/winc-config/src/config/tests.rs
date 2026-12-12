@@ -381,6 +381,40 @@ fn forwarded_ports_are_parsed_from_their_remote_side() {
 }
 
 #[test]
+fn server_option_fix_preserves_conflicts_comments_and_other_servers() {
+    let text = r#"{"lsp":{"servers":{
+        "basedpyright-langserver":{"mode":1, /* 保留 */ "settings":{"basedpyright":{"mode":2}},
+        "analysis":{"a":true}, "paths":[1,2]},
+        "custom":{"setting":1}
+    }}}"#;
+    let edits =
+        edit::move_options_into(text, "basedpyright-langserver", false, Some("basedpyright"));
+    let mut fixed = text.to_owned();
+    for (span, insert) in edits {
+        fixed.replace_range(span, &insert);
+    }
+    assert!(fixed.contains("/* 保留 */"));
+    assert!(fixed.contains(r#""custom":{"setting":1}"#));
+    let entry = Json::parse_jsonc(&fixed).unwrap().0;
+    let entry = entry
+        .get("lsp")
+        .unwrap()
+        .get("servers")
+        .unwrap()
+        .get("basedpyright-langserver")
+        .unwrap();
+    assert_eq!(entry.get("mode").unwrap().as_number(), Some(1.0));
+    assert_eq!(
+        entry.get("settings").unwrap().compact(),
+        r#"{"basedpyright":{"analysis":{"a":true},"mode":2,"paths":[1,2]}}"#
+    );
+    for (span, insert) in edit::move_options_into(&fixed, "custom", false, None) {
+        fixed.replace_range(span, &insert);
+    }
+    assert!(fixed.contains(r#""custom":{"settings": {"setting":1}}"#));
+}
+
+#[test]
 fn saving_a_server_preserves_comments_and_other_entries_without_a_backup() {
     use crate::LspCommand;
     let text = r#"{

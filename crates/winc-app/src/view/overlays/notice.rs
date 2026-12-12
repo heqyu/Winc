@@ -1,6 +1,7 @@
 //! 编辑区右上角的提示条。
 
 use super::*;
+use crate::app::NoticeButton;
 
 /// 绘制提示 `notice`：靠在所在区域（[`App::overlay_area`]）的右侧，上边位于 `top`。
 ///
@@ -24,7 +25,12 @@ pub(super) fn draw_notice(
         label.map_or(0.0, |label| frame.measure(Font::ui(size), label) + 24.0)
     };
     let (primary_w, secondary_w) = (measure(label), measure(secondary));
-    let button_w = primary_w + secondary_w;
+    let fix = matches!(
+        notice.action,
+        Some(NoticeAction::OpenConfig(_, _, _, Some(_)))
+    )
+    .then(|| winc_i18n::t!("config-move-options"));
+    let button_w = primary_w + secondary_w + measure(fix);
     let closable = !notice.busy();
     let close_w = if closable { BUTTON_SMALL + 6.0 } else { 0.0 };
     // 左侧留给图标，文字右边留 16。
@@ -97,7 +103,7 @@ pub(super) fn draw_notice(
         icons::close(frame, center, 6.0, p.text_muted, close);
         close
     });
-    let mut draw = |label: &str, left: f32, width: f32, secondary: bool| {
+    let mut draw = |label: &str, left: f32, width: f32, secondary: NoticeButton| {
         let button = Rect::new(left, y, width - 8.0, BUTTON_SMALL);
         let hovered = app.pointer.hover == Hover::NoticeButton(notice.id, secondary);
         draw_button(frame, p, button, rect, hovered, false);
@@ -105,13 +111,29 @@ pub(super) fn draw_notice(
         button
     };
     let left = rect.right() - close_w - button_w;
-    let button = label.map(|label| draw(label, left, primary_w, false));
-    let secondary = secondary.map(|label| draw(label, left + primary_w, secondary_w, true));
+    let button = label.map(|label| draw(label, left, primary_w, NoticeButton::Primary));
+    let secondary = secondary.map(|label| {
+        draw(
+            label,
+            left + primary_w,
+            secondary_w,
+            NoticeButton::Secondary,
+        )
+    });
+    let fix = fix.map(|label| {
+        draw(
+            label,
+            left + primary_w + secondary_w,
+            button_w - primary_w - secondary_w,
+            NoticeButton::MoveOptions,
+        )
+    });
     NoticeHit {
         id: notice.id,
         card: rect,
         button,
         secondary,
+        fix,
         close,
     }
 }
