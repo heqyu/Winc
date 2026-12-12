@@ -271,11 +271,7 @@ impl App {
     ///
     /// 没有在拖动，或无需继续滚动时返回 `None`。
     pub(in crate::app) fn tab_drag_tick(&mut self, now: Instant) -> Option<Instant> {
-        let drag = self.tabs.drag.filter(|d| d.moving && !d.outside)?;
-        // 固定的标签不随横向滚动移动，也不需要在两端自动滚动。
-        if self.editor.document(drag.id).is_some_and(|doc| doc.pinned) {
-            return None;
-        }
+        self.tabs.drag.filter(|d| d.moving && !d.outside)?;
         let view = self.tabs.view;
         let x = self.pointer.mouse.0;
         let push = if x < view.x + EDGE {
@@ -313,21 +309,8 @@ impl App {
     fn dragged_tab_left(&self, index: usize, grab: f32) -> f32 {
         let tabs = &self.tabs;
         let width = tabs.widths.get(index).copied().unwrap_or(0.0);
-        // 固定的标签不随横向滚动移动，坐标从可见区左端起算；未固定的再加上滚动位置。
-        let pinned = self
-            .editor
-            .documents
-            .get(index)
-            .is_some_and(|doc| doc.pinned);
-        if pinned {
-            let left = self.pointer.mouse.0 - grab - tabs.view.x;
-            let high = (tabs.pinned_width - TAB_GAP - width)
-                .min(tabs.view.w - width)
-                .max(0.0);
-            return left.clamp(0.0, high);
-        }
         let left = self.pointer.mouse.0 - grab - tabs.view.x + tabs.scroll;
-        let low = (tabs.scroll + tabs.pinned_width).max(tabs.scroll);
+        let low = tabs.scroll;
         let high = (tabs.content - TAB_GAP - width).min(tabs.scroll + tabs.view.w - width);
         left.min(high).max(low)
     }
@@ -337,23 +320,11 @@ impl App {
     fn dragged_block(&self, drag: TabDrag) -> Vec<DocumentId> {
         if drag.grouped {
             let selection = self.tab_selection();
-            if selection.contains(&drag.id) && self.same_pinned_region(&selection) {
+            if selection.contains(&drag.id) {
                 return selection;
             }
         }
         vec![drag.id]
-    }
-
-    /// `ids` 中的标签是否都在同一个区（都固定或都未固定）。固定的标签和未固定的不能一起拖动：
-    /// 两者的顺序分区固定，跨过分界的移动会被编辑器调整回来。
-    fn same_pinned_region(&self, ids: &[DocumentId]) -> bool {
-        let mut pinned = ids
-            .iter()
-            .filter_map(|id| self.editor.document(*id))
-            .map(|doc| doc.pinned);
-        pinned
-            .next()
-            .is_none_or(|first| pinned.all(|pinned| pinned == first))
     }
 
     /// 开始拖动多选的标签：选中的各个标签靠拢到被拖的标签 `id` 两边（原来在它左边的靠在左边，
@@ -363,9 +334,6 @@ impl App {
             return;
         }
         let group = self.tab_selection();
-        if !self.same_pinned_region(&group) {
-            return;
-        }
         let before: Vec<(DocumentId, f32)> = (0..self.editor.tab_count())
             .map(|i| (self.editor.documents[i].id, self.tab_slot(i)))
             .collect();
@@ -433,11 +401,6 @@ impl App {
         } else {
             (index, index)
         };
-        // 固定的标签和未固定的标签各自成区，不能互换位置。
-        let pinned = self.editor.pinned_count();
-        if lo < pinned && hi >= pinned {
-            return;
-        }
         let span = |tabs: &TabBar, from: usize, to: usize| -> f32 {
             tabs.widths[from..to].iter().map(|w| w + TAB_GAP).sum()
         };
@@ -446,24 +409,18 @@ impl App {
         let block_right = left + span(&self.tabs, index, hi + 1) - TAB_GAP;
         let shift = span(&self.tabs, lo, hi + 1);
         loop {
-            let (from, to, offset) =
-                if lo > 0 && lo != pinned && block_left < self.tab_center(lo - 1) {
-                    (lo - 1, hi, -shift)
-                } else if hi + 1 < self.tabs.widths.len()
-                    && (lo >= pinned || hi + 1 < pinned)
-                    && block_right > self.tab_center(hi + 1)
-                {
-                    (hi + 1, lo, shift)
-                } else {
-                    break;
-                };
-            // 被换位的标签从这一块原来的另一边滑向新位置，起点偏移为这一块的宽度。
-            let other = self.editor.documents[from].id;
-            let Some(at) = self.editor.move_document(from, to) else {
+            let (from, to, offset) = if lo > 0 && block_left < self.tab_center(lo - 1) {
+                (lo - 1, hi, -shift)
+            } else if hi + 1 < self.tabs.widths.len() && block_right > self.tab_center(hi + 1) {
+                (hi + 1, lo, shift)
+            } else {
                 break;
             };
+            // 被换位的标签从这一块原来的另一边滑向新位置，起点偏移为这一块的宽度。
+            let other = self.editor.documents[from].id;
+            self.editor.move_document(from, to);
             let width = self.tabs.widths.remove(from);
-            self.tabs.widths.insert(at, width);
+            self.tabs.widths.insert(to, width);
             self.slide_tab(other, offset);
             if from < lo {
                 (lo, hi) = (lo - 1, hi - 1);
@@ -518,7 +475,6 @@ impl App {
             icon,
             log: doc.log.is_some(),
             terminal: doc.terminal,
-            pinned: doc.pinned,
             active: self.editor.active == Some(index),
             fade,
             clock,

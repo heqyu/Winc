@@ -3,7 +3,6 @@
 use super::*;
 
 const SAVED_FILE: TabFileActions = TabFileActions {
-    pinned: false,
     save: true,
     save_as: true,
     opened: true,

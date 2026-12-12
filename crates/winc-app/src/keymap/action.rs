@@ -69,10 +69,6 @@ pub enum Action {
     CloseTab,
     CloseOtherTabs,
     CloseAllTabs,
-    /// 把当前标签固定到标签栏最前面。
-    PinTab,
-    /// 取消固定当前标签。
-    UnpinTab,
     ReopenClosed,
     NextTab,
     PreviousTab,

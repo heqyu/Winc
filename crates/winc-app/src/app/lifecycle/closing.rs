@@ -62,19 +62,7 @@ pub struct SavePrompt {
 
 impl App {
     /// 关闭第 `index` 个标签；有未保存的修改时先询问。
-    ///
-    /// 固定的标签不能用这种方式关闭（快捷键、中键、双击、右键「关闭」）：与 VS Code 相同，先取消
-    /// 固定才能关闭。
     pub(in crate::app) fn close_tab(&mut self, index: usize) {
-        if self
-            .editor
-            .documents
-            .get(index)
-            .is_some_and(|doc| doc.pinned)
-        {
-            self.flash(t!("workspace-pinned-tab-close"));
-            return;
-        }
         if let Some(doc) = self.editor.documents.get(index) {
             let ids = [doc.id];
             if !self.confirm_editor_terminal_tabs(&ids) {
@@ -84,24 +72,7 @@ impl App {
     }
 
     /// 一次关闭多个标签：没有修改的直接关闭，有修改的合并为一次询问。
-    ///
-    /// 固定的标签保留：关闭其他、关闭全部、关闭左侧、右侧和已保存的标签都经过这里。
     pub(in crate::app) fn close_tabs(&mut self, ids: Vec<DocumentId>) {
-        let mut pinned = false;
-        let ids: Vec<DocumentId> = ids
-            .into_iter()
-            .filter(|id| {
-                let keep = self.editor.document(*id).is_some_and(|doc| doc.pinned);
-                pinned |= keep;
-                !keep
-            })
-            .collect();
-        if ids.is_empty() {
-            if pinned {
-                self.flash(t!("workspace-pinned-tab-close"));
-            }
-            return;
-        }
         if !self.confirm_editor_terminal_tabs(&ids) {
             self.request_close(CloseRequest::Tabs(ids));
         }

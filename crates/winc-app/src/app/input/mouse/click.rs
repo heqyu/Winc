@@ -526,13 +526,10 @@ impl App {
             Target::LatexSource => {
                 self.latex_source_at(x, y);
             }
-            Target::Tab(index, crate::app::TabPart::Close) => {
+            Target::Tab(index, true) => {
                 self.pointer.close_pressed = self.editor.documents.get(index).map(|d| d.id);
             }
-            Target::Tab(index, crate::app::TabPart::Pin) => {
-                self.toggle_tab_pinned(index);
-            }
-            Target::Tab(index, crate::app::TabPart::Body) => {
+            Target::Tab(index, false) => {
                 // 两次按下之间标签栏可能滚动、窗格可能展开，同一位置已是另一个标签：只有两次都按在
                 // 同一个标签上才算双击。设置为双击关闭时关闭该标签；否则双击预览标签使其成为普通
                 // 标签，拆分时双击其他标签，松开时切换是否展开前台窗格（见 `App::finish_press`）。

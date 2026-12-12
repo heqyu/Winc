@@ -92,7 +92,7 @@ pub use status::motion::{StatusEntry, StatusKey, StatusMotion, StatusRow};
 pub use status::status_bar::{StatusItem, indent_label};
 pub(crate) use workspace::aux_tabs::AuxTab;
 pub use workspace::file_drop::DropZone;
-pub use workspace::files::{Pick, PlaceholderAction, TabBar, TabHit, TabPart};
+pub use workspace::files::{Pick, PlaceholderAction, TabBar, TabHit};
 pub(crate) use workspace::global::ResultOverflow;
 pub use workspace::global::{GlobalSearch, ResultRow};
 pub(crate) use workspace::outline::{

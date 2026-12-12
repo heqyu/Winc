@@ -228,8 +228,6 @@ pub struct Session {
     pub folder: PathBuf,
     /// 打开着的标签，按标签栏中的顺序排列。
     pub tabs: Vec<Tab>,
-    /// `tabs` 中固定的标签的下标，升序；固定的标签总在前面。
-    pub pinned: Vec<usize>,
     /// 活动标签在 `tabs` 中的下标（从 0 起）。
     pub active: Option<usize>,
     /// 各文件的书签（行号从 0 起），包括当前未打开的文件。
