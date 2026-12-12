@@ -1057,15 +1057,7 @@ impl Config {
         let mut config = Config::default();
         let mut pending = problem::Pending::default();
         let mut problems = pending.root();
-        let sections: &[(&str, &[Field])] = if project {
-            &[
-                ("format", FORMAT),
-                ("files", FILES),
-                ("plugins", plugins::PROJECT_PLUGINS),
-            ]
-        } else {
-            SECTIONS
-        };
+        let sections = if project { PROJECT_SECTIONS } else { SECTIONS };
         let top = if project { &[][..] } else { TOP_LEVEL };
         for &(name, fields) in sections {
             if let Some(section) = root.get(name) {
@@ -1086,7 +1078,9 @@ impl Config {
                     .iter()
                     .map(|s| s.0)
                     .chain(top.iter().map(|f| f.key));
-                let message = if project {
+                let message = if project && user_only(key) {
+                    t!("config-project-user-only", key = key.as_str())
+                } else if project {
                     t!("config-project-unsupported-key", key = key.as_str())
                 } else {
                     t!("config-unknown-key", key = key.as_str())
@@ -1227,7 +1221,7 @@ impl Config {
         out
     }
 
-    /// 读取 `root` 下的 `.winc/config.json`，采用格式化和文件的项目设置。
+    /// 读取 `root` 下的 `.winc/config.json`，采用格式化、文件及语言服务器的项目设置。
     /// 插件设置由 [`Config::load_project_plugins`] 读取。
     ///
     /// 文件不存在时返回 `None`；无法读取或无法理解的部分与用户配置相同，退回默认值并报告。

@@ -4,16 +4,21 @@
 //! 远端目录的项目配置在后台读取并留存，格式化设置同样取自这里（见 [`App::remote_project`]）。
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use winc_config::{ConfigProblem, project_config_path};
 use winc_editor::{DEFAULT_EXCLUDE, rules_for, set_exclude};
 use winc_i18n::t;
 
 use super::*;
+use crate::app::lsp::ProjectStamp;
 
 /// 远端目录项目配置的一次读取结果：目录和其中的项目配置，没有项目配置时为 `None`。
-type Read = (PathBuf, Option<(Config, Vec<ConfigProblem>)>);
+type Read = (
+    PathBuf,
+    Option<(Arc<()>, ProjectStamp)>,
+    Option<(Config, Vec<ConfigProblem>)>,
+);
 
 /// 远端目录的项目配置，在后台经连接读取。
 pub(crate) struct RemoteProjects {
@@ -39,14 +44,23 @@ impl App {
     /// 本机的目录就地读取项目配置。远端的目录在后台读取整个项目配置并留存，先按上次读到的
     /// 规则登记，读到不同的内容时再次登记（见 [`Self::poll_remote_projects`]）。
     pub(in crate::app) fn register_exclude(&mut self, root: &Path) -> bool {
-        if winc_backend::is_remote(root) {
-            let (sender, root) = (self.remote_projects.results.0.clone(), root.to_path_buf());
-            self.spawn_blocking_then(UserEvent::ProjectConfigRead, move || {
-                let config = Config::load_project(&root);
-                let _ = sender.send((root, config));
-            });
+        if winc_backend::is_remote(root)
+            && !(self.lsp_enabled() && self.take_early_remote_read(root))
+        {
+            self.read_remote_project(root);
         }
         self.apply_exclude(root)
+    }
+
+    /// 远端项目配置由排除规则和等待该目录的语言服务器共用。
+    pub(in crate::app) fn read_remote_project(&mut self, root: &Path) {
+        let (sender, root) = (self.remote_projects.results.0.clone(), root.to_path_buf());
+        let ticket = self.lsp_enabled().then(|| self.begin_lsp_project(&root));
+        self.spawn_blocking_then(UserEvent::ProjectConfigRead, move || {
+            let ticket = ticket.map(|t| (t, ProjectStamp::read(&root)));
+            let config = Config::load_project(&root);
+            let _ = sender.send((root, ticket, config));
+        });
     }
 
     /// 返回最近一次读到的远端目录 `root` 的项目配置，还没有读到或没有项目配置时返回 `None`。
@@ -59,8 +73,23 @@ impl App {
         let project = if winc_backend::is_remote(root) {
             (self.remote_project(root)).and_then(|config| config.files_exclude.clone())
         } else {
-            self.local_project(root)
-                .and_then(|config| config.files_exclude)
+            let started = self.lsp_enabled().then(std::time::SystemTime::now);
+            let mut config = self.local_project(root);
+            if let Some(started) = started {
+                if let Some(config) = &mut config {
+                    let servers = std::mem::take(&mut config.lsp_servers);
+                    self.read_lsp_project(root.to_owned(), Some((started, servers)));
+                } else {
+                    let ticket = self.begin_lsp_project(root);
+                    self.accept_lsp_project(
+                        root,
+                        &ticket,
+                        ProjectStamp::Missing,
+                        Some(Default::default()),
+                    );
+                }
+            }
+            config.and_then(|c| c.files_exclude)
         };
         let patterns = match (&self.config.files_exclude, project) {
             (None, None) => None,
@@ -102,7 +131,18 @@ impl App {
     /// 收取后台读到的远端项目配置并留存，排除规则变化时重新登记并列出。
     pub(in crate::app) fn poll_remote_projects(&mut self) {
         let mut changed = false;
-        while let Ok((root, config)) = self.remote_projects.results.1.try_recv() {
+        while let Ok((root, ticket, config)) = self.remote_projects.results.1.try_recv() {
+            if let Some((ticket, stamp)) = ticket
+                && self.lsp_enabled()
+            {
+                let servers = config
+                    .as_ref()
+                    .map(|(c, _)| c.lsp_servers.clone())
+                    .unwrap_or_default();
+                if !self.accept_lsp_project(&root, &ticket, stamp, Some(servers)) {
+                    continue;
+                }
+            }
             let config = self.project_read(&root, config);
             let known = &mut self.remote_projects.configs;
             if known.get(&root) == config.as_ref() {
@@ -138,8 +178,15 @@ impl App {
         };
         let roots = self.editor.root().map(Path::to_path_buf).into_iter();
         let mut roots = roots.chain(self.extra_folders());
-        if roots.any(|root| project_config_path(&root) == path) {
-            self.refresh_exclude();
+        if let Some(root) = roots.find(|root| project_config_path(root) == path) {
+            if !self.lsp_enabled() {
+                self.refresh_exclude();
+            } else if winc_backend::is_remote(&root) {
+                self.take_early_remote_read(&root);
+                self.read_remote_project(&root);
+            } else if self.apply_exclude(&root) {
+                self.relist_excluded();
+            }
         }
     }
 

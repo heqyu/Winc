@@ -49,6 +49,7 @@ lsp-silence = Don’t Ask for This Project
 ## Enable prompt.
 
 lsp-offer = Enable “{ $server }” for “{ $project }”?
+lsp-offer-project-options = This project sets server options. Language servers may run code from this project.
 lsp-offer-trust = Language servers may run code from this project
 lsp-enable = Enable
 

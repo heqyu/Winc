@@ -4,6 +4,35 @@ use std::sync::OnceLock;
 
 use super::*;
 
+/// 语言服务器的用户配置，命令按语言标识保存。
+pub(super) const LSP: &[Field] = &[
+    bool_field!("enabled", lsp_enabled),
+    bool_field!("autoStart", lsp_auto_start),
+    bool_field!("inlayHints", lsp_inlay_hints),
+    Field {
+        key: "commands",
+        read: |config, value, name, problems| {
+            read_server_commands(value, name, &mut config.lsp_commands, problems)
+        },
+        write: |config| server_commands_json(&config.lsp_commands),
+    },
+    Field {
+        key: "servers",
+        read: |config, value, name, problems| {
+            read_servers(value, name, &mut config.lsp_servers, problems, false)
+        },
+        write: |config| servers_json(&config.lsp_servers),
+    },
+];
+
+pub(super) const PROJECT_LSP: &[Field] = &[Field {
+    key: "servers",
+    read: |config, value, name, problems| {
+        read_servers(value, name, &mut config.lsp_servers, problems, true)
+    },
+    write: |config| servers_json(&config.lsp_servers),
+}];
+
 /// 按服务器名查询设置节的函数，由 [`set_settings_sections`] 设定。
 static SETTINGS_SECTION: OnceLock<fn(&str) -> Option<&'static str>> = OnceLock::new();
 
@@ -25,6 +54,7 @@ pub(super) fn read_servers(
     name: &str,
     out: &mut BTreeMap<String, LspServer>,
     problems: &mut Problems,
+    project: bool,
 ) {
     let Some(servers) = value.as_object() else {
         problems.push(t!("config-not-object", name = name));
@@ -45,6 +75,9 @@ pub(super) fn read_servers(
                 "settings" if value.as_object().is_some() => read.settings = Some(value.clone()),
                 "settings" => problems.push(t!("config-not-object", name = item)),
                 "initializationOptions" => read.initialization_options = Some(value.clone()),
+                _ if project && user_only(key) => {
+                    problems.on_key(t!("config-project-user-only", key = item))
+                }
                 "env" => read.env = string_map(value, &item, problems).unwrap_or_default(),
                 _ => problems.unknown(
                     key,

@@ -157,6 +157,9 @@ impl App {
 
     /// 清除已关闭或移出工作区的目录所对应的问题。
     pub(in crate::app) fn prune_config_problems(&mut self) {
+        if self.lsp_enabled() {
+            self.prune_lsp_projects();
+        }
         let user = self.store.config_path.as_ref();
         let workspace = self.editor.workspace.as_ref();
         let len = self.store.problems.len();

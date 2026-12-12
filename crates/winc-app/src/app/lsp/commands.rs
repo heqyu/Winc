@@ -340,6 +340,13 @@ impl App {
         let errors: Vec<_> = (probe.servers.iter())
             .filter_map(|found| Some((found.server.as_ref().err()?.clone(), found.install.clone())))
             .collect();
+        let (offered, keys): (Vec<_>, Vec<_>) = keys
+            .into_iter()
+            .partition(|key| key.project.is_some() && !key.approved(&self.state));
+        for key in offered {
+            self.lsp.requested = Some(key.clone());
+            self.post_lsp_offer(key);
+        }
         self.start_project_servers(&keys, Some(id));
         for (error, install) in errors {
             if let Some(install) = install {

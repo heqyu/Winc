@@ -246,7 +246,11 @@ impl Hub {
             return None;
         }
         let found = self.servers.iter().filter(|(other, server)| {
-            server.live() && other.same_command(key) && path.starts_with(&other.root)
+            server.live()
+                && other.same_command(key)
+                && other.project == key.project
+                && (key.project.is_none() || other.root == key.root)
+                && path.starts_with(&other.root)
         });
         let deepest = found.max_by_key(|(other, _)| other.root.components().count());
         deepest.map(|(other, _)| Arc::clone(other))
@@ -339,9 +343,16 @@ impl Hub {
 
     /// 各服务器改用设置 `servers` 中的 `settings`：有变化的通知运行中的进程，之后重新启动时
     /// 同样使用。
-    pub(super) fn configure(&mut self, servers: &super::configured::Servers) {
+    pub(super) fn configure(
+        &mut self,
+        owner: Owner,
+        settings_for: impl Fn(&ServerKey) -> Option<String>,
+    ) {
         for (key, server) in &mut self.servers {
-            let settings = super::configured::settings_of(servers, key);
+            if !server.users.contains(&owner) {
+                continue;
+            }
+            let settings = settings_for(key);
             if server.launch.settings != settings {
                 if let Some(client) = &server.client {
                     client.configure(settings.clone());

@@ -449,6 +449,7 @@ mod tests {
             env: Vec::new(),
             overrides: Vec::new(),
             plugin_env: false,
+            project: None,
         }
     }
 

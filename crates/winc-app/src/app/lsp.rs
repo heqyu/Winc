@@ -44,6 +44,7 @@ use super::{App, UserEvent};
 pub(crate) use association::LspSource;
 use association::{NavigationOrigin, Reuse, Startup};
 pub(crate) use completion::{CompletionRow, symbol_kind};
+pub(super) use configured::ProjectStamp;
 pub(crate) use hub::Hub;
 use hub::{Delivery, Owner, Server};
 pub use install::Install;
@@ -70,6 +71,8 @@ pub struct ServerKey {
     pub(crate) overrides: Vec<(String, String)>,
     /// 插件提供的环境变量仅补充用户未设置的值。
     pub(crate) plugin_env: bool,
+    /// 该服务器使用的项目选项。
+    pub(crate) project: Option<std::sync::Arc<configured::ProjectOptions>>,
 }
 
 impl ServerKey {
@@ -249,6 +252,7 @@ pub(crate) struct Manager {
     previews: Option<navigation::PlacePreviews>,
     /// 按插件清单检查的文档。
     manifests: manifest::Manifests,
+    projects: configured::Projects,
 }
 
 impl Manager {
@@ -329,6 +333,17 @@ impl App {
         {
             return;
         }
+        if let Some(project) = self.editor.workspace.as_ref().and_then(|ws| {
+            ws.folders()
+                .filter(|folder| path.starts_with(folder))
+                .max_by_key(|folder| folder.components().count())
+        }) && self.needs_project(project)
+        {
+            if start || !self.waiting_for_project(project, id) {
+                self.wait_for_project(project.to_path_buf(), id, start);
+            }
+            return;
+        }
         let configured = configured.cloned();
         let bins = plugin.then(|| self.plugin_lsp_bins_at(language, Some(path)));
         let bins = bins.flatten();
@@ -339,6 +354,7 @@ impl App {
         self.lsp.pending.insert(id, (path.clone(), language));
         let shell = self.format.formatter.shell().clone();
         let settings = self.config.lsp_servers.clone();
+        let project_options = self.lsp.projects.for_path(&path).cloned();
         let (failed, epoch) = {
             let hub = self.link.shared.lsp.borrow();
             (hub.failed_programs(), hub.project_epoch())
@@ -395,8 +411,9 @@ impl App {
                             env: Vec::new(),
                             overrides: entry.map(|e| e.env.clone()).unwrap_or_default(),
                             plugin_env: plugin && entry.is_some_and(|e| !e.env.is_empty()),
+                            project: None,
                         }
-                        .configured(&settings);
+                        .configured(&settings, project_options.as_ref());
                         let preset = vue::preset(language, command, &key.program);
                         vue = preset.is_some_and(vue::is_vue);
                         Ok(match preset {
@@ -425,7 +442,7 @@ impl App {
                     .any(|f| f.server.as_ref().is_ok_and(vue::hosts_plugin))
             {
                 let server = vue::companion(&shell, &key.root, &key.program)
-                    .map(|key| key.configured(&settings));
+                    .map(|key| key.configured(&settings, project_options.as_ref()));
                 servers.push(Found {
                     server,
                     vue: false,
@@ -471,6 +488,9 @@ impl App {
             && (!probe.plugin
                 || probe.platform == super::plugins::program_platform(Some(&probe.path)))
             && probe.launches_with(&self.config.lsp_servers)
+            && probe
+                .keys()
+                .all(|key| self.lsp.projects.matches(key, &probe.path))
     }
 
     /// 接收后台查找结果。文档、语言和配置均未改变时才使用。
@@ -630,6 +650,10 @@ impl App {
             return;
         }
         for key in keys {
+            if key.project.is_some() && !key.approved(&self.state) {
+                self.offer_lsp(key.clone());
+                continue;
+            }
             let launch = hub::Launch {
                 shell: self.format.formatter.shell().clone(),
                 proxy: self.link.proxy.clone(),
@@ -660,13 +684,22 @@ impl App {
     /// 用户改了各服务器的设置（`lsp.servers`）：运行中的服务器改用新的设置；初始化选项或环境变量
     /// 变了的服务器停止，用到它的文档重新查找，按新的设置启动。
     pub(in crate::app) fn lsp_servers_changed(&mut self) {
-        let settings = &self.config.lsp_servers;
+        if !self.lsp_enabled() {
+            return;
+        }
+        let owner = self.lsp_owner();
         let stale: Vec<ServerKey> = {
             let hub = self.lsp_hub();
             let mut hub = hub.borrow_mut();
-            hub.configure(settings);
+            hub.configure(owner, |key| {
+                configured::settings_of(&self.config.lsp_servers, key)
+            });
             (hub.servers())
-                .filter(|(key, server)| server.live_or_restarting() && !key.launches_with(settings))
+                .filter(|(key, server)| {
+                    server.live_or_restarting()
+                        && hub.uses(key, owner)
+                        && !key.launches_with(&self.config.lsp_servers)
+                })
                 .map(|(key, _)| key.clone())
                 .collect()
         };
@@ -674,9 +707,25 @@ impl App {
             self.stop_lsp(&key, false);
         }
         let settings = &self.config.lsp_servers;
-        self.lsp
-            .probes
-            .retain(|_, probe| probe.launches_with(settings));
+        let projects = &self.lsp.projects;
+        let mut unused = std::collections::HashSet::new();
+        self.lsp.probes.retain(|_, probe| {
+            let mut keep = probe.launches_with(settings);
+            for key in probe.keys() {
+                if !key.launches_with(settings) || !projects.matches(key, &probe.path) {
+                    unused.insert(key.clone());
+                    keep = false;
+                }
+            }
+            keep
+        });
+        for key in self.lsp.probes.values().flat_map(Probe::keys) {
+            unused.remove(key);
+        }
+        self.close_lsp_offers(|key| unused.contains(key));
+        for key in &unused {
+            self.lsp_hub().borrow_mut().leave_server(key, owner);
+        }
         self.lsp.pending.clear();
         let ids: Vec<_> = self.editor.documents.iter().map(|doc| doc.id).collect();
         for id in ids {
@@ -1302,6 +1351,8 @@ fn home_spellings(home: Option<PathBuf>) -> Vec<PathBuf> {
 pub enum Background {
     /// 文档的服务器查找结果。
     Probe(Probe),
+    /// 后台读到的项目服务器选项和配置问题。
+    Project(configured::Loaded),
     /// 设置页中一条服务器命令的检查结果。
     Checked(settings::Checked),
     Installed(install::Installed),

@@ -229,6 +229,7 @@ fn server_app(name: &str, fail: bool) -> (App, PathBuf, ServerKey, PathBuf) {
         user_options: None,
         overrides: Vec::new(),
         plugin_env: false,
+        project: None,
         env: Vec::new(),
     };
     (app, dir, key, trace)
@@ -643,6 +644,7 @@ fn plugin_servers_found_in_project_folders_ask_before_starting() {
         user_options: None,
         overrides: Vec::new(),
         plugin_env: false,
+        project: None,
         env: Vec::new(),
     };
     assert!(offers(&app, &key));

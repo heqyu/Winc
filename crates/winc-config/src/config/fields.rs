@@ -157,6 +157,17 @@ pub(super) const SECTIONS: &[(&str, &[Field])] = &[
     ("plugins", super::plugins::PLUGINS),
 ];
 
+pub(super) const PROJECT_SECTIONS: &[(&str, &[Field])] = &[
+    ("format", FORMAT),
+    ("files", FILES),
+    ("plugins", super::plugins::PROJECT_PLUGINS),
+    ("lsp", PROJECT_LSP),
+];
+
+pub(super) fn user_only(key: &str) -> bool {
+    matches!(key, "command" | "commands" | "args" | "env" | "lspCommands")
+}
+
 /// 顶层的单值设置，写在各节之后。
 pub(super) const TOP_LEVEL: &[Field] = &[
     Field {
@@ -874,7 +885,7 @@ mod network;
 use network::NETWORK;
 mod servers;
 pub use servers::set_settings_sections;
-use servers::{read_servers, servers_json, string_map};
+use servers::{LSP, PROJECT_LSP, string_map};
 
 /// 挪过位置或改名的设置：（旧的节，旧的键，新的节，新的键）。旧的位置仍然读入，写回时只写新的
 /// 位置；同一节中的旧键须按字母顺序排在新键之前，两者都写了时以新键为准。
@@ -1149,27 +1160,6 @@ pub(super) const FORMAT: &[Field] = &[
     },
 ];
 
-/// 语言服务器的用户配置，命令按语言标识保存。
-const LSP: &[Field] = &[
-    bool_field!("enabled", lsp_enabled),
-    bool_field!("autoStart", lsp_auto_start),
-    bool_field!("inlayHints", lsp_inlay_hints),
-    Field {
-        key: "commands",
-        read: |config, value, name, problems| {
-            read_server_commands(value, name, &mut config.lsp_commands, problems)
-        },
-        write: |config| server_commands_json(&config.lsp_commands),
-    },
-    Field {
-        key: "servers",
-        read: |config, value, name, problems| {
-            read_servers(value, name, &mut config.lsp_servers, problems)
-        },
-        write: |config| servers_json(&config.lsp_servers),
-    },
-];
-
 /// 在 `fields` 中找键名为 `key` 的一项。
 pub(super) fn find<'a>(fields: &'a [Field], key: &str) -> Option<&'a Field> {
     fields.iter().find(|field| field.key == key)
@@ -1207,6 +1197,12 @@ pub(super) fn read_section(
         let problems = &mut problems.key(key);
         match find(fields, key).or_else(|| moved_to(name, key)) {
             Some(field) => (field.read)(config, value, &format!("{name}.{key}"), problems),
+            None if name == "lsp" && user_only(key) && find(fields, "commands").is_none() => {
+                problems.on_key(t!(
+                    "config-project-user-only",
+                    key = format!("{name}.{key}")
+                ))
+            }
             None => problems.unknown(
                 key,
                 fields.iter().map(|f| f.key),

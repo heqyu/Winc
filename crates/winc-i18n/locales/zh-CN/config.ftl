@@ -8,7 +8,7 @@ config-json-error = JSON 格式有误（{ $error }）
 config-lsp-server-unknown-key = 无法识别 { $key }，已忽略。服务器自己的选项应写在 { $settings } 中
 config-lsp-server-unknown-key-section = 无法识别 { $key }，已忽略。服务器自己的选项应写在 settings 中，请写在 { $path } 中
 config-project-read-failed = 无法读取（{ $error }），已忽略
-config-project-unsupported-key = 项目设置仅支持 format、files 和 plugins.active，已忽略 { $key }
+config-project-unsupported-key = 项目设置仅支持 format、files、plugins.active 和 lsp.servers，已忽略 { $key }
 
 ## 用户主题（themes/*.json）。
 
@@ -281,3 +281,4 @@ config-plugin-dev-path = { $name } 中的每一项都应为表示本机绝对路
 config-local-port = local 字段应为 1 至 65535 之间的整数
 config-remote-port = remote 字段应为端口号或「db.internal:5432」这样的字符串
 config-lsp-command-item = { $name } 中的每一项应为命令字符串或命令对象
+config-project-user-only = 请在用户配置文件 config.json 中设置 { $key }。项目配置不能设置服务器的命令、参数或环境变量

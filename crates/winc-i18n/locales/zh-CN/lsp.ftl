@@ -40,6 +40,7 @@ lsp-silence = 不再为此项目询问
 ## 启用提示。
 
 lsp-offer = 要为「{ $project }」启用「{ $server }」吗？
+lsp-offer-project-options = 此项目指定了服务器选项。语言服务器可能运行项目中的代码。
 lsp-offer-trust = 语言服务器可能运行此项目中的代码
 lsp-enable = 启用
 

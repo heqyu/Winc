@@ -8,7 +8,7 @@ config-json-error = Invalid JSON ({ $error })
 config-lsp-server-unknown-key = Unknown server setting { $key }, ignored. The server’s own options belong in { $settings }
 config-lsp-server-unknown-key-section = Unknown server setting { $key }, ignored. The server’s own options belong in settings. Put it in { $path }
 config-project-read-failed = Couldn’t read ({ $error }); ignored
-config-project-unsupported-key = Project settings support only format, files and plugins.active. Ignored { $key }
+config-project-unsupported-key = Project settings support only format, files, plugins.active and lsp.servers. Ignored { $key }
 
 ## 用户主题（themes/*.json）。
 
@@ -281,3 +281,4 @@ config-plugin-dev-path = { $name } expects an absolute local path as a string
 config-local-port = The local field must be a whole number from 1 to 65535
 config-remote-port = The remote field must be a port number or a string such as “db.internal:5432”
 config-lsp-command-item = Each entry in { $name } must be a command string or object
+config-project-user-only = Set { $key } in your user config.json. Projects cannot set server commands, arguments or environment variables

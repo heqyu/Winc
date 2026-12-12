@@ -3,13 +3,406 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
-use winc_config::{Json, LspServer};
+use sha2::{Digest, Sha256};
+
+use winc_backend::fs::Metadata;
+use winc_config::{Json, LspServer, project_config_path};
 
 use super::*;
 
 /// 各服务器的设置，键是程序名（见 [`server_name`]）。
 pub(super) type Servers = BTreeMap<String, LspServer>;
+
+/// 仅保留打开目录的服务器配置和正在等待首次读取的文档。
+#[derive(Default)]
+pub(super) struct Projects {
+    folders: HashMap<PathBuf, Project>,
+}
+
+/// 项目文件的状态，尚未核实和已确认不存在时分别处理。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum ProjectStamp {
+    #[default]
+    Unknown,
+    Missing,
+    File(Metadata),
+}
+
+impl ProjectStamp {
+    pub(in crate::app) fn read(root: &Path) -> Self {
+        match winc_backend::fs::metadata(project_config_path(root)) {
+            Ok(info) => Self::File(info),
+            Err(e) if winc_backend::fs::is_absent(&e) => Self::Missing,
+            Err(_) => Self::Unknown,
+        }
+    }
+}
+
+/// 单个工作区目录的配置、读取状态以及等待查找服务器的文档。
+#[derive(Default)]
+struct Project {
+    read: Option<Arc<()>>,
+    stamp: ProjectStamp,
+    recheck: bool,
+    early_remote: bool,
+    options: Option<ProjectServers>,
+    waiting: HashMap<DocumentId, bool>,
+}
+
+/// 后台核对项目文件的结果，文件未变时省略配置内容。
+#[derive(Debug)]
+pub struct Loaded {
+    root: PathBuf,
+    ticket: Arc<()>,
+    stamp: ProjectStamp,
+    options: Option<Servers>,
+    problems: Option<Vec<winc_config::ConfigProblem>>,
+}
+
+/// 递归合并对象，其他值由项目配置替换。
+fn merge(base: &mut Json, value: &Json) {
+    if let (Json::Object(fields), Json::Object(values)) = (&mut *base, value) {
+        for (key, value) in values {
+            merge(fields.entry(key.clone()).or_insert(Json::Null), value);
+        }
+    } else {
+        base.clone_from(value);
+    }
+}
+
+/// 按程序名索引的项目服务器选项。
+pub(super) type ProjectServers = BTreeMap<String, Arc<ProjectOptions>>;
+
+/// 与启用记录绑定的项目选项，运行中的服务器只使用已确认的版本。
+#[derive(Debug)]
+pub(crate) struct ProjectOptions {
+    pub(super) digest: String,
+    settings: Option<Json>,
+    initialization: Option<Json>,
+}
+
+impl PartialEq for ProjectOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+}
+
+impl Eq for ProjectOptions {}
+
+impl std::hash::Hash for ProjectOptions {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.digest.hash(state);
+    }
+}
+
+/// 为指定了项目选项的服务器分别计算启用记录所用的摘要。
+fn project_servers(options: Servers) -> ProjectServers {
+    options
+        .into_iter()
+        .filter_map(|(name, server)| {
+            let settings = server.settings;
+            let initialization = server.initialization_options;
+            if settings.is_none() && initialization.is_none() {
+                return None;
+            }
+            // 对象按字段名排序，缺失的字段与显式的 null 分开编码。
+            let fields = [
+                settings.as_ref().map(|v| ("settings", v.clone())),
+                initialization
+                    .as_ref()
+                    .map(|v| ("initializationOptions", v.clone())),
+            ];
+            let json = Json::object(fields.into_iter().flatten()).compact();
+            let digest = format!("{:x}", Sha256::digest(json.as_bytes()));
+            Some((
+                name,
+                Arc::new(ProjectOptions {
+                    digest,
+                    settings,
+                    initialization,
+                }),
+            ))
+        })
+        .collect()
+}
+
+/// 将项目选项合入用户选项并序列化。
+fn combined(user: Option<&Json>, project: Option<&Json>) -> Option<String> {
+    let Some(project) = project else {
+        return user.map(Json::compact);
+    };
+    let mut value = user.cloned().unwrap_or(Json::Null);
+    merge(&mut value, project);
+    Some(value.compact())
+}
+
+impl Projects {
+    /// 取包含文件的最深工作区目录的服务器选项。
+    pub(super) fn for_path(&self, path: &Path) -> Option<&ProjectServers> {
+        path.ancestors()
+            .find_map(|dir| self.folders.get(dir))?
+            .options
+            .as_ref()
+    }
+
+    /// 判断查找时使用的项目选项是否仍适用于该文件。
+    pub(super) fn matches(&self, key: &ServerKey, path: &Path) -> bool {
+        let options = self
+            .for_path(path)
+            .and_then(|servers| servers.get(&server_name(&key.program)));
+        key.project.as_ref() == options
+    }
+}
+
+impl App {
+    /// 移除已关闭目录的项目配置，只重新查找这些目录下文档的服务器。
+    pub(in crate::app) fn prune_lsp_projects(&mut self) {
+        let ws = self.editor.workspace.as_ref();
+        let mut removed = Vec::new();
+        self.lsp.projects.folders.retain(|root, project| {
+            if !ws.is_some_and(|ws| ws.folders().any(|folder| folder == root)) {
+                removed.push(root.clone());
+                return false;
+            }
+            project
+                .waiting
+                .retain(|id, _| self.editor.document(*id).is_some());
+            true
+        });
+        if ws.is_some() && !removed.is_empty() {
+            let ids = self
+                .editor
+                .documents
+                .iter()
+                .filter_map(|doc| {
+                    let path = doc.path.as_ref()?;
+                    removed
+                        .iter()
+                        .any(|root| path.starts_with(root))
+                        .then_some(doc.id)
+                })
+                .collect();
+            self.reprobe_lsp_documents(ids);
+        }
+    }
+
+    /// 首次查找服务器前等待读取项目配置，多个文档共用一次读取。
+    pub(super) fn wait_for_project(&mut self, root: PathBuf, id: DocumentId, start: bool) {
+        let first = !self.lsp.projects.folders.contains_key(&root);
+        let project = self.lsp.projects.folders.entry(root.clone()).or_default();
+        *project.waiting.entry(id).or_default() |= start;
+        if first {
+            if winc_backend::is_remote(&root) {
+                project.early_remote = true;
+                self.read_remote_project(&root);
+            } else {
+                self.read_lsp_project(root, None);
+            }
+        }
+    }
+
+    /// 文档是否已在等待该目录的首次读取。
+    pub(super) fn waiting_for_project(&self, root: &Path, id: DocumentId) -> bool {
+        self.lsp
+            .projects
+            .folders
+            .get(root)
+            .is_some_and(|p| p.waiting.contains_key(&id))
+    }
+
+    /// 该目录是否尚未取得项目配置。
+    pub(super) fn needs_project(&self, root: &Path) -> bool {
+        self.lsp
+            .projects
+            .folders
+            .get(root)
+            .is_none_or(|p| p.options.is_none())
+    }
+
+    /// 只核对收到通知的项目文件，重新扫描时先按文件信息排除未变的目录。
+    pub(in crate::app) fn lsp_projects_changed(&mut self, rescan: bool, paths: &[PathBuf]) {
+        let mut roots = Vec::new();
+        for (root, project) in &mut self.lsp.projects.folders {
+            if !rescan
+                && !paths.iter().any(|path| {
+                    path.ends_with(".winc/config.json")
+                        && path.parent().and_then(Path::parent) == Some(root)
+                })
+            {
+                continue;
+            }
+            if self.disk.saves.running.iter().any(|id| {
+                self.editor
+                    .document(*id)
+                    .and_then(|doc| doc.path.as_deref())
+                    .is_some_and(|path| {
+                        path.ends_with(".winc/config.json")
+                            && path.parent().and_then(Path::parent) == Some(root)
+                    })
+            }) {
+                continue;
+            }
+            if project.read.is_some() {
+                project.recheck = true;
+            } else {
+                roots.push(root.clone());
+            }
+        }
+        for root in roots {
+            self.read_lsp_project(root, None);
+        }
+    }
+
+    /// 工作区登记前已由文档发起的远端读取供首次登记复用。
+    pub(in crate::app) fn take_early_remote_read(&mut self, root: &Path) -> bool {
+        self.lsp
+            .projects
+            .folders
+            .get_mut(root)
+            .is_some_and(|project| std::mem::take(&mut project.early_remote))
+    }
+
+    /// 共用排除规则读取的配置，用同一目录的读取标识丢弃过期结果。
+    pub(in crate::app) fn begin_lsp_project(&mut self, root: &Path) -> Arc<()> {
+        let ticket = Arc::new(());
+        let project = self
+            .lsp
+            .projects
+            .folders
+            .entry(root.to_owned())
+            .or_default();
+        project.read = Some(ticket.clone());
+        project.recheck = false;
+        ticket
+    }
+
+    /// 本机排除规则已有配置时只在后台取得文件信息，供后续监视通知比对。
+    pub(in crate::app) fn read_lsp_project(
+        &mut self,
+        root: PathBuf,
+        shared: Option<(std::time::SystemTime, Servers)>,
+    ) {
+        let ticket = self.begin_lsp_project(&root);
+        let project = &self.lsp.projects.folders[&root];
+        let known = project.stamp;
+        let remote = winc_backend::is_remote(&root);
+        let work = move || {
+            let mut stamp = ProjectStamp::read(&root);
+            let (options, problems) = if let Some((started, servers)) = shared {
+                // 读取后又写入的文件不能用新时间标记旧内容。
+                let started = started.into();
+                stamp = match stamp {
+                    ProjectStamp::File(info) if info.modified.is_none_or(|t| t <= started) => stamp,
+                    _ => ProjectStamp::Unknown,
+                };
+                (Some(servers), None)
+            } else if known == stamp && stamp != ProjectStamp::Unknown {
+                (None, None)
+            } else if stamp == ProjectStamp::Missing {
+                (Some(Servers::default()), Some(Vec::new()))
+            } else {
+                let (servers, problems) = winc_config::Config::load_project(&root)
+                    .map(|(config, problems)| (config.lsp_servers, problems))
+                    .unwrap_or_default();
+                (Some(servers), Some(problems))
+            };
+            Loaded {
+                root,
+                ticket,
+                stamp,
+                options,
+                problems,
+            }
+        };
+        if let Some(proxy) = self.link.proxy.clone() {
+            let send = move || {
+                let _ = proxy.send_event(UserEvent::LspTask(Box::new(Background::Project(work()))));
+            };
+            if remote {
+                winc_editor::background::spawn_blocking(send);
+            } else {
+                winc_editor::background::spawn(send);
+            }
+        } else {
+            self.lsp_project_loaded(work());
+        }
+    }
+
+    pub(super) fn lsp_project_loaded(&mut self, loaded: Loaded) {
+        let Loaded {
+            root,
+            ticket,
+            stamp,
+            options,
+            problems,
+        } = loaded;
+        if self.accept_lsp_project(&root, &ticket, stamp, options)
+            && let Some(problems) = problems
+        {
+            self.project_problems(&root, &problems);
+        }
+    }
+
+    /// 只接收最近一次读取的结果，唤醒等待文档并更新受影响的服务器。
+    pub(in crate::app) fn accept_lsp_project(
+        &mut self,
+        root: &Path,
+        ticket: &Arc<()>,
+        stamp: ProjectStamp,
+        options: Option<Servers>,
+    ) -> bool {
+        let Some(project) = self.lsp.projects.folders.get_mut(root) else {
+            return false;
+        };
+        if !project
+            .read
+            .as_ref()
+            .is_some_and(|read| Arc::ptr_eq(ticket, read))
+        {
+            return false;
+        }
+        project.read = None;
+        project.stamp = stamp;
+        let recheck = std::mem::take(&mut project.recheck);
+        if let Some(options) = options {
+            let options = project_servers(options);
+            let changed = project.options.as_ref() != Some(&options);
+            project.options = Some(options);
+            let waiting = std::mem::take(&mut project.waiting);
+            if changed && (!self.lsp.probes.is_empty() || !self.lsp.pending.is_empty()) {
+                let ids = self
+                    .editor
+                    .documents
+                    .iter()
+                    .filter_map(|doc| {
+                        let path = doc.path.as_deref()?;
+                        if !path.starts_with(root) {
+                            return None;
+                        }
+                        let stale = self.lsp.probes.get(&doc.id).is_some_and(|probe| {
+                            probe
+                                .keys()
+                                .any(|key| !self.lsp.projects.matches(key, path))
+                        });
+                        (stale || self.lsp.pending.contains_key(&doc.id)).then_some(doc.id)
+                    })
+                    .collect::<Vec<_>>();
+                if !ids.is_empty() {
+                    self.reprobe_lsp_documents(ids);
+                }
+            }
+            for (id, start) in waiting {
+                self.probe_lsp(id, start);
+            }
+        }
+        if recheck {
+            self.read_lsp_project(root.to_owned(), None);
+        }
+        true
+    }
+}
 
 /// 返回程序 `program` 在 `lsp.servers` 中的名字：文件名去掉 Windows 的可执行扩展名，例如
 /// `clangd.exe` 为 `clangd`。
@@ -28,9 +421,10 @@ pub(super) fn server_name(program: &Path) -> String {
 /// 返回设置 `servers` 中给程序 `program` 的初始化选项（JSON 原文）和环境变量。
 fn launch_of(servers: &Servers, key: &ServerKey) -> (Option<String>, Vec<(String, String)>) {
     let server = servers.get(&server_name(&key.program));
-    let options = server
-        .and_then(|s| s.initialization_options.as_ref())
-        .map(Json::compact);
+    let options = combined(
+        server.and_then(|s| s.initialization_options.as_ref()),
+        key.project.as_ref().and_then(|p| p.initialization.as_ref()),
+    );
     let mut env = server.map(|s| s.env.clone()).unwrap_or_default();
     for (name, value) in &key.overrides {
         if key.plugin_env {
@@ -44,13 +438,24 @@ fn launch_of(servers: &Servers, key: &ServerKey) -> (Option<String>, Vec<(String
 
 /// 返回设置 `servers` 中给服务器 `key` 的 `settings`（JSON 原文）。
 pub(super) fn settings_of(servers: &Servers, key: &ServerKey) -> Option<String> {
-    let server = servers.get(&server_name(&key.program))?;
-    server.settings.as_ref().map(Json::compact)
+    combined(
+        servers
+            .get(&server_name(&key.program))
+            .and_then(|s| s.settings.as_ref()),
+        key.project.as_ref().and_then(|p| p.settings.as_ref()),
+    )
 }
 
 impl ServerKey {
     /// 按设置 `servers` 填入用户的初始化选项和环境变量。
-    pub(super) fn configured(mut self, servers: &Servers) -> Self {
+    pub(super) fn configured(
+        mut self,
+        servers: &Servers,
+        project: Option<&ProjectServers>,
+    ) -> Self {
+        self.project = project
+            .and_then(|p| p.get(&server_name(&self.program)))
+            .cloned();
         (self.user_options, self.env) = launch_of(servers, &self);
         self
     }
@@ -104,6 +509,7 @@ mod tests {
             user_options: None,
             overrides: Vec::new(),
             plugin_env: false,
+            project: None,
             env: Vec::new(),
         }
     }
@@ -131,7 +537,7 @@ mod tests {
             ..LspServer::default()
         };
         servers.insert("clangd".into(), clangd);
-        let configured = key("/bin/clangd", None).configured(&servers);
+        let configured = key("/bin/clangd", None).configured(&servers, None);
         assert_eq!(
             configured.user_options.as_deref(),
             Some(r#"{"fallbackFlags":null}"#)
@@ -142,6 +548,77 @@ mod tests {
         assert!(key("/bin/gopls", None).launches_with(&servers));
         servers.get_mut("clangd").unwrap().env.clear();
         assert!(!configured.launches_with(&servers));
+    }
+
+    #[test]
+    fn project_options_cannot_replace_launch_commands_or_environment() {
+        use winc_config::Config;
+        let user = Config::parse(
+            r#"{"lsp":{"commands":{"python":{"command":"ruff server","env":{"A":"entry"}}},
+            "servers":{"ruff":{"settings":{"a":{"x":1,"y":2}},"env":{"A":"user","B":"keep"},
+            "initializationOptions":{"a":[1,2],"b":3}}}}}"#,
+        )
+        .0;
+        let (project, problems) = Config::parse_at(
+            Path::new(".winc/config.json"),
+            r#"{"lsp":{"commands":{"python":"other"},"servers":{"ruff":{
+            "command":"other","args":[],"env":{"B":"override"},
+            "settings":{"a":{"x":0}},"initializationOptions":{"a":[4]}}}}}"#,
+            true,
+        );
+        let project = project.unwrap();
+        let fields: Vec<_> = problems.iter().map(|p| p.field.as_str()).collect();
+        for field in [
+            "lsp.commands",
+            "lsp.servers.ruff.command",
+            "lsp.servers.ruff.args",
+            "lsp.servers.ruff.env",
+        ] {
+            assert!(fields.contains(&field), "{fields:?}");
+        }
+        assert!(project.lsp_commands.is_empty());
+        assert!(project.lsp_servers["ruff"].env.is_empty());
+        let servers = &user.lsp_servers;
+        let mut old = key("/bin/ruff", None);
+        old.overrides = user.lsp_commands["python"][0].env.clone();
+        let old = old.configured(servers, None);
+        let mut plugin = old.clone();
+        plugin.plugin_env = true;
+        assert_eq!(plugin.configured(servers, None).env[0].1, "user");
+        let options = project_servers(project.lsp_servers);
+        let launch = old.clone().configured(servers, Some(&options));
+        assert_eq!(
+            launch.env,
+            [("A".into(), "entry".into()), ("B".into(), "keep".into())]
+        );
+        assert!(launch.launches_with(servers));
+        assert_eq!(
+            settings_of(servers, &launch).as_deref(),
+            Some(r#"{"a":{"x":0,"y":2}}"#)
+        );
+        assert_eq!(launch.user_options.as_deref(), Some(r#"{"a":[4],"b":3}"#));
+
+        let mut state = winc_config::State::default();
+        state.lsp_approved.push(old.record());
+        assert!(old.may_auto_start(&state, false));
+        assert!(!launch.may_auto_start(&state, true));
+        prompt::remember_approval(&mut state, launch.record());
+        let configured = |x: u8, a: u8| {
+            let source = r#"{"lsp":{"servers":{"other":{"settings":{"k":true}},
+                "ruff":{"initializationOptions":{"a":[A]},"settings":{"a":{"x":X}}}}}}"#
+                .replace('A', &a.to_string())
+                .replace('X', &x.to_string());
+            let options = project_servers(Config::parse(&source).0.lsp_servers);
+            old.clone().configured(servers, Some(&options))
+        };
+        assert!(configured(0, 4).may_auto_start(&state, true));
+        assert!(!configured(1, 4).may_auto_start(&state, true));
+        let changed = configured(0, 5);
+        assert!(!changed.may_auto_start(&state, true));
+        prompt::remember_approval(&mut state, changed.record());
+        assert!(old.approved(&state));
+        assert!(changed.approved(&state));
+        assert!(!launch.may_auto_start(&state, true));
     }
 
     #[test]
