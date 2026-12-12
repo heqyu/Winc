@@ -545,21 +545,9 @@ pub(crate) struct LogState {
     /// 标题栏各个筛选下拉的宽度过渡：换了筛选条件、文字变长变短时宽度缓动，旧文字淡出、新文字
     /// 淡入，与状态栏右侧各项相同。
     pub(crate) pills: crate::app::StatusMotion<LogPill>,
-    /// 分支面板各行的缓存（见 [`App::log_branch_rows`]）：排它们用的分支、最近的分支、收起的
-    /// 组和目录、标签、搜索（`needle` 处理过），以及排好的各行。
-    #[allow(clippy::type_complexity, reason = "缓存键就是这几项，单独起名反而难懂")]
-    pub(super) branch_rows: std::cell::RefCell<
-        Option<(
-            (
-                Vec<winc_editor::git::Branch>,
-                Vec<String>,
-                HashSet<(bool, String)>,
-                Vec<String>,
-                Vec<char>,
-            ),
-            Vec<BranchRow>,
-        )>,
-    >,
+    /// 分支面板各行的缓存（见 [`App::log_branch_rows`]）：引用版本号、搜索（`needle` 处理过）
+    /// 与共享的排好各行，每帧零拷贝命中。
+    pub(super) branch_rows: std::cell::RefCell<branches::BranchRowsCache>,
     /// 分支面板打开、关闭的过渡：开始时露出的比例与时钟。
     pub(in crate::app) branches_motion: Option<(f32, crate::app::Clock)>,
     /// 提交详情栏打开、关闭的过渡：开始时露出的比例与时钟。

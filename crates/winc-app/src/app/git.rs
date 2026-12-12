@@ -350,6 +350,8 @@ pub(crate) struct GitState {
     pub missing: bool,
     /// 状态的版本号，每更新一次加 1；提交视图据此判断绘制时记录的行是否仍然有效。
     pub generation: u64,
+    /// 分支、标签、最近分支或折叠目录的版本号，变动时加 1；日志分支面板据此命中缓存。
+    pub(crate) refs_version: u64,
     /// 文件树使用的各路径状态（[`Status::decorations`]）。
     pub decorations: HashMap<PathBuf, Change>,
     /// 其他仓库的各路径状态，见 [`GitState::change_of`]。
@@ -488,6 +490,7 @@ impl Default for GitState {
             problem: None,
             missing: false,
             generation: 0,
+            refs_version: 0,
             decorations: HashMap::new(),
             other_marks: tree_marks::OtherMarks::default(),
             ignored_paths: HashSet::new(),
@@ -589,6 +592,7 @@ impl GitState {
         self.status = None;
         self.branches.clear();
         self.tags.clear();
+        self.refs_version += 1;
         self.remotes.clear();
         self.remote_list.clear();
         self.publish_remote = None;
@@ -676,12 +680,21 @@ impl App {
         let slot = Arc::clone(&self.git.scanned);
         let extra = self.extra_folders();
         let added = self.git.edits.added.clone();
+        let has_window = self.window.handle.is_some();
         self.spawn_blocking_then(UserEvent::GitStatus, move || {
-            // 本机的目录已在界面线程上查过它所在的仓库、第一层子目录和手动添加的仓库
-            // （`git_discover`）；远端的目录在这里一并查找。
+            // 窗口模式下，界面线程只查根目录本身（`git_discover`），子目录和手动添加的仓库统一在后台查。
             let mut found = Vec::new();
-            if winc_backend::is_remote(&dir) {
+            if winc_backend::is_remote(&dir) || (has_window && depth == 0) {
                 found = git::find_repositories(&dir);
+                for folder in &extra {
+                    for repo in git::find_repositories(folder) {
+                        if !found.contains(&repo) {
+                            found.push(repo);
+                        }
+                    }
+                }
+            }
+            if !added.is_empty() {
                 let present = git::are_repositories(&added);
                 let present = added.into_iter().zip(present).filter(|(_, ok)| *ok);
                 found.extend(present.map(|(repo, _)| repo));
@@ -747,26 +760,38 @@ impl App {
         if winc_backend::is_remote(dir) {
             return;
         }
-        let mut found = git::find_repositories(dir);
-        // 附加的目录里的仓库排在后面。
-        for folder in self.extra_folders() {
-            for repo in git::find_repositories(&folder) {
+        // 有窗口时界面线程只查打开的目录本身（极少次 `stat`），第一层子目录和手动添加仓库交由
+        // 后台 `git_scan_repositories` 异步扫描，避免大目录（或刚 clone 完的仓库）阻塞渲染线程。
+        let has_window = self.window.handle.is_some();
+        let mut found = Vec::new();
+        for folder in std::iter::once(dir.to_path_buf()).chain(self.extra_folders()) {
+            let repos: Vec<PathBuf> = if has_window {
+                git::find_root(&folder).into_iter().collect()
+            } else {
+                git::find_repositories(&folder)
+            };
+            for repo in repos {
                 if !found.contains(&repo) {
                     found.push(repo);
                 }
             }
         }
-        // 手动添加的仓库排在查找到的之后；之前加入的仓库仍然存在时保留。移除的仓库不列出。
-        let added = self.git.edits.added.iter();
-        let earlier = added.chain(self.git.repositories.iter());
-        let earlier: Vec<PathBuf> = earlier
-            .filter(|repo| !found.contains(repo))
+        // 手动添加的仓库排在查找到的之后（窗口模式下交由后台扫描检查）；之前加入的仓库仍然存在时保留。
+        let added = (!has_window)
+            .then_some(self.git.edits.added.iter())
+            .into_iter()
+            .flatten();
+        let earlier: Vec<PathBuf> = added
+            .chain(self.git.repositories.iter())
+            .filter(|repo| !found.contains(repo) && !self.git_repository_removed(repo))
             .cloned()
             .collect();
-        let present = git::are_repositories(&earlier);
-        for (repo, present) in earlier.into_iter().zip(present) {
-            if present && !found.contains(&repo) {
-                found.push(repo);
+        if !earlier.is_empty() {
+            let present = git::are_repositories(&earlier);
+            for (repo, present) in earlier.into_iter().zip(present) {
+                if present && !found.contains(&repo) {
+                    found.push(repo);
+                }
             }
         }
         found.retain(|repo| !self.git_repository_removed(repo));
@@ -1119,74 +1144,65 @@ impl App {
                     };
                     let branch_changed = prev_head.as_ref() != Some(&status_ok.head);
                     let read_push = read_config || branch_changed;
-                    let branches = scope.spawn(|| git.branches(root, cancel));
-                    let tags = scope.spawn(|| git.tags(root, cancel));
-                    let stashes = scope.spawn(|| git.stashes(root, cancel));
-                    let recent_branches = scope.spawn(|| git.recent_branches(root, cancel));
-                    let worktrees = scope.spawn(|| git.worktrees(root, cancel));
-                    let pushes = read_push.then(|| scope.spawn(|| branch::push_target(git, root)));
-                    let config_jobs = read_config.then(|| {
-                        (
-                            scope.spawn(|| git.remotes(root, cancel)),
-                            scope.spawn(|| git.remote_list(root, cancel)),
-                            scope.spawn(|| git.publish_target(root, None)),
-                            scope.spawn(|| git.pull_rebases(root) == Some(true)),
-                            scope.spawn(|| git.common_dir(root, cancel)),
-                            scope.spawn(|| git.commit_template(root, cancel)),
-                        )
+                    // 收敛为最多 4 路并发工作线程，避免首次打开 Linux 内核等大仓库时瞬间拉起十余个
+                    // `git` 子进程打满磁盘 I/O 与 CPU。
+                    let primary = scope.spawn(|| {
+                        let branches = git.branches(root, cancel).unwrap_or_default();
+                        let worktrees = git.worktrees(root, cancel).ok();
+                        (branches, worktrees)
                     });
-                    let version = read_version.then(|| scope.spawn(|| git.version(root, cancel)));
-                    let history = read_authors.then(|| {
-                        scope.spawn(|| {
-                            let (commits, own) = (commit::AUTHOR_COMMITS, commit::OWN_MESSAGES);
-                            git.recent_history(root, commits, own)
+                    let secondary = scope.spawn(|| {
+                        let stashes = git.stashes(root, cancel).unwrap_or_default();
+                        let recent_branches = git.recent_branches(root, cancel).unwrap_or_default();
+                        let tags = git.tags(root, cancel).unwrap_or_default();
+                        (stashes, recent_branches, tags)
+                    });
+                    let config_worker = (read_push || read_config).then(|| {
+                        scope.spawn(move || {
+                            let push_target = read_push.then(|| branch::push_target(git, root));
+                            let config = read_config.then(|| RepoConfig {
+                                remotes: git.remotes(root, cancel).unwrap_or_default(),
+                                remote_list: git.remote_list(root, cancel).unwrap_or_default(),
+                                publish_remote: git.publish_target(root, None).ok(),
+                                pull_rebase: git.pull_rebases(root) == Some(true),
+                                common_dir: git.common_dir(root, cancel).ok(),
+                                template: git.commit_template(root, cancel),
+                            });
+                            (push_target, config)
                         })
                     });
-                    let config = config_jobs.map(
-                        |(
-                            remotes,
-                            remote_list,
-                            publish_remote,
-                            pull_rebase,
-                            common_dir,
-                            template,
-                        )| {
-                            RepoConfig {
-                                remotes: remotes
-                                    .join()
-                                    .ok()
-                                    .and_then(Result::ok)
-                                    .unwrap_or_default(),
-                                remote_list: remote_list
-                                    .join()
-                                    .ok()
-                                    .and_then(Result::ok)
-                                    .unwrap_or_default(),
-                                publish_remote: publish_remote.join().ok().and_then(Result::ok),
-                                pull_rebase: pull_rebase.join().unwrap_or(false),
-                                common_dir: common_dir.join().ok().and_then(Result::ok),
-                                template: template.join().ok().flatten(),
-                            }
-                        },
-                    );
-                    // 线程中的函数不会 panic；万一发生，该项按读取失败处理。
+                    let meta_worker = (read_version || read_authors).then(|| {
+                        scope.spawn(|| {
+                            let version = read_version.then(|| git.version(root, cancel)).flatten();
+                            let history = read_authors
+                                .then(|| {
+                                    let (commits, own) =
+                                        (commit::AUTHOR_COMMITS, commit::OWN_MESSAGES);
+                                    git.recent_history(root, commits, own).ok()
+                                })
+                                .flatten();
+                            (version, history)
+                        })
+                    });
+                    let (branches, worktrees) = primary.join().unwrap_or_default();
+                    let (stashes, recent_branches, tags) = secondary.join().unwrap_or_default();
+                    let (push_target, config) = config_worker
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or((None, None));
+                    let (version, history) = meta_worker
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or((None, None));
                     let refs = Refs {
-                        branches: branches
-                            .join()
-                            .ok()
-                            .and_then(Result::ok)
-                            .unwrap_or_default(),
-                        tags: tags.join().ok().and_then(Result::ok).unwrap_or_default(),
-                        push_target: pushes.map(|p| p.join().ok().flatten()),
+                        branches,
+                        tags,
+                        push_target,
                         config,
-                        stashes: stashes.join().ok().and_then(Result::ok).unwrap_or_default(),
-                        recent_branches: (recent_branches.join().ok())
-                            .and_then(Result::ok)
-                            .unwrap_or_default(),
-                        worktrees: worktrees.join().ok().and_then(Result::ok),
+                        stashes,
+                        recent_branches,
+                        worktrees,
                         home: winc_editor::wsl::home_dir(root),
-                        version: version.and_then(|v| v.join().ok().flatten()),
-                        history: history.and_then(|h| h.join().ok().and_then(Result::ok)),
+                        version,
+                        history,
                     };
                     (status, Some(refs))
                 }),
@@ -1329,6 +1345,7 @@ impl App {
                         self.git.stashes = refs.stashes;
                         self.git.tags = refs.tags;
                         self.git.recent_branches = refs.recent_branches;
+                        self.git.refs_version += 1;
                         if let Some(push_target) = refs.push_target {
                             self.git.push_target = push_target;
                         }
