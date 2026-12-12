@@ -221,7 +221,6 @@ impl Shell {
             self.find_exact(&name)
         } else {
             self.find(&name)
-                .or_else(|| winc_lsp::bundled_server_path(&name))
         };
         let program = program.ok_or_else(|| {
             Error::new(
@@ -260,9 +259,7 @@ impl Shell {
         };
         let (mut skipped, mut first_failed) = (false, None);
         let found = winc_lsp::auto_servers(language).find_map(|server| {
-            let program = self
-                .find(server.name)
-                .or_else(|| winc_lsp::bundled_server_path(server.name))?;
+            let program = self.find(server.name)?;
             if server.name == winc_lsp::TYPESCRIPT_SERVER
                 && !typescript::tsserver_usable(root, &program)
             {
