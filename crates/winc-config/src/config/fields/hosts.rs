@@ -3,6 +3,16 @@
 
 use super::*;
 
+pub(in crate::config) const FIELDS: &[&str] = &[
+    "lspCommands",
+    "formatCommands",
+    "shell",
+    "env",
+    "serverDir",
+    "forwardPorts",
+];
+pub(in crate::config) const PORT_FIELDS: &[&str] = &["local", "remote"];
+
 /// 把「主机 → 设置」的对象读入 `out`，无法理解的地方记入 `problems`，文案中用 `name` 指代
 /// 这一项。
 ///
@@ -52,14 +62,7 @@ pub(super) fn read_hosts(
                 "forwardPorts" => read.forward_ports = read_forward_ports(value, &item, problems),
                 _ => problems.unknown(
                     field,
-                    [
-                        "lspCommands",
-                        "formatCommands",
-                        "shell",
-                        "env",
-                        "serverDir",
-                        "forwardPorts",
-                    ],
+                    FIELDS.iter().copied(),
                     t!("config-unknown-key", key = item),
                 ),
             }
@@ -135,13 +138,10 @@ fn forward_port(
         });
     };
     let mut valid = true;
-    for key in fields
-        .keys()
-        .filter(|k| !matches!(k.as_str(), "local" | "remote"))
-    {
+    for key in fields.keys().filter(|k| !PORT_FIELDS.contains(&k.as_str())) {
         problems.key(key).unknown(
             key,
-            ["local", "remote"],
+            PORT_FIELDS.iter().copied(),
             t!("config-unknown-key", key = key.as_str()),
         );
         valid = false;

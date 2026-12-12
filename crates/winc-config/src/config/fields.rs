@@ -13,6 +13,8 @@ use super::*;
 pub(super) struct Field {
     /// 键名：节内的键（如 `size`），或顶层的键（如 `theme`）。
     pub(super) key: &'static str,
+    /// 补全时显示的值类型。
+    pub(super) hint: Hint,
     /// 把 `value` 读入 `config`；类型不符、超出范围等问题记入 `problems`，文案中用 `name`（如
     /// `editor.size`）指代这一项。
     pub(super) read: fn(config: &mut Config, value: &Json, name: &str, problems: &mut Problems),
@@ -25,6 +27,7 @@ macro_rules! bool_field {
     ($key:literal, $field:ident) => {
         Field {
             key: $key,
+            hint: Hint::Bool,
             read: |config, value, name, problems| config.$field = read_bool(value, name, problems),
             write: |config| config.$field.map(Json::Bool),
         }
@@ -36,6 +39,7 @@ macro_rules! auto_pair_field {
     ($group:ident) => {
         Field {
             key: AutoPair::$group.keys().0,
+            hint: Hint::Bool,
             read: |config, value, name, problems| {
                 config
                     .auto_pairs
@@ -56,6 +60,7 @@ macro_rules! string_field {
     ($key:literal, $field:ident) => {
         Field {
             key: $key,
+            hint: Hint::String,
             read: |config, value, name, problems| {
                 config.$field = read_string(value, name, problems)
             },
@@ -69,6 +74,7 @@ macro_rules! weight_field {
     ($field:ident) => {
         Field {
             key: "fontWeight",
+            hint: Hint::Number,
             read: |config, value, name, problems| {
                 let label = t!("config-label-font-weight");
                 let range = Config::FONT_WEIGHT_RANGE;
@@ -85,6 +91,7 @@ macro_rules! cursor_style_field {
     ($field:ident) => {
         Field {
             key: "cursorStyle",
+            hint: Hint::String,
             read: |config, value, name, problems| {
                 config.$field = match value.as_str() {
                     Some("line") => Some(CursorStyle::Line),
@@ -113,6 +120,7 @@ macro_rules! path_separator_field {
     ($key:literal, $field:ident) => {
         Field {
             key: $key,
+            hint: Hint::String,
             read: |config, value, name, problems| {
                 config.$field = match value.as_str() {
                     Some("auto") => Some(PathSeparator::Auto),
@@ -172,6 +180,7 @@ pub(super) fn user_only(key: &str) -> bool {
 pub(super) const TOP_LEVEL: &[Field] = &[
     Field {
         key: "theme",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.theme = match value.as_str() {
                 Some("auto") => Some(ThemeChoice::Auto),
@@ -196,6 +205,7 @@ pub(super) const TOP_LEVEL: &[Field] = &[
     string_field!("darkTheme", dark_theme),
     Field {
         key: "language",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.language = value.as_str().and_then(LocaleChoice::from_key);
             if config.language.is_none() {
@@ -213,6 +223,7 @@ const UI: &[Field] = &[
     bool_field!("expandLongNames", ui_expand_long_names),
     Field {
         key: "size",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-font-size");
             config.ui_size = read_number(value, name, Config::UI_SIZE_RANGE, label, problems)
@@ -221,6 +232,7 @@ const UI: &[Field] = &[
     },
     Field {
         key: "zoom",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-zoom");
             config.ui_zoom = read_number(value, name, Config::ZOOM_RANGE, label, problems)
@@ -232,6 +244,7 @@ const UI: &[Field] = &[
     string_field!("backgroundImage", ui_background_image),
     Field {
         key: "backgroundOpacity",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-background-opacity");
             let range = Config::BACKGROUND_OPACITY_RANGE;
@@ -241,6 +254,7 @@ const UI: &[Field] = &[
     },
     Field {
         key: "backgroundFit",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.ui_background_fit = match value.as_str() {
                 Some("fill") => Some(BackgroundFit::Fill),
@@ -266,6 +280,7 @@ const UI: &[Field] = &[
     Field {
         // `titleBarStyle` 在配置中是字符串，读入后只保留是否用系统的标题栏。
         key: "titleBarStyle",
+        hint: Hint::String,
         read: |config, value, name, problems| match value.as_str() {
             Some("custom") => config.ui_native_title_bar = Some(false),
             Some("native") => config.ui_native_title_bar = Some(true),
@@ -293,6 +308,7 @@ const TREE: &[Field] = &[
     path_separator_field!("copyRelativePathSeparator", copy_relative_path_separator),
     Field {
         key: "sortOrder",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.tree_sort_order = match value.as_str() {
                 Some("name") => Some(TreeSortOrder::Name),
@@ -317,6 +333,7 @@ const TREE: &[Field] = &[
 const MARKDOWN: &[Field] = &[
     Field {
         key: "splitPreviewPosition",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.split_preview_position = match value.as_str() {
                 Some("right") => Some(SplitPosition::Right),
@@ -343,6 +360,7 @@ const MARKDOWN: &[Field] = &[
     string_field!("font", markdown_font),
     Field {
         key: "size",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-font-size");
             config.markdown_size =
@@ -364,6 +382,7 @@ const MARKDOWN: &[Field] = &[
     string_field!("imageName", markdown_image_name),
     Field {
         key: "textWidth",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.markdown_text_width = match value.as_str() {
                 Some("standard") => Some(TextWidth::Standard),
@@ -401,6 +420,7 @@ const VIM: &[Field] = &[
     bool_field!("enabled", vim_enabled),
     Field {
         key: "clipboard",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.vim_clipboard = match value.as_str() {
                 Some("register") => Some(VimClipboard::Register),
@@ -426,6 +446,7 @@ const VIM: &[Field] = &[
     bool_field!("smartCase", vim_smart_case),
     Field {
         key: "scrollOff",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-vim-scroll-off");
             let range = Config::VIM_SCROLL_OFF_RANGE;
@@ -449,6 +470,7 @@ const VIM: &[Field] = &[
     Field {
         // 对象的每一项是按键的名字与 `vim` 或 `app`；写法有误的项逐个报告并忽略。
         key: "handleKeys",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             let Some(keys) = value.as_object() else {
                 problems.push(t!("config-vim-handle-keys-invalid", name = name));
@@ -485,6 +507,7 @@ const VIM: &[Field] = &[
     bool_field!("relativeNumber", vim_relative_number),
     Field {
         key: "yankHighlight",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-vim-yank-highlight");
             let range = Config::VIM_YANK_HIGHLIGHT_RANGE;
@@ -507,6 +530,7 @@ const VIM: &[Field] = &[
     },
     Field {
         key: "timeoutLen",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-vim-timeout-len");
             let range = Config::VIM_TIMEOUT_LEN_RANGE;
@@ -525,6 +549,7 @@ const VIM: &[Field] = &[
     },
     Field {
         key: "leader",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.vim_leader = match value.as_str() {
                 Some(key) if !key.is_empty() => Some(key.to_owned()),
@@ -539,6 +564,7 @@ const VIM: &[Field] = &[
     Field {
         // 数组的每一项是一条映射；写法有误的项逐个报告并忽略。
         key: "keys",
+        hint: Hint::Array,
         read: |config, value, name, problems| {
             config.vim_keys.clear();
             let Some(items) = value.as_array() else {
@@ -619,6 +645,7 @@ const VIM: &[Field] = &[
 const TERMINAL: &[Field] = &[
     Field {
         key: "external",
+        hint: Hint::String,
         // 只有空白视为没写，使用系统默认的终端程序，不报告。
         read: |config, value, name, problems| match value.as_str() {
             Some(app) => {
@@ -633,6 +660,7 @@ const TERMINAL: &[Field] = &[
     string_field!("font", terminal_font),
     Field {
         key: "size",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-font-size");
             config.terminal_size =
@@ -654,6 +682,7 @@ const TERMINAL: &[Field] = &[
     bool_field!("copyOnSelect", terminal_copy_on_select),
     Field {
         key: "rightClick",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.terminal_right_click = match value.as_str() {
                 Some("menu") => Some(TerminalRightClick::Menu),
@@ -678,6 +707,7 @@ const TERMINAL: &[Field] = &[
     Field {
         // `position` 在配置里是字符串，读入后只保留是否在右边。
         key: "position",
+        hint: Hint::String,
         read: |config, value, name, problems| match value.as_str() {
             Some("bottom") => config.terminal_right = Some(false),
             Some("right") => config.terminal_right = Some(true),
@@ -690,6 +720,7 @@ const TERMINAL: &[Field] = &[
     },
     Field {
         key: "scrollback",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-lines");
             config.terminal_scrollback =
@@ -700,6 +731,7 @@ const TERMINAL: &[Field] = &[
     },
     Field {
         key: "minimumContrast",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-contrast");
             config.terminal_minimum_contrast =
@@ -709,6 +741,7 @@ const TERMINAL: &[Field] = &[
     },
     Field {
         key: "optionAsMeta",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.option_as_meta = match value.as_str() {
                 Some("left") => Some(OptionAsMeta::Left),
@@ -742,6 +775,7 @@ const GIT: &[Field] = &[
     bool_field!("logAllBranches", git_log_all_branches),
     Field {
         key: "forges",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             read_forges(value, name, &mut config.git_forges, problems)
         },
@@ -762,6 +796,7 @@ const GIT: &[Field] = &[
     bool_field!("generateCommitMessage", git_generate_commit_message),
     Field {
         key: "repositoryScanDepth",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-repository-scan-depth");
             let range = Config::REPOSITORY_SCAN_DEPTH_RANGE;
@@ -786,6 +821,7 @@ const GIT: &[Field] = &[
     string_field!("worktreeRoot", git_worktree_root),
     Field {
         key: "openWorktree",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.git_open_worktree = match value.as_str() {
                 Some("ask") => Some(WorktreeOpen::Ask),
@@ -808,6 +844,7 @@ const GIT: &[Field] = &[
     },
     Field {
         key: "pull",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.git_pull = match value.as_str() {
                 Some("config") => Some(PullMode::Config),
@@ -830,6 +867,7 @@ const GIT: &[Field] = &[
     },
     Field {
         key: "logPlacement",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.git_log_placement = match value.as_str() {
                 Some("panel") => Some(LogPlacement::Panel),
@@ -850,6 +888,7 @@ const GIT: &[Field] = &[
     },
     Field {
         key: "worktreeCopy",
+        hint: Hint::Array,
         read: |config, value, name, problems| {
             let Some(items) = value.as_array() else {
                 problems.push(t!("config-not-array", name = name));
@@ -879,7 +918,7 @@ mod commands;
 mod editor;
 use commands::{commands_json, read_commands, read_server_commands, server_commands_json};
 use editor::EDITOR;
-mod hosts;
+pub(super) mod hosts;
 use hosts::{hosts_json, read_hosts};
 mod network;
 use network::NETWORK;
@@ -922,6 +961,7 @@ const REMOTE: &[Field] = &[
     bool_field!("rememberPasswords", remote_remember_passwords),
     Field {
         key: "localFolders",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             read_local_folders(value, name, &mut config.remote_local_folders, problems)
         },
@@ -935,6 +975,7 @@ const REMOTE: &[Field] = &[
     bool_field!("gitIdentity", remote_git_identity),
     Field {
         key: "hosts",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             read_hosts(value, name, &mut config.remote_hosts, problems)
         },
@@ -1027,6 +1068,7 @@ fn remote_folder_key(key: &str) -> Option<String> {
 const KEYBOARD: &[Field] = &[
     Field {
         key: "keymap",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.keymap = match value.as_str() {
                 Some(key @ ("idea" | "vscode" | "eclipse")) => Some(key.to_owned()),
@@ -1040,6 +1082,7 @@ const KEYBOARD: &[Field] = &[
     },
     Field {
         key: "shortcuts",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             let Some(object) = value.as_object() else {
                 problems.push(t!("config-shortcuts-invalid", name = name));
@@ -1089,6 +1132,7 @@ pub(super) const FILES: &[Field] = &[
     bool_field!("insertFinalNewline", files_insert_final_newline),
     Field {
         key: "exclude",
+        hint: Hint::Array,
         read: |config, value, name, problems| {
             let Some(items) = value.as_array() else {
                 problems.push(t!("config-not-array", name = name));
@@ -1120,6 +1164,7 @@ pub(super) const FORMAT: &[Field] = &[
     bool_field!("onSave", format_on_save),
     Field {
         key: "onSaveExclude",
+        hint: Hint::Array,
         read: |config, value, name, problems| {
             let Some(items) = value.as_array() else {
                 problems.push(t!("config-not-array", name = name));
@@ -1145,6 +1190,7 @@ pub(super) const FORMAT: &[Field] = &[
     },
     Field {
         key: "commands",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             read_commands(value, name, &mut config.format_commands, problems)
         },
@@ -1153,6 +1199,7 @@ pub(super) const FORMAT: &[Field] = &[
     bool_field!("fixOnSave", fix_on_save),
     Field {
         key: "fixCommands",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             read_commands(value, name, &mut config.fix_commands, problems)
         },

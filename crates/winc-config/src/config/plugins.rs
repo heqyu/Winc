@@ -10,6 +10,7 @@ pub fn plugins_dir() -> Option<PathBuf> {
 
 const PLUGIN_ACTIVE: Field = Field {
     key: "active",
+    hint: Hint::Object,
     read: |config, value, name, problems| {
         let Some(items) = value.as_object() else {
             problems.push(t!("config-not-object", name = name));
@@ -35,6 +36,7 @@ const PLUGIN_ACTIVE: Field = Field {
 
 const PLUGIN_SETTINGS: Field = Field {
     key: "settings",
+    hint: Hint::Object,
     read: |config, value, name, problems| {
         let Some(plugins) = value.as_object() else {
             problems.push(t!("config-not-object", name = name));
@@ -65,6 +67,7 @@ const PLUGIN_SETTINGS: Field = Field {
 
 const PLUGIN_DEV: Field = Field {
     key: "dev",
+    hint: Hint::Array,
     read: |config, value, name, problems| {
         let Some(paths) = value.as_array() else {
             problems.push(t!("config-not-array", name = name));
@@ -100,6 +103,7 @@ const PLUGIN_DEV: Field = Field {
 pub(super) const PLUGINS: &[Field] = &[
     Field {
         key: "enabled",
+        hint: Hint::Bool,
         read: |config, value, name, problems| {
             config.plugins_enabled = read_bool(value, name, problems)
         },
@@ -110,6 +114,7 @@ pub(super) const PLUGINS: &[Field] = &[
     PLUGIN_DEV,
     Field {
         key: "checkUpdates",
+        hint: Hint::Bool,
         read: |config, value, name, problems| {
             config.plugins_check_updates = read_bool(value, name, problems)
         },

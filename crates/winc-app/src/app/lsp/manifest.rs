@@ -131,6 +131,13 @@ impl App {
     /// 文档是否按插件清单处理。
     pub(super) fn is_manifest(&self, id: DocumentId) -> bool {
         self.lsp.manifests.docs.contains_key(&id)
+            || self.lsp_enabled()
+                && self
+                    .editor
+                    .document(id)
+                    .and_then(|doc| doc.path.as_deref())
+                    .and_then(|path| self.config_kind(path))
+                    .is_some()
     }
 
     /// 当前文档是否按插件清单处理。
@@ -229,7 +236,16 @@ impl App {
             .filter(|doc| self.is_manifest(doc.id))?;
         let rope = doc.text().rope()?;
         let head = rope.char_to_byte(doc.selection.head);
-        let completion = authoring::complete(&rope.to_string(), head)?;
+        let text = rope.to_string();
+        let completion = if let Some(kind) = doc.path.as_deref().and_then(|p| self.config_kind(p)) {
+            kind.complete(
+                &text,
+                head,
+                winc_lsp::SERVERS.iter().map(|server| server.name),
+            )?
+        } else {
+            authoring::complete(&text, head)?
+        };
         let range = completion.range;
         let range = rope.byte_to_char(range.start)..rope.byte_to_char(range.end);
         Some((range, completion.items))

@@ -165,10 +165,10 @@ pub fn parse_run_configs(path: &Path, source: &str) -> (Vec<RunConfig>, Vec<Conf
     let mut configs: Vec<RunConfig> = Vec::new();
     for (key, value) in root.as_object().into_iter().flatten() {
         let problems = &mut problems.key(key);
-        if key != "configurations" {
+        if key != CONFIGURATIONS {
             problems.unknown(
                 key,
-                ["configurations"],
+                [CONFIGURATIONS],
                 t!("config-run-unsupported-key", key = key.as_str()),
             );
             continue;
@@ -236,6 +236,7 @@ fn config(item: &Json, problems: &mut Problems) -> Option<RunConfig> {
     })
 }
 
+pub(crate) const CONFIGURATIONS: &str = "configurations";
 pub(crate) const FIELDS: &[&str] = &["name", "command", "args", "cwd", "env"];
 pub(crate) const SERVER_FIELDS: &[&str] = &["command", "args", "env"];
 type CommandFields = (String, Vec<String>, Vec<(String, String)>);

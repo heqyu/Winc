@@ -7,6 +7,7 @@ pub(super) const EDITOR: &[Field] = &[
     string_field!("font", editor_font),
     Field {
         key: "size",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-font-size");
             config.editor_size =
@@ -16,6 +17,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     Field {
         key: "lineHeight",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-line-height");
             config.editor_line_height =
@@ -30,6 +32,7 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("httpResponseBeside", http_split_response),
     Field {
         key: "rulers",
+        hint: Hint::Array,
         read: |config, value, name, problems| {
             let Some(items) = value.as_array() else {
                 problems.push(t!("config-not-array", name = name));
@@ -61,6 +64,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     Field {
         key: "tabWidth",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-tab-width");
             config.tab_width = read_number(value, name, Config::TAB_WIDTH_RANGE, label, problems)
@@ -78,6 +82,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     Field {
         key: "maxTabs",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-max-tabs");
             config.max_tabs = read_number(value, name, Config::MAX_TABS_RANGE, label, problems)
@@ -95,6 +100,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     Field {
         key: "autoSave",
+        hint: Hint::String,
         // 早先的版本是开关：`true` 即切换焦点时保存。
         read: |config, value, name, problems| {
             config.auto_save = match (value, value.as_str()) {
@@ -124,6 +130,7 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("restoreFolder", restore_folder),
     Field {
         key: "startupView",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.startup_view = match value {
                 Json::String(view) if view == "startPage" => Some(StartupView::StartPage),
@@ -152,6 +159,7 @@ pub(super) const EDITOR: &[Field] = &[
     string_field!("defaultLanguage", default_language),
     Field {
         key: "extensionLanguages",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             read_extension_languages(value, name, &mut config.extension_languages, problems)
         },
@@ -166,6 +174,7 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("openFilesInNewWindow", open_files_in_new_window),
     Field {
         key: "dropFolder",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.drop_folder = match value.as_str() {
                 Some("ask") => Some(FolderDrop::Ask),
@@ -188,6 +197,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     Field {
         key: "findInFiles",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.find_in_files = match value.as_str() {
                 Some("sidebar") => Some(SearchStyle::Sidebar),
@@ -223,6 +233,7 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("colorDecorators", color_decorators),
     Field {
         key: "bracketPairGuides",
+        hint: Hint::Bool,
         read: |config, value, name, problems| {
             config.bracket_pair_guides = read_bracket_guides(value, name, problems);
         },
@@ -230,6 +241,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     Field {
         key: "bracketPairGuidesHorizontal",
+        hint: Hint::Bool,
         read: |config, value, name, problems| {
             config.bracket_pair_guides_horizontal = read_bracket_guides(value, name, problems);
         },
@@ -243,6 +255,7 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("smoothScrolling", smooth_scrolling),
     Field {
         key: "smoothCaretMovement",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.smooth_caret_movement = value.as_str().and_then(SmoothCaret::from_value);
             if config.smooth_caret_movement.is_none() {
@@ -258,6 +271,7 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("outline", outline),
     Field {
         key: "outlinePosition",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             let found = (OutlinePosition::ALL.into_iter())
                 .find(|position| value.as_str() == Some(position.key()));
@@ -270,6 +284,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     Field {
         key: "renderWhitespace",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.render_whitespace = match value.as_str() {
                 Some("none") => Some(RenderWhitespace::None),

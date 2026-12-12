@@ -5,6 +5,7 @@
 mod auto_pairs;
 mod completion;
 pub use completion::ConfigFile;
+use completion::Hint;
 mod display;
 mod edit;
 mod fields;

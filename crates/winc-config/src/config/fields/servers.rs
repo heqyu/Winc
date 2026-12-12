@@ -11,6 +11,7 @@ pub(super) const LSP: &[Field] = &[
     bool_field!("inlayHints", lsp_inlay_hints),
     Field {
         key: "commands",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             read_server_commands(value, name, &mut config.lsp_commands, problems)
         },
@@ -18,6 +19,7 @@ pub(super) const LSP: &[Field] = &[
     },
     Field {
         key: "servers",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             read_servers(value, name, &mut config.lsp_servers, problems, false)
         },
@@ -27,6 +29,7 @@ pub(super) const LSP: &[Field] = &[
 
 pub(super) const PROJECT_LSP: &[Field] = &[Field {
     key: "servers",
+    hint: Hint::Object,
     read: |config, value, name, problems| {
         read_servers(value, name, &mut config.lsp_servers, problems, true)
     },

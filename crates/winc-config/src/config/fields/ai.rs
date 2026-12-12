@@ -9,6 +9,7 @@ pub(super) const AI: &[Field] = &[
     bool_field!("verifyCertificate", ai_verify_certificate),
     Field {
         key: "protocol",
+        hint: Hint::String,
         read: |config, value, name, problems| {
             config.ai_protocol = (value.as_str())
                 .and_then(|key| AiProtocol::ALL.into_iter().find(|p| p.key() == key));
@@ -22,6 +23,7 @@ pub(super) const AI: &[Field] = &[
     string_field!("reasoningEffort", ai_reasoning_effort),
     Field {
         key: "timeout",
+        hint: Hint::Number,
         read: |config, value, name, problems| {
             let label = t!("config-label-ai-timeout");
             let range = Config::AI_TIMEOUT_RANGE;
@@ -40,6 +42,7 @@ pub(super) const AI: &[Field] = &[
     },
     Field {
         key: "headers",
+        hint: Hint::Object,
         read: |config, value, name, problems| {
             let Some(headers) = value.as_object() else {
                 problems.push(t!("config-not-object", name = name));

@@ -8,7 +8,7 @@ use std::ops::Range;
 use super::issue::Step;
 
 mod check;
-mod complete;
+pub(crate) mod complete;
 mod schema;
 mod targets;
 pub(crate) mod tree;
@@ -176,7 +176,7 @@ impl<'a> Lines<'a> {
 }
 
 /// 把文字转成代码片段中的字面内容。
-fn snippet_literal(text: &str) -> String {
+pub(crate) fn snippet_literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '$' | '}' | '\\') {
