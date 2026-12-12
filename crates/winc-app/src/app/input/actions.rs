@@ -160,8 +160,6 @@ impl App {
                 let all = (self.editor.tabs().iter()).filter(|d| !d.is_pinned());
                 self.close_tabs(all.map(|d| d.id).collect());
             }
-            PinTab => self.toggle_active_pinned(),
-            UnpinTab => self.toggle_active_pinned(),
             ReopenClosed => self.reopen_closed(),
             SplitRight => self.split_editor(Axis::Row),
             SplitDown => self.split_editor(Axis::Column),
@@ -819,13 +817,6 @@ impl App {
     /// 命令当前是否可用：属于某个模块的命令只在模块开着时可用。
     pub(in crate::app) fn action_available(&self, action: Action) -> bool {
         match action {
-            // 固定与取消固定各只在对应的状态下可用，命令面板中只列出适用的那一个。
-            Action::PinTab => {
-                return self.editor.active().is_some_and(|doc| !doc.pinned);
-            }
-            Action::UnpinTab => {
-                return self.editor.active().is_some_and(|doc| doc.pinned);
-            }
             Action::Save | Action::SaveWithoutFormatting | Action::SaveAs
                 if self.editor.active().is_some_and(|doc| doc.terminal) =>
             {

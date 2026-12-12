@@ -236,12 +236,6 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
         }))
         .collect();
     let content = offsets[labels.len()];
-    // 固定的标签排在最前面，不随横向滚动移动：未固定的标签在它们右边剩下的宽度里滚动。
-    let pinned = app.editor.pinned_count();
-    let pinned_width = match pinned {
-        0 => 0.0,
-        _ => offsets[pinned],
-    };
     let overflow = content + BUTTON > area.w;
     // 放不下时最右端显示「⌄」，点击后列出全部标签，使滚出可见范围的标签也能直接切换；
     // 新建按钮位于其左侧。
@@ -255,8 +249,6 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
         ),
         None => area,
     };
-    // 固定区不能超出可见范围；超出时后面的固定标签也被裁掉。
-    let pinned_width = pinned_width.min(view.w).max(0.0);
     // 新建按钮跟着最后一个标签走：关掉一个标签、右边的还在滑回来时，它和最后一个标签一起滑，
     // 不先跳到终点压在还没滑到的标签上；关掉的是最后一个时，跟着它收窄的右边往回走。
     let trailing = {
@@ -282,34 +274,27 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
     tabs.new_tab = new_tab;
     tabs.list = list;
     tabs.content = content;
-    tabs.pinned_width = pinned_width;
-    tabs.pinned_count = pinned;
 
     // 当前标签或可见宽度改变后（右端按钮展开、收起，窗口缩放），将该标签滚动到可见范围内，
     // 并在两侧留出渐隐区域的宽度。刚打开的标签在展开期间逐帧跟随其右边缘，展开完成后才记为
-    // 已滚入，否则只有展开之初的窄条位于可见范围内。固定的标签总在前面，不需要滚动。
+    // 已滚入，否则只有展开之初的窄条位于可见范围内。
     if let Some(active) = app.editor.active {
         let id = app.editor.documents[active].id;
 
-        if active >= pinned && tabs.revealed != Some((id, view.w)) {
+        if tabs.revealed != Some((id, view.w)) {
             let start = offsets[active];
             let end = start + labels[active].width;
             let margin = if overflow { TAB_FADE } else { 0.0 };
-            // 未固定的标签能露出的内容范围：可见区去掉固定区，再加上滚动位置。
-            let first = tabs.scroll + tabs.pinned_width;
-            let last = tabs.scroll + view.w;
 
-            if start - margin < first {
-                tabs.scroll = start - margin - tabs.pinned_width;
-            } else if end + margin > last {
+            if start - margin < tabs.scroll {
+                tabs.scroll = start - margin;
+            } else if end + margin > tabs.scroll + view.w {
                 tabs.scroll = end + margin - view.w;
             }
 
             if grow[active] >= 1.0 {
                 tabs.revealed = Some((id, view.w));
             }
-        } else if active < pinned {
-            tabs.revealed = Some((id, view.w));
         }
     }
 
@@ -323,16 +308,7 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
     // 每帧重新生成命中区域，并复用上一帧的 `hits` 内存。
     let mut hits = std::mem::take(&mut app.hits.tabs);
     hits.clear();
-    // 固定的标签占住左端，未固定的在右边剩余的区域里滚动；两区各自裁剪，滚动的标签不会盖在
-    // 固定标签上。
-    let split = view.x + pinned_width;
-    let pinned_clip = Rect::new(view.x, view.y, pinned_width, view.h);
-    let free_clip = Rect::new(split, view.y, (view.right() - split).max(0.0), view.h);
-    let clip_of = |index: usize| match index < pinned {
-        true => pinned_clip,
-        false => free_clip,
-    };
-    let mut x = view.x;
+    let mut x = view.x - scroll;
     let mut lifted = None;
     // 当前、悬停和拖动中的标签有自己的底色，两侧不绘制竖线；拖动中的标签离开了原位，原位两侧的
     // 竖线也不绘制。
@@ -352,15 +328,8 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
         if opacity <= 0.0 {
             continue;
         }
-        let shift = match ghost.pinned {
-            true => 0.0,
-            false => scroll,
-        };
-        let tab = Rect::new(view.x - shift + ghost.left, top, ghost.width, TAB_HEIGHT);
-        let clip = tab.intersect(match ghost.pinned {
-            true => pinned_clip,
-            false => free_clip,
-        });
+        let tab = Rect::new(view.x - scroll + ghost.left, top, ghost.width, TAB_HEIGHT);
+        let clip = tab.intersect(view);
         frame.with_opacity(opacity, |frame| {
             if ghost.active {
                 let full = Rect::new(tab.x, tab.y, ghost.width, tab.h);
@@ -390,43 +359,36 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
     for (index, (doc, label)) in app.editor.tabs().iter().zip(&labels).enumerate() {
         let slot = x;
         x += label.width + TAB_GAP;
-        // 固定的标签不受横向滚动影响。
-        let shift = match index < pinned {
-            true => 0.0,
-            false => scroll,
-        };
-        let clip = clip_of(index);
 
         // 被拖动的标签跟随鼠标，最后绘制，压在其他标签之上；其他标签刚让位时仍在滑动动画中。
         let left = match dragged {
             Some((id, left)) if id == doc.id => {
-                lifted = Some((index, view.x - shift + left));
+                lifted = Some((index, view.x - scroll + left));
                 continue;
             }
-            _ => slot + app.tab_slide(doc.id) - shift,
+            _ => slot + app.tab_slide(doc.id),
         };
         let tab = Rect::new(left, top, label.width, TAB_HEIGHT);
-        if tab.right() < clip.x || tab.x > clip.right() {
+        if tab.right() < view.x || tab.x > view.right() {
             continue;
         }
 
-        // 竖线跟随右侧标签绘制在其左边的间距正中，让位动画中随标签一起滑动。固定区与其余标签
-        // 之间另画一条通高的分界线。
-        if index > 0 && index != pinned && plain(index) && plain(index - 1) {
+        // 竖线跟随右侧标签绘制在其左边的间距正中，让位动画中随标签一起滑动。
+        if index > 0 && plain(index) && plain(index - 1) {
             let line = Rect::new(
                 left - TAB_GAP / 2.0 - 0.5,
                 top + (TAB_HEIGHT - TAB_DIVIDER) / 2.0,
                 1.0,
                 TAB_DIVIDER,
             );
-            frame.rect_clipped(line, 0.0, p.tab_divider, clip);
+            frame.rect_clipped(line, 0.0, p.tab_divider, view);
         }
 
         // 展开途中按最终宽度排列图标、名字和关闭按钮，裁剪到当前宽度；内容在宽度展开大部分后才
         // 淡入（`reveal`），不显示被裁去大半的名字。
         let g = grow[index];
         if g < 1.0 {
-            let clip = Rect::new(tab.x, clip.y, tab.w, clip.h).intersect(clip);
+            let clip = Rect::new(tab.x, view.y, tab.w, view.h).intersect(view);
             let full = Rect::new(tab.x, tab.y, tab.w / g.max(0.01), tab.h);
             frame.with_opacity(reveal(g), |frame| {
                 let mut hit = draw_tab(app, frame, index, full, label, clip);
@@ -435,35 +397,19 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
             });
             continue;
         }
-        hits.push(draw_tab(app, frame, index, tab, label, clip));
-    }
-
-    // 最后一个固定标签之后的通高分界线。
-    if pinned > 0 && pinned < labels.len() {
-        let line_x = view.x + offsets[pinned] - TAB_GAP / 2.0 - 0.5;
-        if line_x <= view.right() {
-            let line = Rect::new(line_x, top, 1.0, TAB_HEIGHT);
-            frame.rect_clipped(line, 0.0, p.border, view);
-        }
+        hits.push(draw_tab(app, frame, index, tab, label, view));
     }
 
     if let Some((index, left)) = lifted {
         let tab = Rect::new(left, top, labels[index].width, TAB_HEIGHT);
-        hits.push(draw_tab(
-            app,
-            frame,
-            index,
-            tab,
-            &labels[index],
-            clip_of(index),
-        ));
+        hits.push(draw_tab(app, frame, index, tab, &labels[index], view));
     }
 
+    let fade_h = Rect::new(view.x, top, TAB_FADE, TAB_HEIGHT);
+
     // 渐隐的强度随离两端的距离在 `TAB_FADE` 内线性变化，滚到两端附近时不突然出现或消失。
-    // 固定标签不滚动，左侧渐隐从固定区之后开始。
     let left = (scroll / TAB_FADE).min(1.0);
-    if left > 0.0 && pinned < labels.len() && split < view.right() {
-        let fade_h = Rect::new(split, top, TAB_FADE.min(view.right() - split), TAB_HEIGHT);
+    if left > 0.0 {
         frame.with_opacity(left, |frame| fade(frame, fade_h, p.editor_bg, true));
     }
 
@@ -699,22 +645,9 @@ fn draw_tab(
         );
     }
 
-    let control = tab_close(tab);
-    if doc.pinned {
-        // 固定的标签右端始终是图钉，点击取消固定；有未保存的修改时在它左边画圆点。
-        if doc.is_dirty() {
-            let dot = Rect::new(control.x - 4.0, control.y + 5.0, 6.0, 6.0);
-            frame.rect_clipped(dot, 3.0, p.modified_dot, view);
-        }
-        draw_tab_pin(
-            frame,
-            p,
-            control,
-            app.pointer.hover == Hover::Tab(index, true),
-            view,
-        );
-    } else if doc.is_dirty() && !hovered {
-        let dot = Rect::new(control.x + 5.0, control.y + 5.0, 6.0, 6.0);
+    let close = tab_close(tab);
+    if doc.is_dirty() && !hovered {
+        let dot = Rect::new(close.x + 5.0, close.y + 5.0, 6.0, 6.0);
         frame.rect_clipped(dot, 3.0, p.modified_dot, view);
     } else if doc.is_pinned() {
         // 固定的标签在关闭按钮的位置显示图钉，点击取消固定。
@@ -728,7 +661,7 @@ fn draw_tab(
         draw_tab_close(
             frame,
             p,
-            control,
+            close,
             app.pointer.hover == Hover::Tab(index, true),
             view,
         );
@@ -737,7 +670,7 @@ fn draw_tab(
     TabHit {
         index,
         tab,
-        control,
+        close,
         elided: label.elided,
     }
 }
@@ -772,19 +705,10 @@ pub(in crate::view) fn draw_tab_fill(
     }
 }
 
-/// 标签右端按钮（未固定时是关闭，固定时是图钉）的矩形：固定在标签右端，所有标签的按钮位置一致。
+/// 标签的关闭按钮：固定在标签右端，所有标签的关闭按钮位置一致。
 pub(in crate::view) fn tab_close(tab: Rect) -> Rect {
     let y = tab.y + (tab.h - 16.0) / 2.0;
     Rect::new(tab.right() - 6.0 - 16.0, y, 16.0, 16.0)
-}
-
-/// 绘制固定标签右端的图钉按钮；`on` 为真（鼠标在按钮上）时垫一个圆底。点击取消固定。
-fn draw_tab_pin(frame: &mut Frame<'_>, p: &Palette, pin: Rect, on: bool, clip: Rect) {
-    if on {
-        frame.rect_clipped(pin, pin.h / 2.0, p.hover, clip);
-    }
-    let color = if on { p.text } else { p.text_muted };
-    icons::pin(frame, center(pin), color, clip);
 }
 
 /// 绘制关闭按钮；`on` 为真（鼠标在按钮上）时垫一个圆底。

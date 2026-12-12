@@ -48,8 +48,6 @@ impl Action {
             CloseTab => "Close Editor",
             CloseOtherTabs => "Close Other Editors",
             CloseAllTabs => "Close All Editors",
-            PinTab => "Pin Editor",
-            UnpinTab => "Unpin Editor",
             ReopenClosed => "Reopen Closed Editor",
             NextTab => "Open Next Editor",
             PreviousTab => "Open Previous Editor",

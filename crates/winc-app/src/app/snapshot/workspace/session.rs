@@ -88,45 +88,6 @@ fn session_is_saved_on_exit_and_restored_next_time() {
 }
 
 #[test]
-fn pinned_tabs_are_saved_and_restored_first() {
-    let dir = search_folder("session-pinned");
-    let mut app = app_with(&dir.join("src/main.rs"), false);
-    app.open_path(&dir.join("src/config.rs"));
-    app.open_path(&dir.join("Cargo.toml"));
-    // 固定当前标签：它移到最前面，仍是当前标签。
-    app.run_action(crate::keymap::Action::PinTab);
-    assert_eq!(app.editor.active().unwrap().name(), "Cargo.toml");
-    app.save_session();
-    let session = app.state.last_session().cloned().unwrap();
-    assert_eq!(session.pinned, [0]);
-    let names: Vec<String> = session
-        .tabs
-        .iter()
-        .map(|tab| match tab {
-            Tab::File(path) => path.file_name().unwrap().to_string_lossy().into_owned(),
-            Tab::Untitled(name) => name.clone(),
-        })
-        .collect();
-    assert_eq!(names, ["Cargo.toml", "main.rs", "config.rs"]);
-
-    // 下次启动：固定状态和顺序都恢复。
-    let mut editor = Editor::default();
-    assert!(crate::open_session_folder(&mut editor, &session));
-    crate::app::restore_at_launch(&mut editor, Some(&session), None);
-    let reopened: Vec<String> = editor
-        .documents
-        .iter()
-        .map(|d| d.name().into_owned())
-        .collect();
-    assert_eq!(reopened, ["Cargo.toml", "main.rs", "config.rs"]);
-    assert!(editor.documents[0].pinned);
-    assert_eq!(editor.pinned_count(), 1);
-    assert_eq!(editor.active().unwrap().name(), "Cargo.toml");
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn restoring_a_session_whose_active_tab_is_outside_the_front_pane() {
     let dir = sample_folder("session-panes-missing");
     std::fs::create_dir_all(dir.join("src")).unwrap();

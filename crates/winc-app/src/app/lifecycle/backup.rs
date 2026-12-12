@@ -369,14 +369,6 @@ pub(crate) fn restore_prepared(
     for backup in saved {
         put_back(editor, backup);
     }
-    // 固定的标签记在文档上；恢复窗格时各窗格再按它把固定标签排到最前面。
-    for &at in session.iter().flat_map(|session| &session.pinned) {
-        if let Some(Some(id)) = opened.get(at).copied()
-            && let Some(doc) = editor.document_mut(id)
-        {
-            doc.pinned = true;
-        }
-    }
     editor.set_all_locked(session.is_some_and(|session| session.readonly_all));
     for path in session.iter().flat_map(|session| &session.readonly) {
         let at = |doc: &&mut Document| doc.path.as_deref() == Some(path.as_path());

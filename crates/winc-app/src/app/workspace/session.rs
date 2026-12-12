@@ -558,7 +558,6 @@ impl App {
         let tabs = self.session_tabs(false);
         (!tabs.tabs.is_empty()).then(|| Session {
             tabs: tabs.tabs,
-            pinned: tabs.pinned,
             active: tabs.active,
             languages: tabs.languages,
             encodings: tabs.encodings,
@@ -588,9 +587,6 @@ impl App {
             }
             if self.editor.active == Some(i) {
                 out.active = Some(out.tabs.len());
-            }
-            if doc.pinned {
-                out.pinned.push(out.tabs.len());
             }
             out.slots.push((doc.id, out.tabs.len()));
             out.tabs.push(tab);
@@ -627,7 +623,6 @@ impl App {
 
         let SessionTabs {
             tabs,
-            pinned,
             active,
             slots,
             languages,
@@ -684,7 +679,6 @@ impl App {
             state.set_session(Session {
                 folder,
                 tabs,
-                pinned,
                 active,
                 bookmarks,
                 outline,
@@ -966,8 +960,6 @@ pub(in crate::app) type PreparedTabs = Arc<Mutex<Vec<(PathBuf, Option<Session>, 
 #[derive(Default)]
 struct SessionTabs {
     tabs: Vec<winc_config::Tab>,
-    /// 固定的标签在 `tabs` 中的位置。
-    pinned: Vec<usize>,
     active: Option<usize>,
     /// 各文档对应 `tabs` 中的位置。
     slots: Vec<(DocumentId, usize)>,

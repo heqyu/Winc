@@ -1032,12 +1032,6 @@ impl App {
                 }
             }
             MenuCommand::Close => self.close_tab(index),
-            MenuCommand::Pin => {
-                self.set_tab_pinned(index, true);
-            }
-            MenuCommand::Unpin => {
-                self.set_tab_pinned(index, false);
-            }
             MenuCommand::MoveToNewWindow => self.move_tabs_to_new_window(&[id]),
             MenuCommand::SplitRight | MenuCommand::SplitDown => {
                 self.activate_tab(index);
