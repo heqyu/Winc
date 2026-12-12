@@ -8,6 +8,7 @@ const SAVED_FILE: TabFileActions = TabFileActions {
     opened: true,
     copy: true,
     relative: true,
+    rename: true,
     reveal: true,
 };
 

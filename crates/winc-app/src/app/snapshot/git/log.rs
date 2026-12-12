@@ -232,15 +232,18 @@ fn an_open_log_follows_new_commits_and_moved_remote_branches() {
         log.commits.first().cloned().unwrap()
     };
 
-    // 新打开的日志只显示当前分支：仅在 `dev` 上领先的提交不在列表中，最上方是 `main` 上最新的
-    // 提交。
+    // 默认设置下新打开的日志展示全部分支，并自动定位到当前分支的 `HEAD`。
     let log = app.editor.active().unwrap().log.as_deref().unwrap();
-    assert_eq!(log.query.branches, ["main"]);
-    assert_eq!(first(&app).subject, "启动日志写到文件里");
+    assert!(log.query.branches.is_empty());
     assert!(
         log.commits
             .iter()
-            .all(|c| c.subject != "配置：加入调试开关")
+            .any(|c| c.subject == "配置：加入调试开关")
+    );
+    let head_oid = app.git.status.as_ref().and_then(|s| s.oid.clone());
+    assert_eq!(
+        log.details.as_ref().map(|d| d.oid.as_str()),
+        head_oid.as_deref()
     );
 
     // 提交后无需手动刷新，新提交出现在最上方。
@@ -255,6 +258,19 @@ fn an_open_log_follows_new_commits_and_moved_remote_branches() {
     paint(&mut app);
     let remote = Ref::Remote("origin/main".into());
     assert!(first(&app).refs.contains(&remote), "{:?}", first(&app).refs);
+
+    // 关闭「默认展示全部分支」设置后，新打开的日志仅展示当前分支。
+    app.run_action(Action::CloseTab);
+    app.config.git_log_all_branches = Some(false);
+    app.run_action(Action::GitShowLog);
+    paint(&mut app);
+    let log = app.editor.active().unwrap().log.as_deref().unwrap();
+    assert_eq!(log.query.branches, ["main"]);
+    assert!(
+        log.commits
+            .iter()
+            .all(|c| c.subject != "配置：加入调试开关")
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

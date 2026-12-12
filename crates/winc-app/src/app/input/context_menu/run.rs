@@ -713,6 +713,23 @@ impl App {
                 MenuCommand::RunEdit => self.edit_run_configs(),
                 _ => {}
             },
+            MenuTarget::SearchHistory(global) => match command {
+                MenuCommand::PickSearchHistory(i) => self.pick_search_history(global, i),
+                MenuCommand::ClearSearchHistory => self.clear_search_history(),
+                _ => {}
+            },
+            MenuTarget::NewTabContext => match command {
+                MenuCommand::NewUntitled => self.new_file(),
+                MenuCommand::OpenFile => self.pick(crate::app::Pick::Open),
+                MenuCommand::OpenFolder => self.choose_folder_to_open(),
+                MenuCommand::NewEditorTerminal => self.new_editor_terminal(None),
+                MenuCommand::OpenRecentFile(i) => {
+                    if let Some(path) = self.state.recent_files.get(i).cloned() {
+                        self.open_path(&path);
+                    }
+                }
+                _ => {}
+            },
             MenuTarget::NewTab => match command {
                 MenuCommand::NewUntitled => self.new_file(),
                 MenuCommand::NewEditorTerminal => self.new_editor_terminal(None),
@@ -994,11 +1011,7 @@ impl App {
         match command {
             MenuCommand::Save => self.save_tab(id, false),
             MenuCommand::SaveAs => self.pick(Pick::SaveAs(id)),
-            MenuCommand::Rename => {
-                if let Some(path) = path {
-                    self.ask_rename_file(path);
-                }
-            }
+            MenuCommand::Rename => self.open_tab_rename(id),
             MenuCommand::CompareWithActive => self.compare_with_active(id),
             MenuCommand::CompareWithTab(i) => self.compare_with_tab(i, id),
             MenuCommand::FileHistory => {

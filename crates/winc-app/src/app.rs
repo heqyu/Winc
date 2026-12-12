@@ -576,6 +576,8 @@ pub enum Focus {
     Dialog,
     /// 插件运行时输入对话框。
     PluginInput,
+    /// 文件标签页上的内联重命名输入框。
+    TabRename,
 }
 
 impl Focus {

@@ -93,6 +93,12 @@ pub struct TabBar {
     pub save_into: Option<std::path::PathBuf>,
     /// 正在滑动的标签。
     pub slides: Vec<TabSlide>,
+    /// 正在标签栏中内联重命名的文件标签（文档编号，输入框）。
+    pub rename: Option<(DocumentId, crate::field::TextField)>,
+    /// 内联重命名输入框上一帧的绘制矩形，供鼠标命中测试使用。
+    pub rename_rect: Option<Rect>,
+    /// 按在当前激活文件标签上等待松开时触发重命名的文档编号（发生拖动时清除）。
+    pub rename_pending: Option<DocumentId>,
     /// 刚关掉、正在原地淡出的标签（右边的标签同时滑过来补上它的位置）。
     pub closing: Vec<TabGhost>,
     /// 上一帧有哪些标签（`None`：还没画过）：多出来的一个是刚打开的，从零宽过渡到原宽并淡入。
@@ -587,6 +593,126 @@ impl App {
         }
     }
 
+    /// 文档 `doc` 是否支持在标签页中内联重命名（普通磁盘文件或未命名文本标签）。
+    pub(crate) fn can_rename_tab(doc: &winc_editor::Document) -> bool {
+        !doc.terminal
+            && doc.diff.is_none()
+            && doc.log.is_none()
+            && doc.unwritable_reason().is_none()
+    }
+
+    /// 在标签栏对文档 `id` 进入内联重命名模式，默认选中不含扩展名的文件名主体。
+    pub(crate) fn open_tab_rename(&mut self, id: DocumentId) {
+        self.finish_tab_rename(true);
+        let Some(doc) = self.editor.document(id) else {
+            return;
+        };
+        if !Self::can_rename_tab(doc) {
+            return;
+        }
+        let name = doc
+            .path
+            .as_deref()
+            .map(|p| winc_editor::segment_name(p).into_owned())
+            .or_else(|| doc.title.clone())
+            .unwrap_or_else(|| doc.name().into_owned());
+        let mut field = crate::field::TextField::default();
+        field.set_text(&name);
+        let stem = match name.rfind('.') {
+            Some(dot) if dot > 0 => dot,
+            _ => name.len(),
+        };
+        field.set_caret(0, false);
+        field.set_caret(stem, true);
+        self.tabs.rename = Some((id, field));
+        self.tabs.rename_pending = None;
+        self.tabs.drag = None;
+        self.ime.field_preedit.clear();
+        self.set_focus(Focus::TabRename);
+        self.request_redraw();
+    }
+
+    /// 结束文件标签页内联重命名：`keep` 为真时确认改名（磁盘文件同步改名并保留未保存内容，
+    /// 未命名标签更新建议标题），否则取消。
+    pub(crate) fn finish_tab_rename(&mut self, keep: bool) {
+        let Some((id, field)) = self.tabs.rename.take() else {
+            return;
+        };
+        self.tabs.rename_rect = None;
+        if self.focus == Focus::TabRename {
+            self.set_focus(Focus::Editor);
+        }
+        self.ime.field_preedit.clear();
+        if !keep {
+            self.request_redraw();
+            return;
+        }
+        let name = field.text().trim().to_owned();
+        let Some(doc) = self.editor.document(id) else {
+            self.request_redraw();
+            return;
+        };
+        if name.is_empty() {
+            self.request_redraw();
+            return;
+        }
+        if let Some(path) = doc.path.clone() {
+            let current = winc_editor::segment_name(&path);
+            if name == current.as_ref() {
+                self.request_redraw();
+                return;
+            }
+            if !winc_backend::is_remote(&path) {
+                self.wait_for_saves();
+            }
+            let Some(root) = self
+                .folder_root(&path)
+                .filter(|root| path.starts_with(root))
+                .or_else(|| path.parent().map(Path::to_path_buf))
+            else {
+                self.request_redraw();
+                return;
+            };
+            let from = path.clone();
+            let rename = move || winc_editor::rename_at(&root, &from, &name);
+            self.file_work(&path.clone(), rename, move |app, renamed| {
+                match renamed {
+                    Ok(target) => app.renamed_on_disk(&path, &target),
+                    Err(e) => app.flash(e.to_string()),
+                }
+                app.relayout();
+                app.request_redraw();
+            });
+        } else {
+            if name == "." || name == ".." || name.contains(['/', '\\']) {
+                self.flash(t!("workspace-tree-invalid-name"));
+                self.request_redraw();
+                return;
+            }
+            if let Some(doc) = self.editor.document_mut(id) {
+                doc.title = Some(name);
+            }
+            self.update_window_title();
+            self.relayout();
+            self.request_redraw();
+        }
+    }
+
+    /// 文件标签页内联重命名输入框中的按键处理。
+    pub(in crate::app) fn on_key_tab_rename(
+        &mut self,
+        event: &winit::event::KeyEvent,
+        base: &str,
+        cmd: bool,
+    ) {
+        use winit::keyboard::{Key, NamedKey};
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => self.finish_tab_rename(false),
+            Key::Named(NamedKey::Enter) => self.finish_tab_rename(true),
+            _ => self.on_key_field(event, base, cmd),
+        }
+    }
+
     /// 点击标签栏的「+」：编辑区有终端时在按钮下方弹出新建文件、新建终端的菜单，否则直接新建
     /// 文件。
     pub(in crate::app) fn press_new_tab(&mut self) {
@@ -617,6 +743,7 @@ impl App {
             return;
         }
         self.finish_terminal_rename(true);
+        self.finish_tab_rename(true);
         self.leave_editor_terminal();
         let index = self.editor.bring(index);
 

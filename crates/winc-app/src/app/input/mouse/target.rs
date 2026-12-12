@@ -638,6 +638,9 @@ impl App {
                 self.terminal.active,
             ));
         }
+        if self.field_at(x, y) == Some(Focus::TabRename) {
+            return Target::Prompt;
+        }
         if let Some((index, on_close)) = self.tab_at(x, y) {
             return Target::Tab(index, on_close);
         }
