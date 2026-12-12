@@ -9,6 +9,7 @@ mod commands;
 mod completion;
 mod configured;
 mod edits;
+mod failure;
 mod features;
 pub(crate) mod hover;
 mod hub;
@@ -203,9 +204,8 @@ pub(crate) struct Manager {
     elsewhere: std::collections::HashSet<DocumentId>,
     /// 上一次为它查找服务器的活动文档。
     active: Option<DocumentId>,
-    /// 自动选择的服务器启动失败、正在改选后面候选的文档：失败的程序名和原因，新的查找结果到达时
-    /// 一并提示。
-    fell_back: HashMap<DocumentId, (String, String)>,
+    /// 正在改选服务器的文档。仅由一个窗口的一次查找报告失败。
+    fell_back: HashMap<DocumentId, Option<u64>>,
     /// 打开问题菜单时固定的条目。
     problems: Vec<commands::Problem>,
     /// 超过菜单上限而未列出的诊断条数。
@@ -471,23 +471,32 @@ impl App {
             return;
         }
         let epoch = probe.epoch;
-        let missing = probe.missing.clone();
-        let chosen = probe
-            .keys()
-            .next()
-            .map(|key| (key.name(), key.program.clone()));
-        let startup = self.install_lsp_probe(probe);
-        // 改选了别的候选时说明原来的为什么不能用；没有别的候选（选中的仍是失败过的）时仍显示
-        // 原来的失败状态。
-        if let (Some((from, reason)), Some((to, program))) = (fell_back, chosen)
-            && !self.lsp_hub().borrow().failed_programs().contains(&program)
-        {
-            let (from, reason, to) = (from.as_str(), reason.as_str(), to.as_str());
-            self.notify(
-                crate::app::NoticeKind::Warning,
-                t!("lsp-fell-back", from = from, reason = reason, to = to),
-            );
+        let (start, missing) = (probe.start, probe.missing.clone());
+        if let Some(Some(wake)) = fell_back {
+            self.lsp_failure(wake, probe.keys().next());
         }
+        if !start
+            && fell_back.is_none()
+            && missing.is_none()
+            && !self
+                .state
+                .lsp_ignored
+                .iter()
+                .any(|root| probe.path.starts_with(root))
+        {
+            for found in &probe.servers {
+                if let Err(error) = &found.server
+                    && !self.lsp.probes.values().any(|p| {
+                        p.servers
+                            .iter()
+                            .any(|f| f.server.as_ref().err() == Some(error))
+                    })
+                {
+                    self.notify(crate::app::NoticeKind::Warning, error.clone());
+                }
+            }
+        }
+        let startup = self.install_lsp_probe(probe);
         // 打开文件时自动查找的服务器对每个程序只提示一次，用户要求启动时每次都提示。
         match (missing, startup) {
             (_, Startup::Silent) => {}
@@ -544,10 +553,9 @@ impl App {
         }
     }
 
-    /// 自动选择的服务器 `key` 没来得及就绪就退出了（原因为 `reason`）：用它的文档重新查找，改选
-    /// 后面的候选（见 `Shell::lsp_command_skipping`）。配置了命令的语言不改选；新的候选仍先问
-    /// 用户是否启用。
-    fn fall_back_lsp(&mut self, key: &ServerKey, reason: &str) {
+    /// 自动选择的服务器启动失败时重新查找，配置了命令的语言不改选。
+    /// 只有负责提示的窗口传入本次失败的标识。
+    fn fall_back_lsp(&mut self, key: &ServerKey, mut notice: Option<u64>) {
         let ids: Vec<_> = (self.lsp.probes.iter())
             .filter(|(_, probe)| {
                 self.lsp.navigation_origin(probe.id).is_none()
@@ -558,10 +566,14 @@ impl App {
             .collect();
         for id in ids {
             self.lsp.probes.remove(&id);
-            self.lsp
-                .fell_back
-                .insert(id, (key.name(), reason.to_owned()));
+            self.lsp.fell_back.insert(id, notice.take());
             self.probe_lsp(id, false);
+            if !self.lsp.pending.contains_key(&id) {
+                notice = self.lsp.fell_back.remove(&id).flatten();
+            }
+        }
+        if let Some(wake) = notice {
+            self.lsp_failure(wake, None);
         }
     }
 
@@ -603,11 +615,8 @@ impl App {
                 settings: configured::settings_of(&self.config.lsp_servers, key),
             };
             let result = (self.lsp_hub().borrow_mut()).start(key, self.lsp_owner(), launch);
-            if let Err(error) = result {
-                self.notify(
-                    crate::app::NoticeKind::Error,
-                    t!("lsp-start-failed", error = error.as_str()),
-                );
+            if let Err(wake) = result {
+                self.lsp_failure(wake, None)
             }
         }
         self.lsp_documents_changed();
@@ -1021,6 +1030,7 @@ impl App {
         let mut shows = Vec::new();
         let mut detached = Vec::new();
         let mut failed = Vec::new();
+        let mut notices = Vec::new();
         let mut exited = false;
         let visible: Vec<_> = self
             .editor
@@ -1040,9 +1050,10 @@ impl App {
                     exited = true;
                     redraw |= active.is_some_and(|id| self.lsp.uses(id, &key));
                     self.lsp.server_stopped(&key, restart);
-                    let reason = (hub.borrow().get(&key)).and_then(|s| s.failed_start.clone());
-                    if let Some(reason) = reason {
-                        failed.push((key.clone(), reason));
+                    if let Some(server) = hub.borrow().get(&key)
+                        && server.failed_start.is_some()
+                    {
+                        failed.push((key.clone(), server.wake));
                     }
                     let Some(session) = self.lsp.sessions.remove(&key) else {
                         continue;
@@ -1114,17 +1125,21 @@ impl App {
                     self.refresh_lsp_inlays(&docs);
                 }
                 Delivery::DiagnosticRefresh(key) => self.refresh_lsp_pulls(&key),
-                Delivery::Failed(error) => self.notify(
-                    crate::app::NoticeKind::Error,
-                    t!("lsp-start-failed", error = error.as_str()),
-                ),
+                Delivery::Failed(wake) => notices.push(wake),
             }
         }
         for id in detached {
             self.forget_lsp_features(id);
         }
-        for (key, reason) in failed {
-            self.fall_back_lsp(&key, &reason);
+        for (key, wake) in failed {
+            let notice = notices
+                .iter()
+                .position(|&w| w == wake)
+                .map(|i| notices.swap_remove(i));
+            self.fall_back_lsp(&key, notice);
+        }
+        for wake in notices {
+            self.lsp_failure(wake, None);
         }
         if exited {
             self.close_lsp_problems();

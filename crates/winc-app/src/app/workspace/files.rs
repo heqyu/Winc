@@ -316,7 +316,7 @@ impl App {
             return;
         }
 
-        self.open_file_tab(path, preview, new, opened);
+        self.open_file_tab(path, preview, new, opened, lsp_source);
     }
 
     /// 打开已知是文件的路径，无须再查询它是否为目录。
@@ -326,6 +326,7 @@ impl App {
         preview: bool,
         new: bool,
         opened: Option<winc_editor::Opened>,
+        lsp_source: Option<LspSource>,
     ) {
         let replace = self.preview_index();
         if replace.is_none()

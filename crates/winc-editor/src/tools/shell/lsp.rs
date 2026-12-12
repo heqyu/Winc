@@ -223,10 +223,14 @@ impl Shell {
             self.find(&name)
         };
         let program = program.ok_or_else(|| {
-            Error::new(
-                ErrorKind::NotFound,
-                t!("lsp-command-not-found", command = name.as_str()),
-            )
+            if path.is_absolute() {
+                Error::new(
+                    ErrorKind::NotFound,
+                    t!("lsp-command-not-found", command = name.as_str()),
+                )
+            } else {
+                LspPlace::Local.missing(&name)
+            }
         })?;
         Ok(Resolved {
             program,
@@ -282,7 +286,14 @@ impl Shell {
             .filter(|native| !failed.contains(&native.program));
         native.or(first_failed).ok_or_else(|| match skipped {
             true => Error::new(ErrorKind::Unsupported, t!("lsp-typescript-no-tsserver")),
-            false => Error::new(ErrorKind::NotFound, t!("lsp-missing")),
+            false => {
+                let servers = winc_lsp::servers_for(language)
+                    .filter(|s| s.auto || s.name == winc_lsp::TYPESCRIPT_NATIVE)
+                    .map(|s| s.name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                LspPlace::Local.missing(&servers)
+            }
         })
     }
 

@@ -105,7 +105,7 @@ fn lsp_commands_use_formatter_environment_and_override_arguments() {
             .lsp_command("lua", &root, None)
             .unwrap_err()
             .to_string(),
-        winc_i18n::t!("lsp-missing")
+        winc_i18n::t!("lsp-missing-local", servers = "lua-language-server")
     );
     std::fs::remove_dir_all(root).unwrap();
 }

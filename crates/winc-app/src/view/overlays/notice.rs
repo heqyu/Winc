@@ -32,7 +32,10 @@ pub(super) fn draw_notice(
     let room = (area.w - 2.0 * NOTICE_MARGIN - 20.0 - pad - button_w - close_w).max(0.0);
     let message = ellipsize(frame, &notice.text, size, room);
     let detail = notice.detail.as_deref().unwrap_or_default();
-    let wrap = matches!(notice.action, Some(NoticeAction::OpenConfig(..)));
+    let wrap = matches!(
+        notice.action,
+        Some(NoticeAction::OpenConfig(..) | NoticeAction::LspFailure(_))
+    );
     let rows = wrap
         .then(|| notice.wrapped_rows(room, small, |text| detail_rows(frame, text, small, room)));
     let lines = rows
