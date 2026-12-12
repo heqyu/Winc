@@ -19,13 +19,14 @@ use winc_i18n::t;
 use winc_syntax::{Language, Token};
 
 use super::*;
+use crate::app::lsp::LspSource;
 use crate::layout::SidebarView;
 
 /// 协议位置及其来源，打开目标文档后按约定的编码换算为字符偏移。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ProtocolRange {
-    /// 提供位置的服务器唤醒标识。
-    pub wake: u64,
+    /// 提供位置的服务器，保留到此结果被选用。
+    pub(crate) source: Option<LspSource>,
     /// 服务器协商的位置编码。
     pub encoding: winc_lsp::PositionEncoding,
     /// 目标文档中的选区。
@@ -758,12 +759,12 @@ impl App {
             }
         }
         if let Some(ProtocolRange {
-            wake,
+            source,
             encoding,
             range,
-        }) = place.protocol_range
+        }) = place.protocol_range.clone()
         {
-            self.open_lsp_path_then(&place.path, Some(wake), move |app| {
+            self.open_lsp_path_then(&place.path, source, move |app| {
                 let Some(rope) = app.editor.active().and_then(|doc| doc.text().rope()) else {
                     return;
                 };

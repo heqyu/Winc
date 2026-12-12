@@ -172,9 +172,10 @@ impl App {
             }
             return;
         }
+        let source = self.lsp_source(wake);
         let items: Vec<_> = locations
             .into_iter()
-            .filter_map(|location| self.lsp_place(location, wake, encoding, &name))
+            .filter_map(|location| self.lsp_place(location, source.clone(), encoding, &name))
             .collect();
         match (goal, items.as_slice()) {
             (Goal::Definition, []) => return self.text_definition(),
@@ -258,7 +259,10 @@ impl App {
         if kind == PlacesKind::Usages {
             let from = self.editor.active().and_then(|doc| doc.path.clone());
             let key = |p: &Place| {
-                let range = p.protocol_range.map(|location| location.range.start);
+                let range = p
+                    .protocol_range
+                    .as_ref()
+                    .map(|location| location.range.start);
                 (
                     Some(&p.path) != from.as_ref(),
                     p.relative.clone(),
@@ -302,13 +306,13 @@ impl App {
     pub(super) fn lsp_place(
         &self,
         location: winc_lsp::Location,
-        wake: u64,
+        source: Option<LspSource>,
         encoding: winc_lsp::PositionEncoding,
         name: &str,
     ) -> Option<Place> {
         let path = self.lsp_uri_path(&location.uri)?;
         let target = ProtocolRange {
-            wake,
+            source,
             encoding,
             range: location.selection,
         };
@@ -359,14 +363,18 @@ fn read_previews(items: Vec<Place>) -> Vec<Place> {
     items
         .into_iter()
         .map(|place| {
-            let Some(target) = place.protocol_range.filter(|_| place.col.is_none()) else {
+            let Some(target) = place
+                .protocol_range
+                .as_ref()
+                .filter(|_| place.col.is_none())
+            else {
                 return place;
             };
             let text = texts
                 .entry(place.path.clone())
                 .or_insert_with(|| read_text(&place.path));
             text.as_ref()
-                .and_then(|text| place_in(&place.path, &place.relative, text, target))
+                .and_then(|text| place_in(&place.path, &place.relative, text, target.clone()))
                 .unwrap_or(place)
         })
         .collect()

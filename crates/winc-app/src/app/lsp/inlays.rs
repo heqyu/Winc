@@ -185,7 +185,9 @@ impl App {
             let Some(encoding) = self.inlay_encoding(inlay.server) else {
                 return true;
             };
-            if let Some(place) = self.lsp_place(location, inlay.server, encoding, &name) {
+            if let Some(place) =
+                self.lsp_place(location, self.lsp_source(inlay.server), encoding, &name)
+            {
                 self.open_place(&place, &name);
             }
             return true;

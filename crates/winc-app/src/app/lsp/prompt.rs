@@ -112,7 +112,7 @@ impl App {
             if let Some(key) = found.selected() {
                 asked.remove(&key.record());
             }
-            if found.borrowed()
+            if found.guarded()
                 && let Ok(own) = &found.server
             {
                 asked.remove(&own.record());
@@ -121,7 +121,7 @@ impl App {
         drop(asked);
         self.lsp.probes.clear();
         self.lsp.pending.clear();
-        self.lsp.pending_origins.clear();
+        self.lsp.project_starts.clear();
         self.lsp.requested = None;
         self.link.shared.lsp.borrow_mut().forget_exited();
         self.request_redraw();
@@ -282,11 +282,9 @@ impl App {
     ///
     /// 服务器由各窗口共用，其他窗口同样停止使用。之后查找到该服务器时重新给出启用提示。
     pub(super) fn revoke_lsp(&mut self, id: DocumentId) {
-        let records: Vec<String> = self
-            .lsp_keys(id)
-            .into_iter()
-            .map(ServerKey::record)
-            .collect();
+        let keys = self.lsp_keys(id);
+        let roots: std::collections::HashSet<_> = keys.iter().map(|key| key.root.clone()).collect();
+        let records: Vec<String> = keys.into_iter().map(ServerKey::record).collect();
         let mut asked = self.link.shared.lsp_asked.borrow_mut();
         for record in &records {
             asked.remove(record);
@@ -303,8 +301,10 @@ impl App {
         for key in &used {
             self.lsp_hub().borrow_mut().revoke(key, self.lsp_owner());
         }
-        let root = self.lsp.own_keys(id).next().map(|key| key.root.clone());
-        let detached = root.is_some_and(|root| self.lsp.disable_project(&root));
+        let mut detached = false;
+        for root in roots {
+            detached |= self.disable_lsp_project(&root);
+        }
         if detached && !self.lsp_hub().borrow().has_mail(self.lsp_owner()) {
             self.sync_lsp_documents();
         } else if !used.is_empty() {
@@ -316,7 +316,7 @@ impl App {
     /// 写入本项目不再询问的选择。
     pub(super) fn silence_lsp(&mut self, key: ServerKey) {
         let root = key.root;
-        self.lsp.disable_project(&root);
+        self.disable_lsp_project(&root);
         self.close_lsp_offers(|offered| offered.root == root);
         self.update_state(move |state| {
             if !state.lsp_ignored.contains(&root) {

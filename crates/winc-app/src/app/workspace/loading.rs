@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use winc_editor::{LoadedFile, ReadProgress};
 
 use super::*;
+use crate::app::lsp::LspSource;
 use crate::app::tickets::Tickets;
 
 /// 当前标签正在读取时，最多保留上一帧不绘制多久。
@@ -261,21 +262,21 @@ impl App {
     pub(in crate::app) fn open_lsp_path_then(
         &mut self,
         path: &Path,
-        wake: Option<u64>,
+        source: Option<LspSource>,
         then: impl FnOnce(&mut App) + 'static,
     ) {
-        self.open_then(path, false, wake, then);
+        self.open_then(path, false, source, then);
     }
 
     fn open_then(
         &mut self,
         path: &Path,
         preview: bool,
-        wake: Option<u64>,
+        source: Option<LspSource>,
         then: impl FnOnce(&mut App) + 'static,
     ) {
         let from = self.editor.active().map(|d| d.id);
-        self.open_file(path, preview, false, None, wake);
+        self.open_file(path, preview, false, None, source);
         let switched = self.editor.active().map(|d| d.id) != from;
         self.when_loaded(move |app| {
             then(app);

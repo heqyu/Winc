@@ -39,7 +39,8 @@ use winc_lsp::{Capabilities, Client, Diagnostics, ProgressToken, ProgressValue, 
 
 use super::plugins::requires::{Need, missing_text, server_missing};
 use super::{App, UserEvent};
-use association::{PendingOrigin, Reuse, Startup};
+pub(crate) use association::LspSource;
+use association::{NavigationOrigin, Reuse, Startup};
 pub(crate) use completion::{CompletionRow, symbol_kind};
 pub(crate) use hub::Hub;
 use hub::{Delivery, Owner, Server};
@@ -90,10 +91,10 @@ pub struct Probe {
     configured: Option<Vec<String>>,
     plugin: bool,
     platform: Option<winc_config::plugin::Platform>,
-    /// 手动启动请求发出时的项目停用序号。
-    start: Option<u64>,
-    /// 此文档最近一次受项目停用影响的序号。
-    revoked: u64,
+    /// 查找发出时的项目操作序号。晚到的结果不得覆盖其后作出的停用决定。
+    epoch: u64,
+    /// 是否为用户明确要求启动而查找。
+    start: bool,
     /// 文件通过根目录外的导航结果打开，复用上级目录的服务器时须核对主机。
     navigated: bool,
     /// 各条命令的查找结果按配置顺序排列，Vue 的配套服务器追加在末尾。
@@ -192,10 +193,10 @@ pub(crate) struct Manager {
     last_group: u64,
     /// 各文档最近一次查找的结果。
     probes: HashMap<DocumentId, Probe>,
-    /// 尚无查找结果的导航目标及其来源。
-    pending_origins: HashMap<DocumentId, PendingOrigin>,
-    /// 本窗口最近一次停用项目的序号。
-    revocation: u64,
+    /// 从服务器导航打开的文档及其关联决定，不随查找结果失效。
+    origins: HashMap<DocumentId, NavigationOrigin>,
+    /// 本窗口手动选用的项目服务器；查找还未完成的导航文档稍后按同一选择接入。
+    project_starts: HashMap<ServerKey, u64>,
     /// 正在查找的文档身份，避免重复提交后台任务。
     pending: HashMap<DocumentId, (PathBuf, &'static str)>,
     /// 同一文件已由另一个窗口向服务器打开、因而未关联的文档。每次同步文档时重建。
@@ -278,11 +279,7 @@ impl App {
         if !self.lsp_enabled() {
             return;
         }
-        let doc = self.editor.document(id);
-        let Some(doc) = doc.filter(|doc| doc.supports_lsp()) else {
-            if !self.lsp.pending_origins.is_empty() && !doc.is_some_and(Document::is_pending) {
-                self.lsp.pending_origins.remove(&id);
-            }
+        let Some(doc) = self.editor.document(id).filter(|doc| doc.supports_lsp()) else {
             return;
         };
         let language = doc.highlighter.language().id;
@@ -290,9 +287,6 @@ impl App {
         if self.lsp_off(language) {
             self.lsp.probes.remove(&id);
             self.lsp.pending.remove(&id);
-            if !self.lsp.pending_origins.is_empty() {
-                self.lsp.pending_origins.remove(&id);
-            }
             return;
         }
         let Some(path) = doc.path.as_ref() else {
@@ -304,9 +298,6 @@ impl App {
             .then(|| super::plugins::program_platform(Some(path)))
             .flatten();
         if configured.is_none() && winc_lsp::auto_servers(language).next().is_none() {
-            if !self.lsp.pending_origins.is_empty() {
-                self.lsp.pending_origins.remove(&id);
-            }
             return;
         }
         let folder = self.editor.root();
@@ -341,8 +332,10 @@ impl App {
         self.lsp.pending.insert(id, (path.clone(), language));
         let shell = self.format.formatter.shell().clone();
         let settings = self.config.lsp_servers.clone();
-        let failed = self.lsp_hub().borrow().failed_programs();
-        let start = start.then_some(self.lsp.revocation);
+        let (failed, epoch) = {
+            let hub = self.link.shared.lsp.borrow();
+            (hub.failed_programs(), hub.project_epoch())
+        };
         let work = move || {
             // 主目录按文件所在的主机取：远端的文件不受本机主目录的限制。
             let home = match winc_backend::is_remote(&path) {
@@ -431,8 +424,8 @@ impl App {
                 configured,
                 plugin,
                 platform,
+                epoch,
                 start,
-                revoked: 0,
                 navigated: false,
                 servers,
                 missing,
@@ -462,13 +455,6 @@ impl App {
             && probe.launches_with(&self.config.lsp_servers)
     }
 
-    fn installed_lsp_probe(&self, id: DocumentId) -> Option<&Probe> {
-        self.lsp
-            .probes
-            .get(&id)
-            .filter(|p| self.current_lsp_probe(p))
-    }
-
     /// 接收后台查找结果。文档、语言和配置均未改变时才使用。
     pub(in crate::app) fn lsp_probed(&mut self, probe: Probe) {
         let id = probe.id;
@@ -484,13 +470,7 @@ impl App {
         if !self.current_lsp_probe(&probe) {
             return;
         }
-        if let Some(start) = probe.start
-            && let Some(old) = self.lsp.probes.get(&id)
-            && old.revoked > start
-            && self.current_lsp_probe(old)
-        {
-            return;
-        }
+        let epoch = probe.epoch;
         let missing = probe.missing.clone();
         let chosen = probe
             .keys()
@@ -510,10 +490,18 @@ impl App {
         }
         // 打开文件时自动查找的服务器对每个程序只提示一次，用户要求启动时每次都提示。
         match (missing, startup) {
+            (_, Startup::Silent) => {}
             (Some(need), Startup::Automatic) => self.notify_missing_program_once(&need),
             (Some(need), _) => self.notify_missing_program(&need),
             (None, Startup::Automatic) => {
-                let keys: Vec<_> = self.lsp.automatic_servers(id).cloned().collect();
+                let keys: Vec<_> = {
+                    let hub = self.link.shared.lsp.borrow();
+                    self.lsp
+                        .automatic_servers(id)
+                        .filter(|key| hub.project_revocation(&key.root) <= epoch)
+                        .cloned()
+                        .collect()
+                };
                 for key in keys {
                     if self.auto_starts_lsp(&key) {
                         self.start_lsp(key);
@@ -522,8 +510,7 @@ impl App {
                     }
                 }
             }
-            (None, Startup::Selected) => self.lsp_start_found(id, false),
-            (None, Startup::Project) => self.lsp_start_found(id, true),
+            (None, Startup::Manual) => self.lsp_start_found(id),
         }
         self.sync_lsp_documents();
         self.request_redraw();
@@ -539,7 +526,7 @@ impl App {
         for probe in self.lsp.probes.values_mut() {
             for found in &mut probe.servers {
                 let Ok(key) = &found.server else { continue };
-                if found.borrowed() {
+                if found.guarded() {
                     continue;
                 }
                 if ignored.contains(&key.root) {
@@ -557,30 +544,16 @@ impl App {
         }
     }
 
-    /// 上级目录的服务器停止时恢复原查找结果，导航来源停止时只解除关联。
-    fn unlink_lsp_probes(&mut self, key: &ServerKey) {
-        let found = self
-            .lsp
-            .probes
-            .values_mut()
-            .flat_map(|probe| &mut probe.servers);
-        for found in found {
-            match &found.reuse {
-                Some(Reuse::Containing(other)) if **other == *key => found.reuse = None,
-                Some(Reuse::Origin(other)) if **other == *key => {
-                    found.reuse = Some(Reuse::Detached)
-                }
-                _ => {}
-            }
-        }
-    }
-
     /// 自动选择的服务器 `key` 没来得及就绪就退出了（原因为 `reason`）：用它的文档重新查找，改选
     /// 后面的候选（见 `Shell::lsp_command_skipping`）。配置了命令的语言不改选；新的候选仍先问
     /// 用户是否启用。
     fn fall_back_lsp(&mut self, key: &ServerKey, reason: &str) {
         let ids: Vec<_> = (self.lsp.probes.iter())
-            .filter(|(_, probe)| probe.configured.is_none() && probe.keys().any(|k| k == key))
+            .filter(|(_, probe)| {
+                self.lsp.navigation_origin(probe.id).is_none()
+                    && probe.configured.is_none()
+                    && probe.keys().any(|k| k == key)
+            })
             .map(|(&id, _)| id)
             .collect();
         for id in ids {
@@ -599,8 +572,7 @@ impl App {
                 doc.supports_lsp() && self.lsp.automatic_servers(doc.id).any(|k| k == &key)
             });
         if present {
-            self.approve_lsp(&key);
-            self.start_lsp(key);
+            self.start_project_servers(&[key], None);
         }
     }
 
@@ -616,11 +588,11 @@ impl App {
 
     /// 启动指定会话。运行中的会话保持原状，语言服务器模块关闭时不启动。
     fn start_lsp(&mut self, key: ServerKey) {
-        self.start_lsp_servers([key]);
+        self.start_lsp_servers(&[key]);
     }
 
     /// 启动全部指定进程后再同步文档，避免尚未启动的命令改用上级目录的服务器。
-    fn start_lsp_servers(&mut self, keys: impl IntoIterator<Item = ServerKey>) {
+    fn start_lsp_servers(&mut self, keys: &[ServerKey]) {
         if !self.lsp_enabled() {
             return;
         }
@@ -628,9 +600,9 @@ impl App {
             let launch = hub::Launch {
                 shell: self.format.formatter.shell().clone(),
                 proxy: self.link.proxy.clone(),
-                settings: configured::settings_of(&self.config.lsp_servers, &key),
+                settings: configured::settings_of(&self.config.lsp_servers, key),
             };
-            let result = (self.lsp_hub().borrow_mut()).start(&key, self.lsp_owner(), launch);
+            let result = (self.lsp_hub().borrow_mut()).start(key, self.lsp_owner(), launch);
             if let Err(error) = result {
                 self.notify(
                     crate::app::NoticeKind::Error,
@@ -664,7 +636,7 @@ impl App {
             let mut hub = hub.borrow_mut();
             hub.configure(settings);
             (hub.servers())
-                .filter(|(key, server)| server.live() && !key.launches_with(settings))
+                .filter(|(key, server)| server.live_or_restarting() && !key.launches_with(settings))
                 .map(|(key, _)| key.clone())
                 .collect()
         };
@@ -709,7 +681,8 @@ impl App {
         self.lsp_hub().borrow_mut().leave(self.lsp_owner());
         let sessions = std::mem::take(&mut self.lsp.sessions);
         self.lsp.groups.clear();
-        self.lsp.pending_origins.clear();
+        self.lsp.origins.clear();
+        self.lsp.project_starts.clear();
         for (id, _) in sessions.into_values().flat_map(|session| session.documents) {
             if let Some(doc) = self.editor.document_mut(id) {
                 doc.detach_all_lsp();
@@ -738,13 +711,13 @@ impl App {
 
     /// 另存到其他路径时清除原文件的导航来源。
     pub(in crate::app) fn forget_saved_lsp_origin(&mut self, id: DocumentId) -> bool {
-        if self.lsp.pending_origins.is_empty() && self.lsp.probes.is_empty() {
+        if self.lsp.origins.is_empty() && self.lsp.probes.is_empty() {
             return false;
         }
         let path = self.editor.document(id).and_then(|doc| doc.path.as_ref());
-        let pending = self
+        let origin_changed = self
             .lsp
-            .pending_origins
+            .origins
             .get(&id)
             .is_some_and(|p| Some(&p.path) != path);
         let installed = self
@@ -752,13 +725,13 @@ impl App {
             .probes
             .get(&id)
             .is_some_and(|p| p.navigated && Some(&p.path) != path);
-        if pending {
-            self.lsp.pending_origins.remove(&id);
+        if origin_changed {
+            self.lsp.origins.remove(&id);
         }
         if installed {
             self.lsp.probes.remove(&id);
         }
-        pending || installed
+        origin_changed || installed
     }
 
     /// 文件更名或关闭后更新关联，有进程时重新查找服务器。
@@ -778,13 +751,14 @@ impl App {
         self.lsp
             .pending
             .retain(|id, _| self.editor.index_of(*id).is_some());
-        if !self.lsp.pending_origins.is_empty() {
-            self.lsp.pending_origins.retain(|id, pending| {
+        if !self.lsp.origins.is_empty() {
+            self.lsp.origins.retain(|id, origin| {
                 self.editor
                     .document(*id)
-                    .is_some_and(|doc| doc.path.as_ref() == Some(&pending.path))
+                    .is_some_and(|doc| doc.path.as_ref() == Some(&origin.path))
             });
         }
+        self.lsp.trim_project_starts();
         if !self.lsp_running() {
             return;
         }
@@ -1062,10 +1036,10 @@ impl App {
                 Delivery::Changed(key) => {
                     redraw |= active.is_some_and(|id| self.lsp.uses(id, &key));
                 }
-                Delivery::Detached(key) => {
+                Delivery::Detached { key, restart } => {
                     exited = true;
                     redraw |= active.is_some_and(|id| self.lsp.uses(id, &key));
-                    self.unlink_lsp_probes(&key);
+                    self.lsp.server_stopped(&key, restart);
                     let reason = (hub.borrow().get(&key)).and_then(|s| s.failed_start.clone());
                     if let Some(reason) = reason {
                         failed.push((key.clone(), reason));

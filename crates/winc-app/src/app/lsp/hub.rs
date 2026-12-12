@@ -77,8 +77,8 @@ pub(super) struct Server {
 pub(super) enum Delivery {
     /// 服务器就绪、进度变化或已重新启动：窗口重绘并关联文档。
     Changed(ServerKey),
-    /// 服务器开始关闭或已经退出：窗口解除与之关联的文档。
-    Detached(ServerKey),
+    /// 服务器开始关闭或已经退出：窗口解除文档关联，显式重启时保留对进程的选择。
+    Detached { key: ServerKey, restart: bool },
     /// 本窗口文档的诊断。
     Diagnostics(ServerKey, Diagnostics),
     /// 本窗口发起的请求的应答。
@@ -131,6 +131,9 @@ pub(crate) struct Hub {
     servers: HashMap<Arc<ServerKey>, Server>,
     /// 最近分配的唤醒标识。
     last_wake: u64,
+    /// 序列化手动启动和停用，避免后台查找撤销较新的用户决定。
+    project_epoch: u64,
+    project_revocations: HashMap<std::path::PathBuf, u64>,
     /// 最近分配的编辑请求编号（见 [`Delivery::ApplyEdit`]）。
     last_edit: u64,
     /// 当前活动的进程数，包含正在启动或关闭的进程。
@@ -157,9 +160,31 @@ impl Server {
     pub(super) fn live(&self) -> bool {
         self.client.is_some() && !self.stopping
     }
+
+    /// 是否仍在运行，或将在关停后重启。
+    pub(super) fn live_or_restarting(&self) -> bool {
+        self.client.is_some() && (!self.stopping || self.restart.is_some())
+    }
 }
 
 impl Hub {
+    pub(super) fn project_epoch(&self) -> u64 {
+        self.project_epoch
+    }
+
+    pub(super) fn next_project_epoch(&mut self) -> u64 {
+        self.project_epoch += 1;
+        self.project_epoch
+    }
+
+    pub(super) fn record_project_revocation(&mut self, root: &Path) {
+        let epoch = self.next_project_epoch();
+        self.project_revocations.insert(root.to_owned(), epoch);
+    }
+
+    pub(super) fn project_revocation(&self, root: &Path) -> u64 {
+        self.project_revocations.get(root).copied().unwrap_or(0)
+    }
     /// 是否有服务器进程在运行或进行关闭握手。
     pub(crate) fn running(&self) -> bool {
         self.running != 0
@@ -168,6 +193,11 @@ impl Hub {
     /// 返回 `key` 的服务器。
     pub(super) fn get(&self, key: &ServerKey) -> Option<&Server> {
         self.servers.get(key)
+    }
+
+    pub(super) fn running_key(&self, key: &ServerKey) -> Option<Arc<ServerKey>> {
+        let (key, server) = self.servers.get_key_value(key)?;
+        server.live().then(|| Arc::clone(key))
     }
 
     /// 返回 `key` 的服务器。
@@ -193,12 +223,18 @@ impl Hub {
         self.focused = owner;
     }
 
-    /// 取得本窗口提供导航位置的服务器，根目录内的文件按通常方式关联。
-    pub(super) fn origin(&self, wake: u64, owner: Owner, path: &Path) -> Option<Arc<ServerKey>> {
-        let (key, _) = self.servers.iter().find(|(_, server)| {
-            server.wake == wake && server.live() && server.users.contains(&owner)
-        })?;
-        (!path.starts_with(&key.root)).then(|| Arc::clone(key))
+    /// 保存本窗口收到结果的服务器键，而不是稍后再按此次运行的编号查找。
+    pub(super) fn navigation_source(&self, wake: u64, owner: Owner) -> Option<Arc<ServerKey>> {
+        self.servers
+            .iter()
+            .find(|(_, server)| server.wake == wake && server.users.contains(&owner))
+            .map(|(key, _)| Arc::clone(key))
+    }
+
+    /// 同一项目和配置仍在本窗口中可用。正在重启的进程就绪后再关联文档。
+    pub(super) fn navigation_available(&self, key: &ServerKey, owner: Owner) -> bool {
+        self.get(key)
+            .is_some_and(|server| server.users.contains(&owner) && server.live_or_restarting())
     }
 
     /// 选取根目录包含文件且层级最深的同命令服务器。
@@ -337,9 +373,18 @@ impl Hub {
         }
         self.unqueue(key);
         if !user {
-            self.post(by, Delivery::Detached(key.clone()));
+            self.post(
+                by,
+                Delivery::Detached {
+                    key: key.clone(),
+                    restart,
+                },
+            );
         }
-        self.broadcast(key, || Delivery::Detached(key.clone()));
+        self.broadcast(key, || Delivery::Detached {
+            key: key.clone(),
+            restart,
+        });
         false
     }
 
@@ -360,9 +405,7 @@ impl Hub {
     /// 关闭全部仍在运行的服务器。
     pub(super) fn stop_all(&mut self, by: Owner) {
         let keys: Vec<_> = (self.servers.iter())
-            .filter(|(_, server)| {
-                server.client.is_some() && (!server.stopping || server.restart.is_some())
-            })
+            .filter(|(_, server)| server.live_or_restarting())
             .map(|(key, _)| key.clone())
             .collect();
         for key in keys {
@@ -796,7 +839,10 @@ impl Hub {
             self.answer(&from, &request, None);
         }
         self.unqueue(key);
-        self.broadcast(key, || Delivery::Detached(key.clone()));
+        self.broadcast(key, || Delivery::Detached {
+            key: key.clone(),
+            restart: restart.is_some(),
+        });
         if empty {
             self.servers.remove(key);
             return;

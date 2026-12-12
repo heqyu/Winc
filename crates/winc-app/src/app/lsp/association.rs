@@ -1,4 +1,4 @@
-//! 文档首次查找服务器时按命令选择导航来源。
+//! 导航关联保存在 `NavigationOrigin` 中，不随查找结果失效。`Probe` 只缓存本次使用的服务器。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -7,36 +7,124 @@ use winc_editor::format::ToolPlace;
 
 use super::*;
 
+/// 生成位置时已核对的服务器身份，重启后仍可辨识同一项目、命令与主机。
+#[derive(Debug, Clone)]
+pub(crate) struct LspSource(pub(super) Arc<ServerKey>);
+
 #[derive(Debug)]
-pub(super) struct PendingOrigin {
+pub(super) struct NavigationOrigin {
     pub(super) path: PathBuf,
-    wake: u64,
-    /// 查找完成前停用的项目，待确定根目录后逐项核对。
-    revoked: Vec<(PathBuf, u64)>,
+    key: Arc<ServerKey>,
+    phase: Phase,
+    opened: u64,
+    /// 初次查找时已可用的其他进程，按各条项目命令保留，不再另选。
+    retained: Vec<(ServerKey, Arc<ServerKey>)>,
 }
 
-impl PendingOrigin {
-    fn revocation(&self, probe: &Probe) -> Option<u64> {
-        let root = probe.project_root()?;
-        self.revoked
+#[derive(Debug, Clone, Copy)]
+enum Phase {
+    Pending,
+    Borrowed,
+    /// 不借用来源，仍可使用初次查找时已经运行的项目服务器。
+    ExistingOnly,
+}
+
+impl NavigationOrigin {
+    fn detach_project(&mut self) {
+        self.phase = Phase::ExistingOnly;
+        self.retained.clear();
+    }
+
+    /// 仍可导航时，另一标签启动不相关的服务器不取代现有来源。
+    fn accepts_project_server(&self, found: &Found) -> bool {
+        matches!(self.phase, Phase::ExistingOnly) || found.compatible_origin(&self.key)
+    }
+
+    pub(super) fn borrowed_source(&self) -> Option<&Arc<ServerKey>> {
+        matches!(self.phase, Phase::Borrowed).then_some(&self.key)
+    }
+
+    /// 停止进程后不为此文档另选服务器。返回选择是否已改变。
+    fn server_stopped(&mut self, key: &ServerKey) -> bool {
+        let lost_source = *self.key == *key && matches!(self.phase, Phase::Borrowed);
+        if lost_source {
+            self.phase = Phase::ExistingOnly;
+        }
+        let before = self.retained.len();
+        self.retained.retain(|(_, selected)| **selected != *key);
+        lost_source || before != self.retained.len()
+    }
+
+    /// 为已验证的导航选定关联。仅在来源可用但不兼容时按普通文件处理。
+    fn resolve(
+        &mut self,
+        probe: &Probe,
+        hub: &Hub,
+        owner: Owner,
+        ignored: &[PathBuf],
+        revoked: u64,
+    ) -> bool {
+        if revoked > self.opened {
+            self.detach_project();
+            return true;
+        }
+        if matches!(self.phase, Phase::ExistingOnly) {
+            return true;
+        }
+        let allowed = probe
+            .project_root()
+            .is_some_and(|root| !ignored.iter().any(|p| p == root));
+        let mut compatible = probe
+            .servers
             .iter()
-            .rfind(|(path, _)| path == root)
-            .map(|(_, serial)| *serial)
+            .filter(|found| allowed && found.compatible_origin(&self.key))
+            .peekable();
+        if matches!(self.phase, Phase::Borrowed) {
+            if compatible.peek().is_none() {
+                self.phase = Phase::ExistingOnly;
+            }
+            return true;
+        }
+        let available = hub.navigation_available(&self.key, owner);
+        if available && compatible.peek().is_none() {
+            return false;
+        }
+        // 已运行的同类项目进程优先，但不会因此允许其他命令自行启动。
+        let borrow = available
+            && compatible.any(|found| {
+                !found
+                    .selected()
+                    .is_some_and(|key| hub.get(key).is_some_and(Server::live))
+            });
+        self.retained = probe
+            .servers
+            .iter()
+            .filter_map(|found| {
+                let selected = hub.running_key(found.selected()?)?;
+                Some((found.server.as_ref().ok()?.clone(), selected))
+            })
+            .collect();
+        self.phase = if borrow {
+            Phase::Borrowed
+        } else {
+            Phase::ExistingOnly
+        };
+        true
     }
 }
 
 pub(super) enum Startup {
     Automatic,
-    Selected,
-    Project,
+    /// 本次不启动，也不发出启用提示。
+    Silent,
+    Manual,
 }
 
 #[derive(Debug)]
 pub(super) enum Reuse {
     Containing(Arc<ServerKey>),
-    Origin(Arc<ServerKey>),
-    /// 来源已停止或项目已停用，保留查找结果以供手动启动。
-    Detached,
+    /// 导航已选用的服务器；为空时不另起进程，仍保留项目自己的查找结果。
+    Navigation(Option<Arc<ServerKey>>),
 }
 
 impl ServerKey {
@@ -55,25 +143,25 @@ impl ServerKey {
 impl Found {
     pub(super) fn selected(&self) -> Option<&ServerKey> {
         match &self.reuse {
-            Some(Reuse::Containing(key) | Reuse::Origin(key)) => Some(key),
-            Some(Reuse::Detached) => None,
+            Some(Reuse::Containing(key)) => Some(key),
+            Some(Reuse::Navigation(key)) => key.as_deref(),
             None => self.server.as_ref().ok(),
         }
     }
 
-    /// 仅复用启动选项与运行主机均相同的来源。
-    fn borrow_origin(&mut self, origin: &Arc<ServerKey>) {
-        if let Ok(own) = &self.server
-            && own.same_command(origin)
-            && own.options == origin.options
-            && own.same_host(origin)
-        {
-            self.reuse = Some(Reuse::Origin(Arc::clone(origin)));
-        }
+    /// Vue 与加载 Vue 插件的 TypeScript 服务器必须留在同一项目。
+    fn compatible_origin(&self, origin: &ServerKey) -> bool {
+        !self.vue
+            && self.server.as_ref().is_ok_and(|own| {
+                !vue::hosts_plugin(own)
+                    && own.same_command(origin)
+                    && own.options == origin.options
+                    && own.same_host(origin)
+            })
     }
 
-    pub(super) fn borrowed(&self) -> bool {
-        matches!(self.reuse, Some(Reuse::Origin(_) | Reuse::Detached))
+    pub(super) fn guarded(&self) -> bool {
+        matches!(self.reuse, Some(Reuse::Navigation(_)))
     }
 }
 
@@ -82,107 +170,134 @@ impl Probe {
         self.servers
             .iter()
             .find_map(|found| found.server.as_ref().ok())
-            .map(|own| own.root.as_path())
+            .map(|key| key.root.as_path())
     }
 
-    pub(super) fn borrows(&self) -> bool {
-        self.servers.iter().any(Found::borrowed)
-    }
-
-    /// 停用整个项目后，各条命令均不得改用其他进程。
-    fn detach_project(&mut self, serial: u64) {
-        self.revoked = serial;
+    /// 从长期导航选择更新查找缓存；释放选择时只清除导航建立的关联。
+    fn refresh_navigation(&mut self, navigation: Option<&NavigationOrigin>) {
+        let mut source = navigation.and_then(NavigationOrigin::borrowed_source);
         for found in &mut self.servers {
-            if found.server.is_ok() {
-                found.reuse = Some(Reuse::Detached);
-            }
-        }
-    }
-
-    /// 借用来源时，项目权限只涉及文档所在项目的服务器。
-    pub(super) fn project_servers(&self) -> impl Iterator<Item = &ServerKey> {
-        let borrowed = self.borrows();
-        self.servers.iter().filter_map(move |found| {
-            if borrowed {
-                found.server.as_ref().ok()
+            let Some(origin) = navigation else {
+                if found.guarded() {
+                    found.reuse = None;
+                }
+                continue;
+            };
+            let running = origin
+                .retained
+                .iter()
+                .find(|(own, _)| found.server.as_ref().ok() == Some(own));
+            let selected = if let Some((_, key)) = running {
+                Some(Arc::clone(key))
+            } else if let Some(key) = source.filter(|key| found.compatible_origin(key)) {
+                source = None;
+                Some(Arc::clone(key))
             } else {
-                found.selected()
-            }
-        })
-    }
-
-    pub(super) fn automatic_servers(&self) -> impl Iterator<Item = &ServerKey> {
-        self.servers
-            .iter()
-            .filter(|f| !f.borrowed())
-            .filter_map(Found::selected)
-    }
-
-    /// 本项目和上级目录均无可用服务器时才借用导航来源。
-    fn apply_origin(&mut self, hub: &Hub, owner: Owner, ignored: &[PathBuf], wake: u64) {
-        let Some(origin) = hub.origin(wake, owner, &self.path) else {
-            return;
-        };
-        for found in &mut self.servers {
-            let Ok(own) = &found.server else { continue };
-            if found.reuse.is_none()
-                && !found.vue
-                && !vue::hosts_plugin(own)
-                && !ignored.contains(&own.root)
-                && !hub.get(own).is_some_and(Server::live)
-            {
-                found.borrow_origin(&origin);
-            }
+                None
+            };
+            found.reuse = Some(Reuse::Navigation(selected));
         }
     }
 }
 
 impl Manager {
+    pub(super) fn navigation_origin(&self, id: DocumentId) -> Option<&NavigationOrigin> {
+        let probe = self.probes.get(&id)?;
+        self.origins
+            .get(&id)
+            .filter(|origin| origin.path == probe.path)
+    }
+
+    /// 导航目标的启动和停用只涉及它自己的项目，不涉及借用的服务器。
     pub(super) fn project_servers(&self, id: DocumentId) -> impl Iterator<Item = &ServerKey> {
+        let navigation = self.navigation_origin(id).is_some();
         self.probes
             .get(&id)
             .into_iter()
-            .flat_map(Probe::project_servers)
+            .flat_map(|probe| &probe.servers)
+            .filter_map(move |found| {
+                if navigation {
+                    found.server.as_ref().ok()
+                } else {
+                    found.selected()
+                }
+            })
     }
 
     pub(super) fn automatic_servers(&self, id: DocumentId) -> impl Iterator<Item = &ServerKey> {
-        self.probes
-            .get(&id)
-            .into_iter()
-            .flat_map(Probe::automatic_servers)
+        let ordinary = self.navigation_origin(id).is_none();
+        self.keys(id).filter(move |_| ordinary)
     }
 
-    fn record_origin(&mut self, id: DocumentId, path: &Path, wake: u64) {
-        if let Some(pending) = self.pending_origins.get_mut(&id)
-            && pending.path == path
-        {
-            pending.wake = wake;
-            return;
-        }
-        self.pending_origins.insert(
-            id,
-            PendingOrigin {
-                path: path.to_owned(),
-                wake,
-                revoked: Vec::new(),
-            },
-        );
-    }
-
-    pub(super) fn disable_project(&mut self, root: &Path) -> bool {
-        if self.probes.is_empty() && self.pending_origins.is_empty() {
-            return false;
-        }
-        self.revocation += 1;
-        for pending in self.pending_origins.values_mut() {
-            if pending.path.starts_with(root) {
-                pending.revoked.push((root.to_owned(), self.revocation));
+    fn use_own_project(&mut self, keys: &[ServerKey], epoch: u64, requested: Option<DocumentId>) {
+        for key in keys {
+            if self
+                .origins
+                .values()
+                .any(|origin| origin.path.starts_with(&key.root))
+            {
+                self.project_starts.insert(key.clone(), epoch);
             }
         }
+        self.origins.retain(|id, origin| {
+            let Some(probe) = self.probes.get_mut(id) else {
+                return true;
+            };
+            if origin.path != probe.path
+                || !probe.servers.iter().any(|found| {
+                    (requested == Some(*id) || origin.accepts_project_server(found))
+                        && found.server.as_ref().is_ok_and(|key| keys.contains(key))
+                })
+            {
+                return true;
+            }
+            probe.refresh_navigation(None);
+            false
+        });
+        self.trim_project_starts();
+    }
+
+    pub(super) fn trim_project_starts(&mut self) {
+        self.project_starts.retain(|key, epoch| {
+            self.origins
+                .values()
+                .any(|origin| origin.opened < *epoch && origin.path.starts_with(&key.root))
+        });
+    }
+
+    /// 停止时更新长期选择后刷新缓存，显式重启仍保留同一服务器。
+    pub(super) fn server_stopped(&mut self, key: &ServerKey, restart: bool) {
+        if !restart {
+            for (&id, origin) in &mut self.origins {
+                if origin.server_stopped(key)
+                    && let Some(probe) = self.probes.get_mut(&id)
+                    && probe.path == origin.path
+                {
+                    probe.refresh_navigation(Some(origin));
+                }
+            }
+        }
+        for found in self
+            .probes
+            .values_mut()
+            .flat_map(|probe| &mut probe.servers)
+        {
+            if matches!(&found.reuse, Some(Reuse::Containing(other)) if **other == *key) {
+                found.reuse = None;
+            }
+        }
+    }
+
+    fn disable_project(&mut self, root: &Path) -> bool {
+        self.project_starts.retain(|key, _| key.root != root);
         let mut detached = false;
-        for probe in self.probes.values_mut() {
-            if probe.borrows() && probe.project_root() == Some(root) {
-                probe.detach_project(self.revocation);
+        for (&id, origin) in &mut self.origins {
+            if let Some(probe) = self.probes.get_mut(&id)
+                && probe.path == origin.path
+                && probe.project_root() == Some(root)
+            {
+                origin.detach_project();
+                probe.refresh_navigation(Some(origin));
                 detached = true;
             }
         }
@@ -191,78 +306,129 @@ impl Manager {
 }
 
 impl App {
-    /// 仅在当前文档的查找结果尚未确定时记录来源。
-    pub(in crate::app) fn record_lsp_origin(&mut self, id: DocumentId, wake: u64) {
-        if !self.lsp_enabled() || self.installed_lsp_probe(id).is_some() {
+    /// 捕获本窗口收到的结果的来源，供之后打开该位置时使用。
+    pub(super) fn lsp_source(&self, wake: u64) -> Option<LspSource> {
+        self.link
+            .shared
+            .lsp
+            .borrow()
+            .navigation_source(wake, self.lsp_owner())
+            .map(LspSource)
+    }
+
+    /// 记录新建导航标签的来源。根目录内的文件按通常方式关联。
+    pub(in crate::app) fn record_lsp_origin(&mut self, id: DocumentId, source: LspSource) {
+        if !self.lsp_enabled() {
             return;
         }
         let Some(doc) = self.editor.document(id) else {
             return;
         };
         let Some(path) = &doc.path else { return };
-        if !doc.is_pending() && !doc.supports_lsp() {
+        let LspSource(key) = source;
+        if path.starts_with(&key.root) || (!doc.is_pending() && !doc.supports_lsp()) {
             return;
         }
-        if self
-            .lsp_hub()
-            .borrow()
-            .origin(wake, self.lsp_owner(), path)
-            .is_some()
-        {
-            self.lsp.record_origin(id, path, wake);
+        let opened = self.link.shared.lsp.borrow().project_epoch();
+        self.lsp
+            .origins
+            .entry(id)
+            .or_insert_with(|| NavigationOrigin {
+                path: path.to_owned(),
+                key,
+                phase: Phase::Pending,
+                opened,
+                retained: Vec::new(),
+            });
+    }
+
+    /// 响应用户的启动或启用操作，记下授权并让匹配的导航文档接入本项目。
+    pub(super) fn start_project_servers(
+        &mut self,
+        keys: &[ServerKey],
+        requested: Option<DocumentId>,
+    ) {
+        if keys.is_empty() {
+            return;
         }
+        if !self.lsp.origins.is_empty() {
+            let epoch = self.link.shared.lsp.borrow_mut().next_project_epoch();
+            self.lsp.use_own_project(keys, epoch, requested);
+        }
+        for key in keys {
+            self.approve_lsp(key);
+        }
+        self.start_lsp_servers(keys);
+    }
+
+    pub(super) fn disable_lsp_project(&mut self, root: &Path) -> bool {
+        self.link
+            .shared
+            .lsp
+            .borrow_mut()
+            .record_project_revocation(root);
+        self.lsp.disable_project(root)
     }
 
     pub(super) fn install_lsp_probe(&mut self, mut probe: Probe) -> Startup {
         let id = probe.id;
-        let pending = self
+        let origin = self
             .lsp
-            .pending_origins
-            .remove(&id)
-            .filter(|p| p.path == probe.path);
-        let previous = self
-            .lsp
-            .probes
-            .remove(&id)
-            .filter(|p| p.navigated && self.current_lsp_probe(p));
-        probe.navigated = pending.is_some() || previous.is_some();
-        let own_project = pending.is_some() || previous.as_ref().is_some_and(Probe::borrows);
-        let revoked = pending
-            .as_ref()
-            .and_then(|p| p.revocation(&probe))
-            .or_else(|| previous.as_ref().map(|p| p.revoked))
-            .unwrap_or(0);
-        probe.revoked = revoked;
-        let start = probe.start.is_some_and(|serial| serial >= revoked);
-        // 手动启动借用文档的服务器时，待本项目的进程全部启动后再选择上级目录的服务器。
-        if start && own_project {
-            self.lsp.probes.insert(id, probe);
-            return Startup::Project;
-        }
-        // 文档身份未变时保留已借用或已解除关联的条目。
-        if let Some(previous) = previous {
-            for (found, old) in probe.servers.iter_mut().zip(previous.servers) {
-                if old.borrowed() {
-                    *found = old;
+            .origins
+            .get(&id)
+            .filter(|origin| origin.path == probe.path);
+        let revoked = probe.project_root().map_or(0, |root| {
+            self.link.shared.lsp.borrow().project_revocation(root)
+        });
+        let stale = probe.epoch < revoked;
+        let start = probe.start;
+        let project = origin.is_some() && start && !stale;
+        let adopted = origin.is_some_and(|origin| {
+            probe.servers.iter().any(|found| {
+                if !origin.accepts_project_server(found) {
+                    return false;
                 }
-            }
-        }
-        if own_project && revoked != 0 {
-            probe.detach_project(revoked);
+                found
+                    .server
+                    .as_ref()
+                    .ok()
+                    .and_then(|key| self.lsp.project_starts.get(key))
+                    .is_some_and(|epoch| *epoch > origin.opened && *epoch > revoked)
+            })
+        });
+        probe.navigated = origin.is_some();
+        let link = origin.is_none_or(|origin| matches!(origin.phase, Phase::Pending));
+        if adopted {
+            self.lsp.origins.remove(&id);
+            self.lsp.trim_project_starts();
         }
         self.lsp.probes.insert(id, probe);
-        self.link_lsp_probes();
-        if revoked == 0
-            && let Some(pending) = pending
-        {
-            let hub = self.lsp_hub();
-            let owner = self.lsp_owner();
-            if let Some(probe) = self.lsp.probes.get_mut(&id) {
-                probe.apply_origin(&hub.borrow(), owner, &self.state.lsp_ignored, pending.wake);
-            }
+        if project {
+            // 明确启动导航目标自己的命令，不先选上级项目的进程。
+            return Startup::Manual;
         }
-        if start {
-            Startup::Selected
+        if link || adopted {
+            self.link_lsp_probes();
+        }
+        let owner = self.lsp_owner();
+        if let Some(origin) = self.lsp.origins.get_mut(&id)
+            && let Some(probe) = self.lsp.probes.get_mut(&id)
+        {
+            let hub = self.link.shared.lsp.borrow();
+            if origin.path == probe.path
+                && origin.resolve(probe, &hub, owner, &self.state.lsp_ignored, revoked)
+            {
+                probe.refresh_navigation(Some(origin));
+                return Startup::Silent;
+            }
+            probe.refresh_navigation(None);
+            self.lsp.origins.remove(&id);
+            self.lsp.trim_project_starts();
+        }
+        if stale || adopted {
+            Startup::Silent
+        } else if start {
+            Startup::Manual
         } else {
             Startup::Automatic
         }
@@ -298,8 +464,8 @@ mod tests {
             configured: None,
             plugin: false,
             platform: None,
-            start: None,
-            revoked: 0,
+            epoch: 0,
+            start: false,
             navigated: false,
             servers: vec![Found {
                 server: Ok(server(root)),
@@ -311,53 +477,52 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stopping_the_origin_leaves_the_borrowing_document_without_a_server() {
-        let mut app = App::for_test(
-            winc_editor::Editor::default(),
-            winc_config::Config::default(),
-        );
-        let mut target = probe();
-        let id = target.id;
-        let own = target.servers[0].server.clone().unwrap();
-        let origin = Arc::new(server("source"));
-        let mut other = server("other");
-        other.options = Some(r#"{"plugin":true}"#.into());
-        target.servers[0].borrow_origin(&Arc::new(other));
-        assert_eq!(target.keys().next(), Some(&own));
-        target.servers[0].borrow_origin(&origin);
-        app.lsp.probes.insert(id, target);
-        assert_eq!(app.lsp.keys(id).next(), Some(origin.as_ref()));
-        assert_eq!(app.lsp.project_servers(id).next(), Some(&own));
-
-        app.unlink_lsp_probes(&origin);
-        assert!(app.lsp.keys(id).next().is_none());
-        assert!(app.lsp.automatic_servers(id).next().is_none());
-    }
-
-    #[test]
-    fn stale_probe_cannot_bypass_project_disablement_during_lookup() {
+    fn pending_navigation() -> (App, Probe) {
         let target = probe();
-        let id = target.id;
-        let mut doc = Document::empty(id);
+        let mut doc = Document::empty(target.id);
         doc.path = Some(target.path.clone());
         doc.set_language("lib.rs");
         let mut editor = winc_editor::Editor::default();
         editor.insert_document(doc);
         let mut app = App::for_test(editor, winc_config::Config::default());
         app.config.lsp_enabled = Some(true);
-        app.lsp.record_origin(id, &target.path, 7);
+        app.record_lsp_origin(target.id, LspSource(Arc::new(server("source"))));
+        (app, target)
+    }
 
-        let mut stale = probe();
-        stale.configured = Some(vec!["other".into()]);
-        app.lsp_probed(stale);
-        assert!(!app.lsp.probes.contains_key(&id));
-
-        app.lsp.disable_project(target.path.parent().unwrap());
+    #[test]
+    fn a_navigation_without_its_source_does_not_offer_another_server() {
+        let (mut app, target) = pending_navigation();
+        let id = target.id;
         app.lsp_probed(target);
-        assert!(app.lsp.probes[&id].keys().next().is_none());
+        assert!(app.lsp.keys(id).next().is_none());
+        assert!(app.lsp.own_keys(id).next().is_some());
+        assert!(app.notices.is_empty());
+    }
 
+    #[test]
+    fn an_in_flight_start_cannot_bypass_project_disablement() {
+        let (mut app, mut target) = pending_navigation();
         app.lsp_probed(probe());
-        assert!(app.lsp.probes[&id].keys().next().is_none());
+        let key = app.lsp.own_keys(target.id).next().unwrap().clone();
+        app.approve_lsp(&key);
+
+        let mut sibling = probe();
+        sibling.id = DocumentId(2);
+        sibling.path = key.root.join("sibling.rs");
+        sibling.start = true;
+        let mut doc = Document::empty(sibling.id);
+        doc.path = Some(sibling.path.clone());
+        doc.set_language("sibling.rs");
+        app.editor.insert_document(doc);
+
+        app.revoke_lsp(target.id);
+        target.start = true;
+        let id = target.id;
+        app.lsp_probed(target);
+        app.lsp_probed(sibling);
+        assert!(app.lsp.keys(id).next().is_none());
+        assert!(app.state.lsp_approved.is_empty());
+        assert!(!app.lsp_running());
     }
 }

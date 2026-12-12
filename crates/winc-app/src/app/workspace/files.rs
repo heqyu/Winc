@@ -9,6 +9,7 @@ use winc_config::AutoSave;
 use winc_i18n::t;
 
 use super::*;
+use crate::app::lsp::LspSource;
 use crate::system;
 
 mod pick;
@@ -308,7 +309,7 @@ impl App {
         preview: bool,
         new: bool,
         opened: Option<winc_editor::Opened>,
-        lsp_origin: Option<u64>,
+        lsp_source: Option<LspSource>,
     ) {
         if self.is_folder(path) {
             self.open_folder(path);
@@ -331,10 +332,10 @@ impl App {
             false => self.editor.open_tab(path),
         };
         let id = self.editor.documents[index].id;
-        if let Some(wake) = lsp_origin {
-            self.record_lsp_origin(id, wake);
-        }
         let added = self.editor.tab_count() > count;
+        if added && let Some(source) = lsp_source {
+            self.record_lsp_origin(id, source);
+        }
         if let Some(old) = startup.filter(|_| added) {
             self.replace_preview_tab(old, index);
         }
