@@ -4,6 +4,7 @@
 
 mod area;
 mod caret;
+pub(in crate::view) mod color_picker;
 mod glyphs;
 mod hex;
 pub(super) mod hint;

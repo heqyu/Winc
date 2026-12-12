@@ -744,6 +744,7 @@ impl App {
         }
         self.finish_terminal_rename(true);
         self.finish_tab_rename(true);
+        self.close_color_picker(false);
         self.leave_editor_terminal();
         let index = self.editor.bring(index);
 

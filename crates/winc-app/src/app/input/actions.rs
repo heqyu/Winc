@@ -99,6 +99,7 @@ impl App {
             FindReferences => self.find_references(),
             GoBack => self.navigate_history(false),
             GoForward => self.navigate_history(true),
+            JumpHistory => self.list_jump_history(),
             Settings => self.open_settings(),
             ExportSettings => self.pick(Pick::ExportSettings),
             ImportSettings => self.pick(Pick::ImportSettings),

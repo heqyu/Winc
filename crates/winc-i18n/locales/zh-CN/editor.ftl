@@ -75,6 +75,7 @@ editor-places-definitions-count = { $count } 处定义
 editor-places-usages-count = { $count } 个用法
 editor-places-implementations-count = { $count } 处实现
 editor-places-bookmarks-count = { $count } 个书签
+editor-places-jump-history-count = { $count } 处位置
 editor-places-search-count = { $count } 个结果
 editor-places-no-match = 无匹配的位置
 editor-places-usages-suffix = { " " }的用法
@@ -84,6 +85,8 @@ editor-places-definitions = 定义
 editor-places-implementations = 实现
 editor-places-usages = 用法
 editor-places-bookmarks = 书签
+editor-places-jump-history = 跳转历史
+editor-jump-history-none = 暂无跳转历史
 
 ## 差异视图。
 

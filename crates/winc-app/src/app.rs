@@ -1199,6 +1199,11 @@ impl App {
         }
     }
 
+    /// 是否按住了「临时在新窗口打开」的修饰键（`⌘`/`Ctrl` 或 `⌥`/`Alt`）。
+    pub(crate) fn new_window_held(&self) -> bool {
+        self.command_held() || self.pointer.modifiers.alt_key()
+    }
+
     /// 设置悬停目标。
     ///
     /// 目标是带提示的按钮时记录悬停开始的时刻，悬停足够久后才显示提示。

@@ -189,6 +189,10 @@ impl App {
         if self.focus_window_with(&path) {
             return;
         }
+        if self.new_window_held() {
+            self.open_in_new_window(&path);
+            return;
+        }
         let choice = self.config.git_open_worktree.unwrap_or_default();
         if choice == WorktreeOpen::Ask && self.window.handle.is_some() {
             let name = winc_editor::git::repo_name(&path);

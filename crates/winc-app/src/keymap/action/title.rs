@@ -19,6 +19,7 @@ impl Action {
             FindReferences => t!("cmd-find-references"),
             GoBack => t!("cmd-go-back"),
             GoForward => t!("cmd-go-forward"),
+            JumpHistory => t!("cmd-jump-history"),
             Settings => t!("cmd-settings"),
             ExportSettings => t!("cmd-export-settings"),
             ImportSettings => t!("cmd-import-settings"),

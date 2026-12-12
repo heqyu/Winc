@@ -53,6 +53,8 @@ pub enum PlacesKind {
     Usages,
     /// 整个工作区的书签。
     Bookmarks,
+    /// 近期跳转历史记录（类似 IDEA Recent Locations）。
+    JumpHistory,
     /// 在文件中查找的各处匹配。
     Search,
 }
@@ -65,6 +67,7 @@ impl PlacesKind {
             PlacesKind::Implementations => t!("editor-places-implementations"),
             PlacesKind::Usages => t!("editor-places-usages"),
             PlacesKind::Bookmarks => t!("editor-places-bookmarks"),
+            PlacesKind::JumpHistory => t!("editor-places-jump-history"),
             PlacesKind::Search => t!("workspace-search-dock-tab"),
         }
     }
@@ -76,6 +79,7 @@ impl PlacesKind {
             PlacesKind::Implementations => t!("editor-places-implementations-count", count = n),
             PlacesKind::Usages => t!("editor-places-usages-count", count = n),
             PlacesKind::Bookmarks => t!("editor-places-bookmarks-count", count = n),
+            PlacesKind::JumpHistory => t!("editor-places-jump-history-count", count = n),
             PlacesKind::Search => t!("editor-places-search-count", count = n),
         }
     }
@@ -874,7 +878,9 @@ impl App {
         // 列表已经取走，关闭面板时不保留淡出的影子：选中一项后就跳转过去，视图已经换了位置，
         // 影子没有意义。
         self.close_picker();
-        if places.kind == PlacesKind::Bookmarks {
+        if places.kind == PlacesKind::Bookmarks
+            || (places.kind == PlacesKind::JumpHistory && place.path.as_os_str().is_empty())
+        {
             self.open_bookmark(first, &place.path, place.line);
         } else {
             self.open_place(&place, &places.name);

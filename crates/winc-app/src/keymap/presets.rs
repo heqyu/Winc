@@ -369,6 +369,7 @@ pub(super) const IDEA: &[PresetRow] = &[
         &["alt+cmd+right", "cmd+]"],
         &["ctrl+alt+right"],
     ),
+    row(JumpHistory, Global, &["shift+cmd+e"], &["ctrl+shift+e"]),
     row(ShowCommands, Global, &["shift+cmd+a"], &["ctrl+shift+a"]),
     row(Settings, Global, &["cmd+,"], &["ctrl+alt+s"]),
     row(Format, Editor, &["alt+cmd+l"], &["ctrl+alt+l"]),
@@ -782,6 +783,7 @@ pub(super) const VSCODE: &[PresetRow] = &[
     row(GoToLine, Global, &["ctrl+g"], &["ctrl+g"]),
     row(GoBack, Global, &["ctrl+-"], &["alt+left"]),
     row(GoForward, Global, &["ctrl+shift+-"], &["alt+right"]),
+    row(JumpHistory, Global, &["alt+cmd+e"], &["ctrl+alt+e"]),
     row(Settings, Global, &["cmd+,"], &["ctrl+,"]),
     row(
         KeyboardShortcuts,

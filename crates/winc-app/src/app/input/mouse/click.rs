@@ -52,6 +52,7 @@ impl App {
 
     /// 左键松开：按下时留待松开的按钮，鼠标仍在同一个按钮上才执行。
     pub(in crate::app) fn release_button(&mut self) {
+        self.release_color_picker();
         let Some((px, py)) = self.pointer.deferred_press.take() else {
             return;
         };
@@ -266,6 +267,14 @@ impl App {
         }
         if self.tabs.rename.is_some() && self.field_at(x, y) != Some(Focus::TabRename) {
             self.finish_tab_rename(true);
+        }
+        if self.overlays.color_picker.is_some() {
+            if button == MouseButton::Left && self.press_color_picker(x, y) {
+                return;
+            }
+            if button != MouseButton::Left {
+                self.close_color_picker(false);
+            }
         }
 
         // 终端网格上的中键、右键：程序要了鼠标时上报给它（左键在下面按部件分发时处理）。网格被
@@ -649,10 +658,8 @@ impl App {
                     self.open_log_row_first_file(row);
                 }
             }
-            // 按住 `⌥` 点击最近的目录时在新窗口中打开，与项目菜单中 `⌥` 的含义保持统一。
-            Target::Start(crate::app::StartAction::Recent(i))
-                if self.pointer.modifiers.alt_key() =>
-            {
+            // 按住 `⌘`/`Ctrl` 或 `⌥` 点击最近的目录时临时在新窗口中打开，不修改默认打开方式。
+            Target::Start(crate::app::StartAction::Recent(i)) if self.new_window_held() => {
                 self.open_recent_in_new_window(i);
             }
             Target::Start(action) => self.run_start_action(action),
