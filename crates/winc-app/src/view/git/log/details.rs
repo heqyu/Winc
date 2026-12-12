@@ -82,8 +82,13 @@ pub(super) fn draw_details(
     if let Some(compare) = &view.compare {
         return draw_compare(app, frame, view, compare, area, (hits, long_files));
     }
-    // 最下面一行快捷键提示在 `draw_details_footer` 里画（不跟着内容淡入）。
-    let area = Rect::new(area.x, area.y, area.w, area.h - DETAILS_FOOTER);
+    // 最下面一行快捷键提示在 `draw_details_footer` 里画（不跟着内容淡入）；留 2px 呼吸间距避免裁切文字紧贴底线。
+    let area = Rect::new(
+        area.x,
+        area.y,
+        area.w,
+        (area.h - DETAILS_FOOTER - 2.0).max(0.0),
+    );
     let Some(selected) = view.selected.and_then(|i| view.commits.get(i)) else {
         // 和其他空列表共用 `draw_empty_state`。
         draw_empty_state(
