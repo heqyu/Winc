@@ -706,8 +706,8 @@ impl App {
             && (switched || self.git.status.is_none() || self.git.refs_wanted);
         let (id, new) = self.open_log_document(log_title());
         if new {
-            // 新打开的日志默认只显示当前分支的提交，分离 `HEAD` 时显示全部分支。
-            let (root, branches) = (self.git.root.clone(), self.current_branches());
+            // 默认显示全部分支并自动定位到当前分支 HEAD；关闭「日志默认显示全部分支」时只显示当前分支。
+            let (root, branches) = (self.git.root.clone(), self.default_log_branches());
             if let Some(view) = self.log_document_mut(id).and_then(|d| d.log.as_deref_mut()) {
                 view.restart(root, branches);
             }
@@ -715,6 +715,7 @@ impl App {
                 self.git.log.waiting_branches = true;
                 self.git.log.list_waiting = Some(Instant::now() + LOADING_DELAY);
             } else {
+                self.seek_log_head(id);
                 self.load_log(id);
             }
         }

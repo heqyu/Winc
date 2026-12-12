@@ -106,6 +106,8 @@ impl App {
             .and_then(|(index, _)| self.editor.tabs().get(index));
         let target = if let Some(doc) = tab {
             MenuTarget::Tab(doc.id)
+        } else if self.tabs.new_tab.contains(x, y) {
+            MenuTarget::NewTabContext
         } else if self.panels.sidebar.visible
             && self.panels.sidebar.view == SidebarView::Files
             && (self.layout.tree.contains(x, y) || self.in_tree_overflow(x, y))
@@ -710,6 +712,7 @@ impl App {
                         opened: path.is_some(),
                         copy: file.is_some(),
                         relative: file.is_some_and(|p| self.relative_path(p).is_some()),
+                        rename: targets.len() == 1 && App::can_rename_tab(doc),
                         reveal: self.document_reveal_path(*id).is_some(),
                     },
                     docs.iter().any(|d| !d.is_dirty()),
@@ -884,6 +887,46 @@ impl App {
                 }
                 entries.push(MenuEntry::Separator);
                 entries.push(MenuEntry::Item(MenuCommand::RunEdit, true));
+                entries
+            }
+            MenuTarget::SearchHistory(_) => {
+                let count = self.state.search_history.len().min(20);
+                if count == 0 {
+                    vec![MenuEntry::Item(MenuCommand::EmptySearchHistory, false)]
+                } else {
+                    let mut entries: Vec<MenuEntry> = (0..count)
+                        .map(|i| MenuEntry::Item(MenuCommand::PickSearchHistory(i), true))
+                        .collect();
+                    entries.push(MenuEntry::Separator);
+                    entries.push(MenuEntry::Item(MenuCommand::ClearSearchHistory, true));
+                    entries
+                }
+            }
+            MenuTarget::NewTabContext => {
+                let mut entries = vec![
+                    MenuEntry::Item(MenuCommand::NewUntitled, true),
+                    MenuEntry::Item(MenuCommand::OpenFile, true),
+                    MenuEntry::Item(MenuCommand::OpenFolder, true),
+                ];
+                if self.terminal_enabled() {
+                    entries.push(MenuEntry::Separator);
+                    entries.push(MenuEntry::Item(MenuCommand::NewEditorTerminal, true));
+                }
+                let recent = self
+                    .state
+                    .recent_files
+                    .len()
+                    .min(winc_config::RECENT_IN_MENU);
+                if recent > 0 {
+                    entries.push(MenuEntry::Separator);
+                    let items = (0..recent)
+                        .map(|i| MenuEntry::Item(MenuCommand::OpenRecentFile(i), true))
+                        .collect();
+                    entries.push(MenuEntry::Submenu(
+                        t!("workspace-jump-list-recent-files").into(),
+                        items,
+                    ));
+                }
                 entries
             }
             MenuTarget::NewTab => {

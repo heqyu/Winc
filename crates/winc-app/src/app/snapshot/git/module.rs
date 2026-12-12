@@ -54,13 +54,13 @@ fn the_log_follows_the_repository_and_file_histories_stay() {
         view.query.text = "in".into();
     }
 
-    // 在项目列表里换到 b：日志换成 b 的当前分支，筛选和选中项清空。
+    // 在项目列表里换到 b：日志换成 b（默认全部分支并定位到 HEAD），筛选和选中项清空。
     app.git_switch_repository(1);
     settle(&mut app, &|app| top(app, false).as_deref() == Some("in b"));
     let main = log(&app, false);
     assert_eq!(main.root.as_ref(), Some(&b));
     assert_eq!(top(&app, false).as_deref(), Some("in b"));
-    assert_eq!(main.query.branches, ["main"]);
+    assert!(main.query.branches.is_empty());
     assert!(main.query.text.is_empty());
     // 选中的是 b 的 `HEAD`，不是之前在 a 里选中的。
     let head = main.details.as_ref().map(|d| d.oid.as_str());

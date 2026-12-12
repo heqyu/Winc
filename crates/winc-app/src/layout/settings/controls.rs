@@ -189,6 +189,7 @@ impl Setting {
             | Setting::GitCommitHistory
             | Setting::GitLineCounts
             | Setting::GitAutoFetch
+            | Setting::GitLogAllBranches
             | Setting::GitTree
             | Setting::GitStagingArea
             | Setting::GitConfirmCommitAll

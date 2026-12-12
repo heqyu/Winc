@@ -338,13 +338,11 @@ impl App {
         else {
             return BaseState::None;
         };
-        if let Some(root) = self.git.root.as_deref()
-            && path.starts_with(root)
-        {
+        if let Some((root, resolved)) = self.repo_of(&path) {
             match self.git.changes.bases.get(&path) {
                 None => {
                     if self.git.changes.pending.insert(path.clone()) {
-                        self.fetch_base(path, doc.encoding);
+                        self.fetch_base(root, path, resolved, doc.encoding);
                     }
                     return BaseState::Pending;
                 }
@@ -513,16 +511,19 @@ impl App {
         self.git.changes.marks.insert(id, marks);
     }
 
-    fn fetch_base(&mut self, path: PathBuf, encoding: winc_editor::Encoding) {
-        let Some(root) = self.git.root.clone() else {
-            return;
-        };
+    fn fetch_base(
+        &mut self,
+        root: PathBuf,
+        path: PathBuf,
+        resolved: PathBuf,
+        encoding: winc_editor::Encoding,
+    ) {
         let sender = self.git.changes.results.0.clone();
         let epoch = self.git.changes.epoch;
         self.spawn_git(UserEvent::GitBase, move |tool| {
             let text = tool
                 .ok()
-                .and_then(|git| git.head_content(&root, &path, &Cancel::default()).ok())
+                .and_then(|git| git.head_content(&root, &resolved, &Cancel::default()).ok())
                 .flatten()
                 .filter(|bytes| bytes.len() as u64 <= LARGE_FILE && !looks_binary(bytes))
                 .map(|bytes| Arc::from(decode_known(&bytes, encoding)));

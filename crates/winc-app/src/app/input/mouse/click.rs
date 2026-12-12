@@ -264,6 +264,9 @@ impl App {
         if self.terminal.rename.is_some() && self.field_at(x, y) != Some(Focus::TerminalRename) {
             self.finish_terminal_rename(true);
         }
+        if self.tabs.rename.is_some() && self.field_at(x, y) != Some(Focus::TabRename) {
+            self.finish_tab_rename(true);
+        }
 
         // 终端网格上的中键、右键：程序要了鼠标时上报给它（左键在下面按部件分发时处理）。网格被
         // 辅助栏的「搜索」标签、在文件中查找的对话框等部件遮挡时不上报。
@@ -464,7 +467,12 @@ impl App {
                 self.click_panel(x, y);
             }
             Target::Prompt => {
-                self.set_focus(Focus::Prompt);
+                let focus = if self.field_at(x, y) == Some(Focus::TabRename) {
+                    Focus::TabRename
+                } else {
+                    Focus::Prompt
+                };
+                self.set_focus(focus);
                 self.click_field(x, y);
             }
             Target::Search => self.click_search(x, y),
@@ -527,6 +535,18 @@ impl App {
                     self.close_tab(index);
                 } else {
                     let preview = self.preview_index() == Some(index);
+                    let was_active = self.editor.active == Some(index);
+                    let can_rename = !double
+                        && !preview
+                        && was_active
+                        && self.window.focused
+                        && self.pointer.modifiers.is_empty()
+                        && self
+                            .editor
+                            .documents
+                            .get(index)
+                            .is_some_and(App::can_rename_tab);
+                    self.tabs.rename_pending = can_rename.then_some(id).flatten();
                     self.pointer.pressed_tab = id;
                     self.press_tab(index, (x, y));
                     if double && preview {

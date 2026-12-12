@@ -296,23 +296,24 @@ fn the_tab_menu_renames_a_file_even_outside_the_open_folder() {
 
     app.open_context_menu(MenuTarget::Tab(id), (20.0, 20.0));
     app.run_menu_command(MenuCommand::Rename);
-    let dialog = app.overlays.form_dialog.as_mut().unwrap();
-    assert_eq!(dialog.name.selected_text(), "note");
+    assert_eq!(app.focus, Focus::TabRename);
+    let (_, field) = app.tabs.rename.as_mut().unwrap();
+    assert_eq!(field.selected_text(), "note");
 
-    // 重名时对话框保留并说明原因，文件不动。
-    dialog.name.set_text("other.txt");
-    app.submit_form_dialog();
-    assert!(app.overlays.form_dialog.as_ref().unwrap().error.is_some());
+    // 重名时改名失败、文件不动。
+    field.set_text("other.txt");
+    app.finish_tab_rename(true);
     assert!(file.exists());
+    assert_eq!(
+        app.editor.document(id).unwrap().path.as_deref(),
+        Some(file.as_path())
+    );
 
-    app.overlays
-        .form_dialog
-        .as_mut()
-        .unwrap()
-        .name
-        .set_text("renamed.md");
-    app.submit_form_dialog();
-    assert!(app.overlays.form_dialog.is_none());
+    // 内联重命名为新文件名后，磁盘文件与打开的文档路径同步更新，且保留未保存的修改。
+    app.open_tab_rename(id);
+    app.tabs.rename.as_mut().unwrap().1.set_text("renamed.md");
+    app.finish_tab_rename(true);
+    assert!(app.tabs.rename.is_none());
     let renamed = outside.join("renamed.md");
     assert!(renamed.exists() && !file.exists());
     // 打开的文档跟着换了路径，未保存的修改还在。

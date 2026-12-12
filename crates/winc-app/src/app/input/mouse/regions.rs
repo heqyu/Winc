@@ -515,6 +515,10 @@ impl App {
             .goto_input
             .as_ref()
             .map(|f| (Focus::Prompt, true, f));
+        let tab_rename = self.tabs.rename.as_ref().map(|(_, field)| {
+            let shown = self.tabs.rename_rect.is_some_and(|r| r.contains(x, y));
+            (Focus::TabRename, shown, field)
+        });
         let rename = self.terminal.rename.as_ref().map(|(id, field)| {
             let shown = if let Some(document) = self.terminal.editor_document() {
                 self.editor.active().is_some_and(|doc| doc.id == document)
@@ -556,6 +560,7 @@ impl App {
         visible
             .into_iter()
             .chain(prompt)
+            .chain(tab_rename)
             .chain(rename)
             .chain(terminal_find)
             .chain(tree_filter)

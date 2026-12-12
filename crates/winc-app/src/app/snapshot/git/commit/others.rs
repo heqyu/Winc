@@ -230,6 +230,17 @@ fn the_tree_marks_changes_in_repositories_other_than_the_current_one() {
     assert!(app.git.change_of(&b).is_some(), "仓库的文件夹本身也标记");
     assert!(app.git.change_of(&a).is_some(), "当前仓库的文件夹也一样");
 
+    // 即使当前仓库仍在 a，打开 b 中已修改的文件同样能在行号栏显示改动标记。
+    app.run_action(Action::ShowCommit);
+    app.open_path(&b.join("src/main.rs"));
+    let index = app.editor.active.unwrap();
+    let id = app.editor.documents[index].id;
+    app.update_line_changes(index);
+    app.poll_git();
+    app.fresh_line_changes();
+    assert_eq!(app.git.root.as_ref(), Some(&a));
+    assert!(!app.git.changes.hunks(id).is_empty());
+
     app.remove_repository(&b);
     assert_eq!(app.git.change_of(&untracked), None);
     let _ = std::fs::remove_dir_all(a.parent().unwrap());

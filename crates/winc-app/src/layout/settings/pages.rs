@@ -404,6 +404,7 @@ impl SettingsPage {
                         S::GitPath,
                         S::GitOpenWorktree,
                         S::GitLogPlacement,
+                        S::GitLogAllBranches,
                         S::GitScanDepth,
                         S::GitTrustAllRepositories,
                     ],
@@ -702,9 +703,11 @@ impl Setting {
             | S::DiffInline
             | S::DiffCollapse => SettingsPage::Git,
             S::GitCombinedDiff | S::GitScanDepth => SettingsPage::Git,
-            S::GitInlineBlame | S::GitPullMode | S::GitConfirmPush | S::GitAutoFetch => {
-                SettingsPage::Git
-            }
+            S::GitInlineBlame
+            | S::GitPullMode
+            | S::GitConfirmPush
+            | S::GitAutoFetch
+            | S::GitLogAllBranches => SettingsPage::Git,
             S::GitCommitHistory | S::GitLineCounts => SettingsPage::Git,
             S::GitRememberCredentials | S::GitTrustAllRepositories => SettingsPage::Git,
             S::GitGenerateCommitMessage
