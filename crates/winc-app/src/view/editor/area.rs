@@ -31,6 +31,22 @@ use crate::app::git::merge::MergeTarget;
 /// `index` 超出 `documents` 的范围时 panic。
 pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize) {
     let layout = app.layout;
+    let results = app.bars.results.drawing;
+    // 「只显示匹配的行」的视图和底部的搜索结果视图都按纯文本阅读：不画语言服务器的内联提示、
+    // 诊断、追溯、改动标记等。前者仍可编辑，保留光标；后者由 `results` 单独处理。文本区落在
+    // 结果面板的卡片里时同样按搜索结果视图处理，避免绘制标志漏设时又出现提示。
+    let in_results = layout.results.h > 0.0
+        && layout
+            .results
+            .contains(layout.text.x + 1.0, layout.text.y + 1.0);
+    let search_view = results
+        || app
+            .editor
+            .active()
+            .is_some_and(|doc| doc.folds().is_filtered())
+        || in_results;
+    // 结果视图不按语法着色：正文用主题的默认文字色，只保留搜索命中的底色。
+    let plain = results || in_results;
     let pad = app.text_pad();
     let line_numbers = app.line_numbers_shown();
 
@@ -96,26 +112,35 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         }
     }
     // 鼠标在行号栏上时，所有可折叠的行都绘制箭头（已折叠的行始终绘制）；隐藏行号时不画箭头。
-    let foldable: Vec<usize> = if line_numbers && app.pointer.hover == Hover::Gutter {
+    let foldable: Vec<usize> = if line_numbers && !search_view && app.pointer.hover == Hover::Gutter
+    {
         let tab_width = doc.tab_width(app.editor.tab_width);
         doc.block_starts(segments.iter().flat_map(|r| r.clone()), tab_width)
     } else {
         Vec::new()
     };
-    let brace = matching_brace(app, index);
+    let brace = (!search_view).then(|| matching_brace(app, index)).flatten();
 
     // 文件中的合并冲突标记行。
-    let conflicts = app.conflicts(index);
+    let conflicts = if search_view {
+        std::sync::Arc::new(Vec::new())
+    } else {
+        app.conflicts(index)
+    };
     let mut merge_hits = Vec::new();
 
     // 与 `HEAD` 或已保存的版本比较得到的改动绘制在行号右侧；改动卡片打开的一处在文字区铺一层
     // 底色。
-    app.update_line_changes(index);
+    if !search_view {
+        app.update_line_changes(index);
+    }
     let id = app.editor.documents[index].id;
 
     // 逐行追溯绘制在行号栏左侧额外的一栏中。
-    app.update_blame(id);
-    let blame_w = app.blame_width();
+    if !search_view {
+        app.update_blame(id);
+    }
+    let blame_w = if search_view { 0.0 } else { app.blame_width() };
     let blame = (blame_w > 0.0).then(|| app.blame_of(id)).flatten();
     // 提交时间的范围：最旧的提交色条最淡，最新的最深。
     let ages = blame.as_deref().map(gutter::blame_ages);
@@ -123,9 +148,11 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     // 当前行追溯：光标所在行的末尾写一行说明。
-    let line_blame = app.inline_blame(now);
+    let line_blame = (!search_view).then(|| app.inline_blame(now)).flatten();
     let blame_hover = match app.pointer.hover {
-        Hover::Blame(line) => blame.as_ref().and_then(|b| b.lines.get(line).copied()),
+        Hover::Blame(line) if !search_view => {
+            blame.as_ref().and_then(|b| b.lines.get(line).copied())
+        }
         _ => None,
     };
 
@@ -145,7 +172,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         let lh = app.fonts.line_height;
         // 查找对象是分栏右侧的预览时，匹配位置属于预览文字，不在左侧标注；其他窗格中的文档
         // 不属于查找结果，不标注，也不计入窗口应覆盖的范围（见 `Search::matches_in`）。
-        let show_matches = (layout.search.h > 0.0 || app.vim_highlights())
+        let show_matches = (layout.search.h > 0.0 || app.vim_highlights() || search_view)
             && !app.markdown_focused()
             && app.bars.search.document() == Some(doc.id);
 
@@ -196,7 +223,9 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
                 }
             }
         }
-        let renamed = (!show_matches).then(|| app.lsp_rename_marks(doc)).flatten();
+        let renamed = (!search_view && !show_matches)
+            .then(|| app.lsp_rename_marks(doc))
+            .flatten();
         let screen = Screen {
             app,
             doc,
@@ -221,12 +250,13 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
                 .then(|| line::active_guide(text, caret_line, &visible, tab_width, indent_unit))
                 .flatten(),
             columns: columns.as_deref(),
-            focused: app.focus == Focus::Editor,
+            focused: app.focus == Focus::Editor && !results,
             show_matches,
+            plain,
             // 光标所在的词在屏幕上其他位置的出现。查找条打开时只标注查找结果，重命名时只标注
             // 服务器给出的出现，避免两种底色混杂；屏幕上只有该词本身时不标注。
             renamed,
-            occurrences: (!show_matches && renamed.is_none())
+            occurrences: (!search_view && !show_matches && renamed.is_none())
                 .then(|| Occurrences::of(doc))
                 .flatten()
                 .filter(|o| o.count(text, &segments) >= 2),
@@ -258,16 +288,19 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             problems: app.latex_problem_lines(id),
             http_requests: app.http_request_lines(doc),
             http_mark: app.http_mark(id),
-            lsp_action: app
-                .lsp_action_line()
+            lsp_action: (!search_view)
+                .then(|| app.lsp_action_line())
+                .flatten()
                 .filter(|(doc, _)| *doc == id)
                 .map(|(_, line)| line),
         };
 
         screen.draw_conflict_tints(frame, &conflicts);
         screen.draw_merge_tints(frame);
-        screen.draw_open_hunk(frame);
-        screen.draw_diagnostic_tints(frame);
+        if !search_view {
+            screen.draw_open_hunk(frame);
+            screen.draw_diagnostic_tints(frame);
+        }
         screen.draw_current_lines(frame);
         screen.draw_selections(frame);
         screen.draw_rulers(frame);
@@ -280,7 +313,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         });
         // 专注模式：光标所在段落以外的行画得淡一些。
         let at = doc.selection.head;
-        let focus = (app.focus == Focus::Editor)
+        let focus = (app.focus == Focus::Editor && !search_view)
             .then(|| text.rope())
             .flatten()
             .and_then(|rope| {
@@ -326,7 +359,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
 
     // 主光标的移动动画在行都画完之后绘制：滑动途中经过其他行时不会被后面绘制的行遮住。
     // 前台以外的窗格没有光标，动画状态属于前台的文档。
-    if !app.panes.drawing_background {
+    if !app.panes.drawing_background && !results {
         match scratch.caret {
             CaretDraw::Sliding(target) => {
                 let rect = app.advance_caret(target);
@@ -344,10 +377,14 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
     app.hits.long_lines = scratch.long_hits;
     app.hits.inline_blame = scratch.inline_blame_hit;
     app.hits.http_runs = scratch.http_hits;
-    draw_sticky(app, frame, index);
-    minimap::draw_minimap(app, frame, index);
-    // 滚动条绘制在固定行的上层，使滚动条从上到下是完整的一条。
-    draw_editor_scrollbar(app, frame, index);
+    if !search_view {
+        draw_sticky(app, frame, index);
+    }
+    if !results {
+        minimap::draw_minimap(app, frame, index);
+        // 滚动条绘制在固定行的上层，使滚动条从上到下是完整的一条。
+        draw_editor_scrollbar(app, frame, index);
+    }
 
     if let Some(mut m) = motion {
         let doc = &mut app.editor.documents[index];
@@ -356,7 +393,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         app.motion.fold_motion = Some(m);
     }
 
-    if scratch.ime_cursor.is_some() {
+    if !results && scratch.ime_cursor.is_some() {
         app.ime.cursor = scratch.ime_cursor;
     }
 }
@@ -397,6 +434,8 @@ struct Screen<'a> {
     focused: bool,
     /// 是否标注查找结果。
     show_matches: bool,
+    /// 不按语法着色，正文用主题的默认文字色（底部的搜索结果视图）。
+    plain: bool,
     /// 就地重命名时该符号在文档中的各处出现；未在重命名时为 `None`。
     renamed: Option<&'a crate::app::lsp::RenameMarks>,
     occurrences: Option<Occurrences>,

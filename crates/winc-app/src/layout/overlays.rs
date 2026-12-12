@@ -329,8 +329,6 @@ impl SearchParts {
 pub const RESULTS_ROW_MIN: f32 = 18.0;
 /// 搜索结果面板顶部可拖动的把手所在一行的高度（逻辑像素）。
 pub const RESULTS_HANDLE_H: f32 = 8.0;
-/// 搜索结果面板标题行的高度（逻辑像素）。
-pub const RESULTS_HEADER_H: f32 = BAR_HEIGHT;
 /// 搜索结果面板底部留白（逻辑像素）。
 pub const RESULTS_PAD: f32 = 6.0;
 /// 搜索结果面板最少显示的行数（行）；上限不固定，由窗口当前可用高度决定。
@@ -345,42 +343,38 @@ pub const RESULTS_SOURCE_MIN: f32 = 48.0;
 /// 行数连续变化，拖动上沿时按像素跟手；除了给上方源文件留 [`RESULTS_SOURCE_MIN`] 之外，
 /// 没有固定行数上限，窗口越高、终端面板越窄，能拖出的结果列表就越高。
 pub fn results_max_rows(available: f32, row_h: f32) -> f32 {
-    let fixed = RESULTS_HANDLE_H + RESULTS_HEADER_H + RESULTS_PAD;
+    let fixed = RESULTS_HANDLE_H + SCROLLBAR_HIT + RESULTS_PAD;
     let card_max = (available - 2.0 * ISLAND_GAP - RESULTS_SOURCE_MIN).max(0.0);
     ((card_max - fixed) / row_h).max(RESULTS_MIN_ROWS)
 }
 
-/// 显示 `rows` 行结果时，搜索结果面板卡片的高度（逻辑像素）。
+/// 显示 `rows` 行结果时，搜索结果视图卡片的高度（逻辑像素）。
+///
+/// 文字区下面留出横向滚动条的高度，`rows` 行因此完整可见。
 pub fn results_height(rows: f32, row_h: f32) -> f32 {
-    RESULTS_HANDLE_H + RESULTS_HEADER_H + rows * row_h + RESULTS_PAD
+    RESULTS_HANDLE_H + rows * row_h + SCROLLBAR_HIT + RESULTS_PAD
 }
 
-/// 搜索结果面板上可点击的部位。
+/// 搜索结果视图上可点击的部位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultsHit {
-    /// 关闭面板。
-    Close,
-    /// 顶部把手：上下拖动改变面板高度，双击恢复默认。
+    /// 顶部上沿的整条边：任意横向位置上下拖动都能改变面板高度，双击恢复默认。
     Handle,
-    /// 第 `usize` 条结果：点击让上方源文件跳到该行。
-    Row(usize),
+    /// 正文：点击让上方源文件跳到该行。
+    Text,
 }
 
-/// 搜索结果面板的几何：顶部把手、标题行（标题、摘要、关闭）、下面的结果列表。
+/// 搜索结果视图的几何：顶部把手和下面的正文。
 ///
-/// 绘制、点击和滚动共用这一份；卡片之外仍走编辑区原来的命中顺序。
+/// 正文由编辑器绘制（只读），绘制、点击和滚动共用这一份；卡片之外仍走编辑区原来的命中顺序。
 #[derive(Debug, Clone, Copy)]
 pub struct ResultsParts {
     /// 整张卡片。
     pub card: Rect,
-    /// 顶部可拖动改变高度的把手。
+    /// 顶部可拖动改变高度的整条边；任意横向位置都能按下。
     pub handle: Rect,
-    /// 标题行。
-    pub header: Rect,
-    /// 关闭按钮。
-    pub close: Rect,
-    /// 结果列表区域，行绘制裁剪在这里面。
-    pub list: Rect,
+    /// 正文区域：编辑器在这里画行号和只显示匹配的行。
+    pub text: Rect,
     /// 一行的高度（逻辑像素）。
     pub row_h: f32,
 }
@@ -388,77 +382,31 @@ pub struct ResultsParts {
 impl ResultsParts {
     /// 根据卡片 `card` 和行高 `row_h` 计算各部件的位置。
     pub fn new(card: Rect, row_h: f32) -> ResultsParts {
-        let handle = Rect::new(
-            card.x + ((card.w - 56.0) / 2.0).max(0.0),
-            card.y,
-            56.0_f32.min(card.w),
-            RESULTS_HANDLE_H.min(card.h),
-        );
-        let header = Rect::new(
+        // 整条上沿都能拖动，不只中间一小段：与面板边框的拖动习惯一致。
+        let handle = Rect::new(card.x, card.y, card.w, RESULTS_HANDLE_H.min(card.h));
+        let text = Rect::new(
             card.x,
             card.y + RESULTS_HANDLE_H.min(card.h),
             card.w,
-            (RESULTS_HEADER_H).min((card.h - RESULTS_HANDLE_H).max(0.0)),
-        );
-        let close = Rect::new(
-            card.right() - 6.0 - BUTTON_SMALL,
-            header.y + (header.h - BUTTON_SMALL) / 2.0,
-            BUTTON_SMALL.min(header.w),
-            BUTTON_SMALL.min(header.h),
-        );
-        let list = Rect::new(
-            card.x,
-            header.bottom(),
-            card.w,
-            (card.bottom() - RESULTS_PAD.min(card.h) - header.bottom()).max(0.0),
+            (card.bottom() - RESULTS_PAD.min(card.h) - card.y - RESULTS_HANDLE_H).max(0.0),
         );
         ResultsParts {
             card,
             handle,
-            header,
-            close,
-            list,
+            text,
             row_h,
         }
     }
 
-    /// 返回第 `index` 条结果（从 0 起）所在的矩形，`scroll` 是列表的滚动量（像素）。
-    pub fn row(&self, index: usize, scroll: f32) -> Rect {
-        Rect::new(
-            self.list.x,
-            self.list.y + index as f32 * self.row_h - scroll,
-            self.list.w,
-            self.row_h,
-        )
-    }
-
-    /// 返回纵坐标 `y` 处的结果序号（从 0 起），不检查是否真的有这一条结果。
-    pub fn row_at(&self, y: f32, scroll: f32) -> Option<usize> {
-        (y >= self.list.y && y < self.list.bottom())
-            .then(|| ((y - self.list.y + scroll) / self.row_h).floor() as usize)
-    }
-
-    /// 返回滚动量为 `scroll`、共 `count` 条结果时可见（含只露出一部分）的序号范围，不含末尾。
-    pub fn visible(&self, scroll: f32, count: usize) -> std::ops::Range<usize> {
-        let first = ((scroll / self.row_h).floor().max(0.0) as usize).min(count);
-        let last = (((scroll + self.list.h) / self.row_h).ceil() as usize).min(count);
-        first..last.max(first)
-    }
-
     /// 返回 `(x, y)` 处的可点击部位；点在卡片空白处时返回 `None`（调用方按遮挡处理）。
-    pub fn hit_at(&self, x: f32, y: f32, scroll: f32, count: usize) -> Option<ResultsHit> {
+    pub fn hit_at(&self, x: f32, y: f32) -> Option<ResultsHit> {
         if !self.card.contains(x, y) {
             return None;
         }
         if self.handle.contains(x, y) {
             return Some(ResultsHit::Handle);
         }
-        if self.close.contains(x, y) {
-            return Some(ResultsHit::Close);
-        }
-        self.row_at(y, scroll)
-            .filter(|&index| index < count && self.list.contains(x, y))
-            .map(ResultsHit::Row)
+        self.text.contains(x, y).then_some(ResultsHit::Text)
     }
 }
 

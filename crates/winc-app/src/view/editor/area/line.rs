@@ -67,6 +67,16 @@ impl Screen<'_> {
             caret,
         } = scratch;
         let (text_rect, lh) = (self.text_rect, self.lh);
+        // 只显示匹配行的视图（含底部的搜索结果）按纯文本阅读：不保留内联提示的虚拟宽度，
+        // 也不画语言服务器给出的提示和诊断。文本区落在结果面板的卡片里时同样处理。
+        let results = self.app.bars.results.drawing;
+        let in_results = self.app.layout.results.h > 0.0
+            && self
+                .app
+                .layout
+                .results
+                .contains(self.text_rect.x + 1.0, self.text_rect.y + 1.0);
+        let search_view = results || self.doc.folds().is_filtered() || in_results;
         // 第一段的顶边和基线按 `f64` 计算（见 `Screen::line_y`），基线的算法同 `baseline_in`。
         let y = self.line_y(line);
         let metrics = self.app.metrics.mono;
@@ -160,8 +170,10 @@ impl Screen<'_> {
             parts,
             breaks,
             aligned,
-            // 窗口和可见列只在长行上使用，长行不显示提示。
+            // 窗口和可见列只在长行上使用，长行不显示提示。结果视图不保留提示的虚拟宽度：
+            // 它没有光标，「只显示匹配的行」仍可编辑，保留宽度供光标定位。
             gaps: match (&window, &span, truncated) {
+                _ if results || in_results => text::Gaps::NONE,
                 (None, None, false) => self.doc.inlay_gaps(line),
                 _ => text::Gaps::NONE,
             },
@@ -186,14 +198,18 @@ impl Screen<'_> {
         );
         self.draw_whitespace(frame, &row);
         faded.clear();
-        if self.doc.lsp_attached() {
+        if !search_view && self.doc.lsp_attached() {
             self.faded_columns(&row, faded);
         }
         let cells = self.draw_content(frame, &row, (tokens, faded));
-        self.draw_inlays(frame, &row, inlay_hits);
-        self.draw_swatches(frame, &row);
+        if !search_view {
+            self.draw_inlays(frame, &row, inlay_hits);
+        }
+        if !search_view {
+            self.draw_swatches(frame, &row);
+        }
         self.draw_line_ending(frame, &row);
-        let worst = (self.doc.has_diagnostics())
+        let worst = (!search_view && self.doc.has_diagnostics())
             .then(|| self.draw_diagnostics(frame, (&row, tokens), lsp_hits))
             .flatten();
         let message_end = worst
@@ -203,7 +219,9 @@ impl Screen<'_> {
             (&row, cells, message_end),
             (folded_hits, long_hits, inline_blame_hit),
         );
-        self.draw_carets(frame, &row, ime_cursor, caret);
+        if !results {
+            self.draw_carets(frame, &row, ime_cursor, caret);
+        }
     }
 
     /// 在行号栏中绘制行 `row` 的行号、改动标记、作者、书签或快速修复灯泡、HTTP 请求按钮和折叠
@@ -243,6 +261,11 @@ impl Screen<'_> {
         lexical: &[Token],
         (tokens, merged_tokens): (&mut Vec<Token>, &mut Vec<Token>),
     ) {
+        if self.plain {
+            tokens.clear();
+            merged_tokens.clear();
+            return;
+        }
         // 只为前 `MAX_LINE_CHARS` 个字符着色，其后按普通文本绘制。超长行不改变下一行的高亮状态，
         // 与高亮状态推算的规则相同（截断处可能位于字符串中间）；不换行时只需着色到编辑区右边缘。
         let mut colored = head.len();

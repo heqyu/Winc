@@ -627,6 +627,19 @@ impl Folds {
         self.rebuild_wrapped();
     }
 
+    /// 取走「只显示匹配的行」隐藏的行，交给另一个窗格保管（见 [`Self::put_filter`]）。
+    pub(crate) fn take_filter(&mut self) -> Vec<(usize, usize)> {
+        let filter = std::mem::take(&mut self.filter);
+        self.rebuild();
+        filter
+    }
+
+    /// 换上另一个窗格保管的行筛选。
+    pub(crate) fn put_filter(&mut self, filter: Vec<(usize, usize)>) {
+        self.filter = filter;
+        self.rebuild();
+    }
+
     /// 返回自动换行的设置；未开启时返回 `None`。
     pub(crate) fn wrap(&self) -> Option<&Wrap> {
         self.wrap.as_ref()

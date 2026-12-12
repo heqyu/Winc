@@ -190,14 +190,21 @@ impl App {
         self.dismiss_hover_card();
         // 结果面板在鼠标下时只滚动结果列表，不滚动上方源文件。
         if self.layout.results.contains(x, y) && !self.covered_by_overlay(x, y) {
-            let dy = match delta {
-                MouseScrollDelta::LineDelta(_, lines) => -lines * 3.0 * self.results_parts().row_h,
-                MouseScrollDelta::PixelDelta(p) => {
-                    let scale = (self.frame.renderer.as_ref()).map_or(1.0, |r| r.scale());
-                    -(p.y as f32) / scale
-                }
+            let scale = (self.frame.renderer.as_ref()).map_or(1.0, |r| r.scale());
+            let (dx, dy) = match delta {
+                MouseScrollDelta::LineDelta(cols, lines) => (
+                    cols * 3.0 * self.metrics.cell,
+                    -lines * 3.0 * self.results_parts().row_h,
+                ),
+                MouseScrollDelta::PixelDelta(p) => (p.x as f32 / scale, -(p.y as f32) / scale),
             };
-            self.scroll_results(dy);
+            if dx != 0.0 {
+                self.scroll_results_x(dx);
+            } else if self.pointer.modifiers.shift_key() {
+                self.scroll_results_x(dy);
+            } else {
+                self.scroll_results(dy);
+            }
             return;
         }
         // 在文件中查找的对话框（或辅助栏的「搜索」）在鼠标下、上面没有盖着别的东西时才交给它：

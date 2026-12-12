@@ -294,5 +294,6 @@ impl Document {
     pub(crate) fn clear_folds(&mut self) {
         self.folds.wrap = None;
         self.folds.clear();
+        self.parked.clear_filters();
     }
 }

@@ -50,10 +50,7 @@ mod workspace;
 pub(crate) use editor::{MinimapCache, RulerCache};
 use fields::*;
 use find_bar::draw_search;
-use overlays::{
-    draw_conflict, draw_goto, draw_notice_stack, draw_picker, draw_results,
-    draw_results_scrollbar,
-};
+use overlays::{draw_conflict, draw_goto, draw_notice_stack, draw_picker};
 use status::draw_status;
 use workspace::sidebar::{
     draw_sidebar, draw_sidebar_button, draw_tree_overflow, draw_tree_overflow_closing,
@@ -198,8 +195,7 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.draw_panes(|app, front| draw_pane(app, frame, front));
     draw_pane_dividers(app, frame);
     if layout.results.h > 0.0 {
-        draw_results(app, frame);
-        draw_results_scrollbar(app, frame);
+        editor::draw_results(app, frame);
     }
     // 窗格增减后，变化之前的画面在新布局上淡出。
     app.draw_pane_motion(frame);
