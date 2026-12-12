@@ -157,7 +157,7 @@ fn below_minimum(size: PhysicalSize<u32>, scale: f64) -> bool {
 
 /// 返回缩放比例为 `scale` 时窗口正常显示的内容区大小（物理像素）：`frame` 记录的大小，没有记录
 /// 时为默认大小，均不小于最小尺寸。
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn normal_size(frame: Option<&WindowFrame>, scale: f64) -> PhysicalSize<u32> {
     let (width, height) = frame.map_or((DEFAULT_WIDTH, DEFAULT_HEIGHT), |f| (f.width, f.height));
     winit::dpi::LogicalSize::new(width.max(MIN_WIDTH), height.max(MIN_HEIGHT)).to_physical(scale)
@@ -168,7 +168,7 @@ fn normal_size(frame: Option<&WindowFrame>, scale: f64) -> PhysicalSize<u32> {
 /// winit 按换算之前的内容区大小 `current`（物理像素）等比换算。窗口最小化，或 `current` 小于
 /// 缩放比例为 100%（Windows 的最小缩放比例）时的最小尺寸时，`current` 不是窗口正常显示的大小，
 /// 改用 [`normal_size`]。
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(super) fn rescaled_size(
     current: PhysicalSize<u32>,
     minimized: bool,
@@ -180,7 +180,7 @@ pub(super) fn rescaled_size(
 
 /// 返回窗口从最小化还原后内容区应使用的大小（物理像素）：`current` 小于缩放比例为 `scale` 时的
 /// 最小尺寸时为 [`normal_size`]，否则为 `None`。
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(super) fn restored_size(
     current: PhysicalSize<u32>,
     scale: f64,

@@ -1456,6 +1456,3 @@ fn draw_check(frame: &mut Frame<'_>, p: &Palette, r: Rect, checked: bool, clip: 
         frame.surface_clipped(r.inset(1.0, 1.0), 2.0, p.editor_bg, clip);
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

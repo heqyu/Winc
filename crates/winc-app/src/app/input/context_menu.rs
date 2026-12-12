@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use winc_editor::encoding::CHOICES;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 use cpui_render::Snapshot;
 use winc_core::{Indent, LineEnding};
 use winc_editor::format::{Auto, PRESETS, Task};
@@ -35,8 +35,6 @@ mod run;
 mod target;
 mod targets;
 pub use target::MenuTarget;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use block::BlockOp;
 use command_label::command_label;

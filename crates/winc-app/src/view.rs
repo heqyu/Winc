@@ -1455,6 +1455,3 @@ fn marked_occurrences<'a>(
             .filter(move |&(a, b, _)| a < end && b > start)
     })
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

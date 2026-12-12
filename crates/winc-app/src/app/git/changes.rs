@@ -286,13 +286,6 @@ impl LineChanges {
         self.oid.as_deref().map(|oid| &oid[..oid.len().min(7)])
     }
 
-    /// 测试用：返回文件 `path` 在 `HEAD` 中的内容（基准）；尚未读取或不显示标记时返回 `None`。
-    /// Git 的界面测试只在 Unix 上运行。
-    #[cfg(all(test, unix))]
-    pub(crate) fn base(&self, path: &std::path::Path) -> Option<&str> {
-        self.bases.get(path)?.as_deref()
-    }
-
     /// 返回文档 `doc` 已计算的改动所依据的基准内容；没有改动或基准已作废时返回 `None`。
     fn base_of(&self, doc: &Document) -> Option<Arc<str>> {
         match self.marks.get(&doc.id)?.base {

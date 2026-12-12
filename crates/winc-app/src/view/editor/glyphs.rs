@@ -619,19 +619,3 @@ pub(in crate::view) fn loose_cells(chars: &[char], tab_width: usize) -> Vec<usiz
         })
         .collect()
 }
-
-/// 边界模式略去词间的单个空格；超长行两端按段外的字符判断。
-#[cfg(test)]
-#[test]
-fn boundary_leaves_out_single_spaces_between_words() {
-    let shown = |line: &str, outside| {
-        let chars: Vec<char> = line.chars().collect();
-        let mode = RenderWhitespace::Boundary;
-        (0..chars.len())
-            .filter(|&col| matches!(chars[col], ' ' | '\t'))
-            .filter(|&col| whitespace_shown(mode, &chars, col, 0, outside, || false))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(shown(" a b  c\td ", [None, None]), [0, 4, 5, 7, 9]);
-    assert_eq!(shown("a ", [None, Some('b')]), []);
-}

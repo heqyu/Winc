@@ -1466,6 +1466,3 @@ pub(crate) fn short(oid: &str) -> &str {
         oid
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

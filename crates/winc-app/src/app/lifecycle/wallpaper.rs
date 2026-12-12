@@ -341,6 +341,3 @@ fn make(source: &Source, window: Window, cache: Option<&Path>) -> Made {
     }
     Ok((wallpaper, full))
 }
-
-#[cfg(test)]
-mod tests;

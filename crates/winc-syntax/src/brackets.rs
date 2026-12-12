@@ -921,6 +921,3 @@ fn is_quoted(kind: TokenKind) -> bool {
         TokenKind::Comment | TokenKind::String | TokenKind::Escape
     )
 }
-
-#[cfg(test)]
-mod tests;

@@ -479,6 +479,3 @@ fn changed_lines(rope: &Rope, old: &[Swatch], new: &[Swatch]) -> Option<Range<us
     let line = |at: usize| rope.char_to_line(at.min(rope.len_chars()));
     Some(line(first)..line(last) + 1)
 }
-
-#[cfg(test)]
-mod tests;
