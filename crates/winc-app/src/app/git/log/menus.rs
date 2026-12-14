@@ -65,7 +65,11 @@ impl App {
     /// `root` 是规则文件所在的仓库根目录。每次都重新读取 `.winc/commit-links.json`（用户可能
     /// 刚改过它）；菜单的构建（[`crate::app::input::context_menu::present`]）和执行都经由这里
     /// 的同一套读取逻辑，序号才前后对应。
-    pub(in crate::app) fn commit_link_hits(&self, root: Option<&Path>, subject: &str) -> Vec<usize> {
+    pub(in crate::app) fn commit_link_hits(
+        &self,
+        root: Option<&Path>,
+        subject: &str,
+    ) -> Vec<usize> {
         let links = root.map(winc_config::load_commit_links).unwrap_or_default();
         (links.iter().enumerate())
             .filter(|(_, link)| winc_config::commit_link_url(link, subject).is_some())

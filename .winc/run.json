@@ -16,15 +16,29 @@
       "env": {}
     },
     {
+      "name": "run optimized",
+      "command": "cargo run --profile release-preview --locked -- --new-instance",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    },
+    {
       "name": "run SSH",
-      "command": "WINC_SERVER_DIR=target/remote-server cargo run --release -- --new-instance",
+      "command": "WINC_SERVER_DIR=target/remote-server cargo run --profile release-preview --locked -- --new-instance",
       "args": [],
       "cwd": ".",
       "env": {}
     },
     {
       "name": "check",
-      "command": "cargo check",
+      "command": "cargo check --locked",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "name": "check workspace",
+      "command": "cargo check --workspace --all-targets --locked",
       "args": [],
       "cwd": ".",
       "env": {}

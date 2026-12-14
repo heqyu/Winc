@@ -33,6 +33,7 @@ impl App {
             Setting::VimYankHighlight => self.config.vim_yank_highlight != Some(0),
             Setting::WordWrap => self.config.word_wrap == Some(true),
             Setting::AlignColumns => self.config.align_columns != Some(false),
+            Setting::OpenTablesReadOnly => self.config.open_tables_read_only != Some(false),
             Setting::WholeLines => self.config.whole_lines == Some(true),
             Setting::Minimap => self.config.minimap == Some(true),
             Setting::UnsavedChanges => self.marks_unsaved_changes(),
@@ -191,6 +192,10 @@ impl App {
                 self.config.align_columns = Some(on);
                 self.editor.set_align_columns(on);
                 self.relayout();
+            }
+            Setting::OpenTablesReadOnly => {
+                self.config.open_tables_read_only = Some(on);
+                self.editor.set_lock_tables(on);
             }
             Setting::WholeLines => self.config.whole_lines = Some(on),
             Setting::Minimap => self.config.minimap = Some(on),

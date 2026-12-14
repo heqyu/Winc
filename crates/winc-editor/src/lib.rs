@@ -90,6 +90,10 @@ pub struct Editor {
     align_columns: bool,
     /// 是否用标签显示不可见的控制字符（见 [`Self::set_render_controls`]）。
     render_controls: bool,
+    /// 读好的 CSV、TSV 是否设为只读（见 [`Self::set_lock_tables`]）。
+    lock_tables: bool,
+    /// 已经从磁盘读好过一次的文档：重新读取（换编码、以文本打开）时不再套用打开时的默认只读。
+    loaded: std::collections::HashSet<DocumentId>,
     /// 窗口中当前字体的宽字符步进。
     advance: winc_core::text::Advance,
     /// 默认的制表符显示宽度（列）。
@@ -129,6 +133,8 @@ impl Default for Editor {
             all_locked: false,
             align_columns: true,
             render_controls: true,
+            lock_tables: true,
+            loaded: Default::default(),
             advance: winc_core::text::Advance::GRID,
             tab_width: 4,
             diff_unified: false,
@@ -334,7 +340,17 @@ impl Editor {
         }
         adopt_bookmarks(&mut self.bookmarks, &mut fresh);
         adopt_folds(&mut self.folds, &mut fresh, self.tab_width);
+        // 第一次读好的 CSV、TSV 设为只读；重新读取（换编码、以文本打开）时沿用原来的状态。
+        let first = self.loaded.insert(loaded.id);
         replace_document(doc, fresh, self.file_associations.as_deref());
+        let doc = &mut self.documents[index];
+        let table = doc
+            .path
+            .as_deref()
+            .is_some_and(winc_preview::table::is_delimited);
+        if first && self.lock_tables && table && !new && doc.unsupported.is_none() {
+            doc.set_locked(true);
+        }
         Some(index)
     }
 
@@ -843,6 +859,11 @@ impl Editor {
         for document in &mut self.documents {
             document.set_render_controls(on);
         }
+    }
+
+    /// 设置之后读好的 CSV、TSV 是否设为只读；默认是。已经打开的文档不变。
+    pub fn set_lock_tables(&mut self, lock: bool) {
+        self.lock_tables = lock;
     }
 
     /// 新建一个未命名的空文档并切换到对应标签，返回标签序号（从 0 起）。

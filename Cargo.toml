@@ -112,6 +112,7 @@ doc_markdown = "warn"
 # target 1.4 → 0.9 GB，改一个文件后的增量构建不变。
 [profile.dev]
 debug = "line-tables-only"
+incremental = true
 
 # 依赖在 dev 构建下也开优化，否则字形整形、光栅化和逐像素合成太慢，无法评估交互的流畅度；
 # 自己的 crate 保持 0，编译快。
@@ -177,3 +178,11 @@ opt-level = 2
 
 [profile.release.package.encoding_rs]
 opt-level = 2
+
+# 本地试跑优化过的程序：用 Thin LTO 和并行代码生成缩短构建，保留增量缓存。
+# 正式发布和性能基准仍使用 release，避免混用不同优化产物。
+[profile.release-preview]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+incremental = true

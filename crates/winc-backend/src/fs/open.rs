@@ -4,7 +4,8 @@
 mod tests;
 
 use std::io::{self, Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use super::Metadata;
 use crate::remote;
@@ -35,6 +36,16 @@ const PREFIX: u32 = remote::MAX_READ - (4 << 10);
 enum Source {
     /// 本机上打开的文件。
     Local(std::fs::File),
+    /// 本机上的文件，读完可以关闭，下次读取时按路径重新打开：大文件按需读取时用，两次读取
+    /// 之间不占着文件。
+    LocalPath {
+        /// 文件的路径。
+        path: PathBuf,
+        /// 当前打开着的文件；[`Handle::release`] 之后为 `None`，下次读取时重新打开。
+        ///
+        /// 用 `Arc` 包着：读取时先取出再在锁外读，几个线程可以同时读同一个文件。
+        file: Mutex<Option<Arc<std::fs::File>>>,
+    },
     /// 远端主机上的文件：连接目标和远端的路径。每次读取时按目标取用连接，重新连接之后
     /// 仍然可用。
     Remote(Target, Vec<u8>),
@@ -49,6 +60,15 @@ impl Opened {
     pub fn reader(&mut self) -> io::Result<Box<dyn Read + '_>> {
         match &mut self.source {
             Source::Local(file) => {
+                file.rewind()?;
+                Ok(Box::new(file))
+            }
+            // 还没打开过的文件从路径上打开，读完后由读取器自己关闭。
+            Source::LocalPath { path, file } => {
+                let mut file = match file.get_mut().unwrap_or_else(|e| e.into_inner()).clone() {
+                    Some(file) => file.try_clone()?,
+                    None => std::fs::File::open(path)?,
+                };
                 file.rewind()?;
                 Ok(Box::new(file))
             }
@@ -122,6 +142,10 @@ impl Handle {
     pub fn metadata(&self) -> io::Result<Metadata> {
         match &self.0 {
             Source::Local(file) => file.metadata().map(|m| Metadata::from(&m)),
+            Source::LocalPath { path, file } => match open_file(file, path) {
+                Some(file) => file.metadata().map(|m| Metadata::from(&m)),
+                None => std::fs::metadata(path).map(|m| Metadata::from(&m)),
+            },
             Source::Remote(target, path) => remote::connection(target)?.metadata(path, true),
         }
     }
@@ -134,12 +158,12 @@ impl Handle {
     /// 远端的句柄还有连接的错误。
     pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         match &self.0 {
-            Source::Local(file) => {
-                #[cfg(unix)]
-                return std::os::unix::fs::FileExt::read_at(file, buf, offset);
-                #[cfg(windows)]
-                return std::os::windows::fs::FileExt::seek_read(file, buf, offset);
-            }
+            Source::Local(file) => read_at(file, offset, buf),
+            // 关掉过的文件先按路径重新打开；打开不了时按读取出错处理。
+            Source::LocalPath { path, file } => match open_file(file, path) {
+                Some(file) => read_at(&file, offset, buf),
+                None => Err(io::ErrorKind::NotFound.into()),
+            },
             Source::Remote(target, path) => {
                 let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
                 let (data, _) = remote::connection(target)?.read_range(path, offset, len)?;
@@ -175,14 +199,59 @@ impl Handle {
     pub fn try_clone(&self) -> io::Result<Self> {
         Ok(Self(match &self.0 {
             Source::Local(file) => Source::Local(file.try_clone()?),
+            Source::LocalPath { path, file } => Source::LocalPath {
+                path: path.clone(),
+                file: Mutex::new(file.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+            },
             Source::Remote(target, path) => Source::Remote(target.clone(), path.clone()),
         }))
     }
+
+    /// 关闭本机上打开着的文件，下次读取时按路径重新打开；读取不到内容的大文件在两次读取之间
+    /// 调用，不占着文件。
+    ///
+    /// 只对 [`Handle::open_by_path`] 得到的句柄有用：其他句柄没有文件之外的路径，关掉就再也
+    /// 打不开了。远端的句柄不受影响。
+    pub fn release(&self) {
+        if let Source::LocalPath { file, .. } = &self.0 {
+            *file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+}
+
+/// 按偏移读取本机的文件。
+fn read_at(file: &std::fs::File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::read_at(file, buf, offset);
+    #[cfg(windows)]
+    return std::os::windows::fs::FileExt::seek_read(file, buf, offset);
+}
+
+/// 返回 `file` 中当前打开着的文件；还没有打开过时按路径 `path` 打开并记下，打不开时返回
+/// `None`。
+fn open_file(file: &Mutex<Option<Arc<std::fs::File>>>, path: &Path) -> Option<Arc<std::fs::File>> {
+    let mut held = file.lock().unwrap_or_else(|e| e.into_inner());
+    if held.is_none() {
+        *held = std::fs::File::open(path).ok().map(Arc::new);
+    }
+    held.clone()
 }
 
 impl From<std::fs::File> for Handle {
     fn from(file: std::fs::File) -> Self {
         Self(Source::Local(file))
+    }
+}
+
+impl Handle {
+    /// 按路径打开本机的文件：返回的句柄读完可以 [`Handle::release`]，不占着文件。
+    ///
+    /// 与 [`open`] 不同，不读文件信息；读到文件不存在等错误时在读取时才返回。
+    pub fn open_by_path(path: impl Into<PathBuf>) -> Self {
+        Self(Source::LocalPath {
+            path: path.into(),
+            file: Mutex::new(None),
+        })
     }
 }
 

@@ -14,6 +14,9 @@ use super::*;
 /// 给正在索引的服务器留出应答时间，同时限制等待回退操作的时长。
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// 本机 Hy Jump 需要等待项目搜索和模型应答，普通语言服务器仍使用默认时限。
+pub(super) const HY_JUMP_NAVIGATION_TIMEOUT: Duration = Duration::from_secs(40);
+
 /// 重命名、执行命令与拉取诊断的时限（秒，30）。
 ///
 /// 重命名与执行命令要遍历整个工作区，拉取诊断要检查文件及其依赖，耗时随项目规模增长，大型

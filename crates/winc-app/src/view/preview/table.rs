@@ -62,7 +62,9 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     let (id, sheet_index, scroll) = (doc.id, view.sheet, view.scroll);
     let (selection, card_scroll, card_closed) =
         (view.selection, view.card_scroll, view.card_closed);
+    let frozen = view.frozen;
     let visible_rows = view.visible_rows.clone();
+    let search_rows = view.search_rows.clone();
     let active_filter = view.active_filter().cloned();
     let Some(table) = view.table().map(Arc::clone) else {
         return;
@@ -71,14 +73,26 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         return;
     };
     let filtered = visible_rows.is_some();
-    let display_rows = visible_rows
-        .as_ref()
-        .map_or_else(|| sheet.row_count(), Vec::len);
-    let sheet_row = |display: usize| {
-        visible_rows.as_ref().map_or(display, |rows| {
+    // 查找条开着「只显示匹配的行」时，显示行先按查找过滤（行号是筛选排序后的显示行号）。
+    let mapped = filtered || search_rows.is_some();
+    let display_rows = match (&search_rows, &visible_rows) {
+        (Some(rows), _) => rows.len(),
+        (None, Some(rows)) => rows.len(),
+        _ => sheet.row_count(),
+    };
+    let base_row = |display: usize| {
+        search_rows.as_ref().map_or(display, |rows| {
             rows.get(display).copied().unwrap_or(display)
         })
     };
+    let sheet_row = |display: usize| {
+        let base = base_row(display);
+        visible_rows
+            .as_ref()
+            .map_or(base, |rows| rows.get(base).copied().unwrap_or(base))
+    };
+    // 没有行时没有可钉住的首行。
+    let frozen = frozen && display_rows > 0;
 
     let palette = std::sync::Arc::clone(&app.palette);
 
@@ -101,6 +115,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         frame,
         (id, Arc::as_ptr(&table) as usize, sheet_index),
         sheet,
+        sheet_index,
     );
     let mut edges = Vec::with_capacity(widths.len() + 1);
     edges.push(0.0);
@@ -116,6 +131,12 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     );
     let header = Rect::new(body.x, grid.y, body.w, row_h);
     let numbers = Rect::new(grid.x, body.y, numbers_w, body.h);
+    // 滚动区：冻结首行时钉住的一行占掉顶部一行高。
+    let scroll_clip = if frozen {
+        Rect::new(body.x, body.y + row_h, body.w, (body.h - row_h).max(0.0))
+    } else {
+        body
+    };
     let content = (
         edges.last().copied().unwrap_or(0.0),
         display_rows as f32 * row_h,
@@ -138,7 +159,13 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     layout.size = (display_rows, sheet.columns);
     // 第 `row` 行上边缘的纵坐标（窗口坐标）：先用 `f64` 求出相对视口的位置，行数很多时不失精度。
     let drawn_sy = sy.round();
-    let row_y = |row: usize| body.y + (row as f64 * f64::from(row_h) - drawn_sy) as f32;
+    let row_y = |row: usize| {
+        if frozen && row == 0 {
+            body.y
+        } else {
+            body.y + (row as f64 * f64::from(row_h) - drawn_sy) as f32
+        }
+    };
     // 区域在窗口中的矩形（逻辑像素）：左上角的横纵坐标由列边界和行号换算。列号超出表格时取
     // 最右的边界，区域的宽度为 0。
     let edge = |column: usize| edges.get(column).or(edges.last()).copied().unwrap_or(0.0);
@@ -163,18 +190,23 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         .take_while(|&(_, x, _)| x < body.right())
         .collect();
     let (top, row) = (sy, f64::from(row_h));
-    let first = (top / row).floor() as usize;
+    // 冻结首行时第 0 行钉在顶上（单独画），滚动的从第 1 行起。
+    let first = match frozen {
+        true => ((top / row).floor() as usize + 1).min(display_rows),
+        false => (top / row).floor() as usize,
+    };
     let last = (((top + f64::from(body.h)) / row).ceil() as usize).min(display_rows);
+    let merge_first = if frozen { 0 } else { first };
     let visible = match (columns.first(), columns.last()) {
-        (Some(l), Some(r)) if first < last => Some(Area {
-            top: first,
+        (Some(l), Some(r)) if merge_first < last => Some(Area {
+            top: merge_first,
             left: l.0,
             bottom: last - 1,
             right: r.0,
         }),
         _ => None,
     };
-    let merges: Vec<Area> = if filtered {
+    let merges: Vec<Area> = if mapped {
         Vec::new()
     } else {
         visible.map_or_else(Vec::new, |v| {
@@ -201,60 +233,80 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             .unwrap_or(Area::spanning(head, head))
     };
     let has_cells = sheet.columns > 0 && display_rows > 0;
-    let selected_rect = has_cells.then(|| {
-        area_rect(&Area {
-            bottom: selected.bottom.min(display_rows.saturating_sub(1)),
-            right: selected.right.min(sheet.columns - 1),
-            ..selected
-        })
-    });
-    if let Some(rect) = selected_rect
-        && selected != current
-    {
-        frame.rect_clipped(rect, 0.0, p.selection, body);
-        frame.surface_clipped(area_rect(&current), 0.0, p.editor_bg, body);
+    let clamp_area = |a: &Area| Area {
+        bottom: a.bottom.min(display_rows.saturating_sub(1)),
+        right: a.right.min(sheet.columns.saturating_sub(1)),
+        ..*a
+    };
+    let selected = clamp_area(&selected);
+    let current = clamp_area(&current);
+    // 选中的区域与当前格的底色。冻结首行时行 0 钉在顶上，与滚动区按行分开画：这里只画滚动区，
+    // 钉住的一行在下面钉住的条带里画。
+    let paint = |frame: &mut Frame<'_>, area: &Area, color: cpui_render::Color, surface: bool| {
+        let piece = |frame: &mut Frame<'_>, a: &Area, clip: Rect| {
+            let rect = area_rect(a);
+            if surface {
+                frame.surface_clipped(rect, 0.0, color, clip);
+            } else {
+                frame.rect_clipped(rect, 0.0, color, clip);
+            }
+        };
+        if !frozen {
+            piece(frame, area, body);
+        } else if area.top >= 1 && area.top <= area.bottom {
+            piece(frame, area, scroll_clip);
+        }
+    };
+    if has_cells && selected != current {
+        paint(frame, &selected, p.selection, false);
+        paint(frame, &current, p.editor_bg, true);
     }
 
     // 表格查找的命中：直接在有序切片上二分，零堆分配且不遗漏顶行滚出视口的合并单元格。
-    let table_find = app.table_find_active() && app.preview.table_search.is_for(id, sheet_index);
+    let table_find = app.table_find_active() && app.preview.table_search.is_for(id);
     let find_color = |cell: (usize, usize)| {
         if !table_find {
             return None;
         }
         let search = &app.preview.table_search;
-        search.matches().binary_search(&cell).ok()?;
-        Some(if search.current_match() == Some(cell) {
+        let base = (sheet_index, base_row(cell.0), cell.1);
+        search.matches().binary_search(&base).ok()?;
+        Some(if search.current_match() == Some(base) {
             p.search_current
         } else {
             p.search_match
         })
     };
 
-    // 单元格和格线；合并区域中的格之后整个画。
+    // 单元格和格线；合并区域中的格之后整个画。冻结首行时滚动的内容裁剪在钉住的一行下面。
     for row in first..last {
         let y = row_y(row);
         let raw_row = sheet_row(row);
-        if filtered && row == 0 {
+        if mapped && row == 0 {
             frame.rect_clipped(
                 Rect::new(body.x, y, body.w, row_h),
                 0.0,
                 p.sidebar_bg.alpha(0.5),
-                body,
+                scroll_clip,
             );
         }
         for &(column, x, w) in &columns {
             let cell = Rect::new(x, y, w, row_h);
             // 查找命中铺在文字下面，当前一处用更浓的底色。
             if let Some(color) = find_color((row, column)) {
-                frame.rect_clipped(cell, 0.0, color, body);
+                frame.rect_clipped(cell, 0.0, color, scroll_clip);
             }
             let text = sheet.cell(raw_row, column);
             if text.is_empty() || merges.iter().any(|m| m.contains(row, column)) {
                 continue;
             }
-            draw_cell(app, frame, cell, text, cell.intersect(body));
+            if let Some((from, to)) = app.table_text_cell_range(id, sheet_index, row, column, text)
+            {
+                draw_text_selection_highlight(app, frame, cell, text, from, to, scroll_clip);
+            }
+            draw_cell(app, frame, cell, text, cell.intersect(scroll_clip));
         }
-        let line_color = if filtered && row == 0 {
+        let line_color = if mapped && row == 0 {
             p.border
         } else {
             p.separator
@@ -263,7 +315,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             Rect::new(body.x, y + row_h - 1.0, body.w, 1.0),
             0.0,
             line_color,
-            body,
+            scroll_clip,
         );
     }
     for &(_, x, w) in &columns {
@@ -276,36 +328,154 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             Rect::new(body.x, grid.y, body.w, grid.h),
         );
     }
-    // 合并区域：遮住内部的格线（在选区中的用选区的底色），文字放在整个区域中。
+    // 合并区域：遮住内部的格线（在选区中的用选区的底色），文字放在整个区域中。伸进钉住行的
+    // 合并区域在这里只画滚动区的一段，文字由钉住的那一遍画。
     for merge in &merges {
+        if frozen && merge.top == 0 {
+            if merge.bottom >= 1 {
+                let part = Area { top: 1, ..*merge };
+                let rect = area_rect(&part);
+                let inner = Rect::new(rect.x, rect.y, rect.w - 1.0, rect.h - 1.0);
+                let picked = selected != current && *merge != current && selected.overlaps(merge);
+                if picked {
+                    frame.rect_clipped(inner, 0.0, p.selection, scroll_clip);
+                } else {
+                    frame.surface_clipped(inner, 0.0, p.editor_bg, scroll_clip);
+                }
+            }
+            continue;
+        }
         let rect = area_rect(merge);
         let inner = Rect::new(rect.x, rect.y, rect.w - 1.0, rect.h - 1.0);
         let picked = selected != current && *merge != current && selected.overlaps(merge);
         if picked {
-            frame.rect_clipped(inner, 0.0, p.selection, body);
+            frame.rect_clipped(inner, 0.0, p.selection, scroll_clip);
         } else {
-            frame.surface_clipped(inner, 0.0, p.editor_bg, body);
+            frame.surface_clipped(inner, 0.0, p.editor_bg, scroll_clip);
         }
         // 合并区域的文字在左上角那一格上，命中按这一格记。
         if let Some(color) = find_color((merge.top, merge.left)) {
-            frame.rect_clipped(inner, 0.0, color, body);
+            frame.rect_clipped(inner, 0.0, color, scroll_clip);
         }
         let text = sheet.cell(merge.top, merge.left);
         if !text.is_empty() {
-            draw_cell(app, frame, rect, text, rect.intersect(body));
+            if let Some((from, to)) =
+                app.table_text_cell_range(id, sheet_index, merge.top, merge.left, text)
+            {
+                draw_text_selection_highlight(app, frame, rect, text, from, to, scroll_clip);
+            }
+            draw_cell(app, frame, rect, text, rect.intersect(scroll_clip));
         }
     }
 
-    // 选中的区域外面一圈边框。
-    if let Some(rect) = selected_rect {
-        let edge = 2.0;
-        for side in [
-            Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 1.0, edge),
-            Rect::new(rect.x - 1.0, rect.bottom() - 1.0, rect.w + 1.0, edge),
-            Rect::new(rect.x - 1.0, rect.y - 1.0, edge, rect.h + 1.0),
-            Rect::new(rect.right() - 1.0, rect.y - 1.0, edge, rect.h + 2.0),
-        ] {
-            frame.rect_clipped(side, 0.0, p.accent, body);
+    // 冻结的首行：钉在滚动区上面。先铺冻结行的底色遮住滚到下面的内容，再画选区底色、格线、
+    // 合并区域和单元格。
+    if frozen {
+        let strip = Rect::new(body.x, body.y, body.w, row_h);
+        frame.rect_clipped(strip, 0.0, p.frozen_row, body);
+        if has_cells && selected != current && selected.top == 0 {
+            let row0 = Area {
+                bottom: 0,
+                ..selected
+            };
+            frame.rect_clipped(area_rect(&row0), 0.0, p.selection, strip);
+            if current.top == 0 {
+                let cur = Area {
+                    bottom: 0,
+                    ..current
+                };
+                frame.surface_clipped(area_rect(&cur), 0.0, p.frozen_row, strip);
+            }
+        }
+        for &(column, x, w) in &columns {
+            let cell = Rect::new(x, strip.y, w, row_h);
+            if let Some(color) = find_color((0, column)) {
+                frame.rect_clipped(cell, 0.0, color, strip);
+            }
+            let text = sheet.cell(sheet_row(0), column);
+            if text.is_empty() || merges.iter().any(|m| m.contains(0, column)) {
+                continue;
+            }
+            if let Some((from, to)) = app.table_text_cell_range(id, sheet_index, 0, column, text) {
+                draw_text_selection_highlight(app, frame, cell, text, from, to, strip);
+            }
+            draw_cell(app, frame, cell, text, cell.intersect(strip));
+        }
+        for merge in &merges {
+            if merge.top != 0 {
+                continue;
+            }
+            let rect = area_rect(&Area {
+                bottom: 0,
+                ..*merge
+            });
+            let inner = Rect::new(rect.x, rect.y, rect.w - 1.0, rect.h - 1.0);
+            let picked = selected != current && *merge != current && selected.overlaps(merge);
+            if picked {
+                frame.rect_clipped(inner, 0.0, p.selection, strip);
+            } else {
+                frame.surface_clipped(inner, 0.0, p.frozen_row, strip);
+            }
+            if let Some(color) = find_color((0, merge.left)) {
+                frame.rect_clipped(inner, 0.0, color, strip);
+            }
+            let text = sheet.cell(sheet_row(0), merge.left);
+            if !text.is_empty() {
+                if let Some((from, to)) =
+                    app.table_text_cell_range(id, sheet_index, 0, merge.left, text)
+                {
+                    draw_text_selection_highlight(app, frame, rect, text, from, to, strip);
+                }
+                draw_cell(app, frame, rect, text, rect.intersect(strip));
+            }
+        }
+        for &(_, x, w) in &columns {
+            frame.rect_clipped(
+                Rect::new(x + w - 1.0, strip.y, 1.0, row_h),
+                0.0,
+                p.separator,
+                strip,
+            );
+        }
+        frame.rect_clipped(
+            Rect::new(strip.x, strip.y + row_h - 1.0, strip.w, 1.0),
+            0.0,
+            p.separator,
+            strip,
+        );
+    }
+
+    // 选中的区域外面一圈边框：冻结首行时分钉住的行和滚动区两段画。
+    if has_cells {
+        let draw_border = |frame: &mut Frame<'_>, rect: Rect, clip: Rect| {
+            let edge = 2.0;
+            for side in [
+                Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 1.0, edge),
+                Rect::new(rect.x - 1.0, rect.bottom() - 1.0, rect.w + 1.0, edge),
+                Rect::new(rect.x - 1.0, rect.y - 1.0, edge, rect.h + 1.0),
+                Rect::new(rect.right() - 1.0, rect.y - 1.0, edge, rect.h + 2.0),
+            ] {
+                frame.rect_clipped(side, 0.0, p.accent, clip);
+            }
+        };
+        if !frozen {
+            draw_border(frame, area_rect(&selected), body);
+        } else {
+            if selected.top == 0 {
+                let strip = Rect::new(body.x, body.y, body.w, row_h);
+                let rect = area_rect(&Area {
+                    bottom: 0,
+                    ..selected
+                });
+                draw_border(frame, rect, strip);
+            }
+            if selected.bottom >= 1 {
+                let rest = Area {
+                    top: selected.top.max(1),
+                    ..selected
+                };
+                draw_border(frame, area_rect(&rest), scroll_clip);
+            }
         }
     }
 
@@ -397,6 +567,11 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         .as_ref()
         .is_some_and(|f| f.columns.values().any(|c| c.is_active()));
     frame.surface(numbers, p.sidebar_bg);
+    let numbers_clip = if frozen {
+        Rect::new(grid.x, body.y + row_h, numbers_w, (body.h - row_h).max(0.0))
+    } else {
+        numbers
+    };
     for row in first..last {
         let y = row_y(row);
         let cell = Rect::new(grid.x, y, numbers_w, row_h);
@@ -407,7 +582,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             app,
             frame,
             cell,
-            numbers,
+            numbers_clip,
             &(raw_row + 1).to_string(),
             picked,
             false,
@@ -415,7 +590,51 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             0.0,
         );
     }
-    frame.surface(Rect::new(grid.x, grid.y, numbers_w, row_h), p.sidebar_bg);
+    if frozen {
+        let strip = Rect::new(grid.x, body.y, numbers_w, row_h);
+        let picked = (selected.top..=selected.bottom).contains(&0);
+        let raw_row = sheet_row(0);
+        draw_label(
+            app,
+            frame,
+            strip,
+            strip,
+            &(raw_row + 1).to_string(),
+            picked,
+            false,
+            false,
+            0.0,
+        );
+    }
+    let corner = Rect::new(grid.x, grid.y, numbers_w, row_h);
+    frame.surface(corner, p.sidebar_bg);
+    let mut freeze_button = Rect::default();
+    if has_cells {
+        let button = Rect::new(
+            corner.x + (corner.w - 16.0) / 2.0,
+            corner.y + (corner.h - 16.0) / 2.0,
+            16.0,
+            16.0,
+        );
+        freeze_button = button;
+        let hovered = button.contains(mx, my);
+        if hovered {
+            frame.rect_clipped(button, [RADIUS_ROW; 4], p.hover, corner);
+        }
+        let color = if frozen {
+            p.accent
+        } else if hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        icons::pin(
+            frame,
+            (button.x + button.w / 2.0, button.y + button.h / 2.0),
+            color,
+            corner,
+        );
+    }
     frame.rect(Rect::new(grid.x, body.y - 1.0, grid.w, 1.0), p.border);
     frame.rect(Rect::new(body.x - 1.0, grid.y, 1.0, grid.h), p.border);
 
@@ -431,6 +650,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     // 当前格的卡片：只选了一格（或一个合并区域）、文字没有显示全时浮在格子旁边；拖着选的
     // 时候、按 Esc 收起以后不显示。
     app.preview.table_layout.card = Rect::default();
+    app.preview.table_layout.card_text = None;
     let text = if has_cells {
         sheet.cell(sheet_row(current.top), current.left)
     } else {
@@ -452,7 +672,17 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             sheet_index,
             (sheet_row(current.top), current.left),
         );
-        draw_cell_card(app, frame, (body, cell), (id, key), text, card_scroll);
+        draw_cell_card(
+            app,
+            frame,
+            (body, cell),
+            (id, key),
+            (current.top, current.left),
+            text,
+            card_scroll,
+        );
+    } else {
+        app.clear_table_card_selection();
     }
 
     let content = (body.w + max_scroll.0, body.h + max_scroll.1 as f32);
@@ -469,6 +699,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     layout.edges = edges;
     layout.header_filters = header_filters;
     layout.clear_filters_btn = Rect::default();
+    layout.freeze_button = freeze_button;
+    layout.frozen = frozen;
     layout.sheets.clear();
     (layout.bar, layout.bar_max) = (Rect::default(), 0.0);
     if let Some(bar) = bar {
@@ -539,6 +771,7 @@ fn draw_cell_card(
     frame: &mut Frame<'_>,
     (body, cell): (Rect, Rect),
     (id, (table, sheet, at)): (DocumentId, (usize, usize, (usize, usize))),
+    card_cell: (usize, usize),
     text: &str,
     scroll: f32,
 ) {
@@ -576,6 +809,22 @@ fn draw_cell_card(
 
     crate::view::draw_floating_bar(frame, p, card, body);
     let clip = card.inset(1.0, CARD_PAD - 4.0).intersect(body);
+    // 卡片里拖选的文字：选中片段的底色画在文字下面。
+    for (index, from, to) in app.table_card_line_ranges_for(&lines, card_cell) {
+        let Some(line) = lines.get(index) else {
+            continue;
+        };
+        let top = card.y + CARD_PAD + index as f32 * line_h - drawn_scroll(scroll);
+        if top + line_h < card.y || top > card.bottom() {
+            continue;
+        }
+        let prefix = |count: usize| -> String { line.chars().take(count).collect() };
+        let x1 = card.x + CARD_PAD + frame.measure(Font::ui(size), &prefix(from));
+        let x2 = card.x + CARD_PAD + frame.measure(Font::ui(size), &prefix(to));
+        if x2 > x1 {
+            frame.rect_clipped(Rect::new(x1, top, x2 - x1, line_h), 2.0, p.selection, clip);
+        }
+    }
     for (i, line) in lines.iter().enumerate() {
         let top = card.y + CARD_PAD + i as f32 * line_h - drawn_scroll(scroll);
         if top + line_h < card.y || top > card.bottom() {
@@ -593,6 +842,12 @@ fn draw_cell_card(
         let thumb = Rect::new(track.right() - 3.0, y, 3.0, thumb_h);
         frame.rect_clipped(thumb, 1.5, p.scrollbar, card);
     }
+    app.preview.table_layout.card_text = Some(crate::app::preview::tables::CardText {
+        lines: lines.clone(),
+        origin: (card.x + CARD_PAD, card.y + CARD_PAD),
+        line_h,
+        scroll,
+    });
     app.preview.table_layout.card_lines = Some((key, lines));
 }
 
@@ -657,6 +912,48 @@ fn wrap(frame: &mut Frame<'_>, text: &str, size: f32, max: f32) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+/// 在单元格文字下面画出选中的字符片段 `from..to`（从 0 起的字符下标）。
+///
+/// 与 [`draw_cell`] 一样只取第一行、数字靠右；超出格宽的部分裁掉。
+fn draw_text_selection_highlight(
+    app: &App,
+    frame: &mut Frame<'_>,
+    cell: Rect,
+    text: &str,
+    from: usize,
+    to: usize,
+    clip: Rect,
+) {
+    let p = &*app.palette;
+    let size = app.fonts.ui;
+    let room = cell.w - 2.0 * PAD;
+    if room <= 0.0 || from >= to {
+        return;
+    }
+    let line = text.split('\n').next().unwrap_or(text);
+    let line = line.trim_end_matches('\r');
+    let chars: Vec<char> = line.chars().collect();
+    let (from, to) = (from.min(chars.len()), to.min(chars.len()));
+    if from >= to {
+        return;
+    }
+    let prefix = |count: usize| -> String { chars[..count].iter().collect() };
+    let line_w = frame.measure(Font::ui(size), line);
+    let numeric = parse_numeric(line).is_some();
+    let left = if numeric && line_w <= room {
+        cell.right() - PAD - line_w
+    } else {
+        cell.x + PAD
+    };
+    let total = line_w.min(room);
+    let x1 = left + frame.measure(Font::ui(size), &prefix(from)).min(total);
+    let x2 = left + frame.measure(Font::ui(size), &prefix(to)).min(total);
+    if x2 > x1 {
+        let rect = Rect::new(x1, cell.y + 2.0, x2 - x1, (cell.h - 4.0).max(0.0));
+        frame.rect_clipped(rect, 2.0, p.selection, clip);
+    }
 }
 
 /// 绘制一个单元格的文字：只取第一行，放不下时截短；看起来是数字的靠右。
@@ -850,25 +1147,45 @@ fn column_widths(
     frame: &mut Frame<'_>,
     key: (DocumentId, usize, usize),
     sheet: &Sheet,
+    sheet_index: usize,
 ) -> Vec<f32> {
-    if let Some((cached, widths)) = &app.preview.table_layout.widths
-        && *cached == key
-    {
-        return widths.clone();
-    }
-    let size = app.fonts.ui;
-    let mut widths = vec![COLUMN_MIN; sheet.columns];
-    for r in 0..sheet.row_count().min(MEASURED_ROWS) {
-        for (column, text) in sheet.row(r).enumerate() {
-            let first = text.lines().next().unwrap_or_default();
-            let spans = sheet.merge_at(r, column).is_some_and(|m| m.right > m.left);
-            if first.is_empty() || spans {
-                continue;
+    let (id, _, _) = key;
+    // 拖动过列边界的列按调整后的宽度显示，其余列按内容定宽。调整过的宽度记在文档的表格状态中，
+    // 缓存里只放按内容量出的宽度。
+    let manual: Vec<(usize, f32)> = (app.editor.documents.iter())
+        .find(|d| d.id == id)
+        .and_then(|d| d.table.as_deref())
+        .map(|view| {
+            (view.widths.iter())
+                .filter(|((sheet, _), _)| *sheet == sheet_index)
+                .map(|(&(_, column), &width)| (column, width))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut widths = match &app.preview.table_layout.widths {
+        Some((cached, widths)) if *cached == key => widths.clone(),
+        _ => {
+            let size = app.fonts.ui;
+            let mut widths = vec![COLUMN_MIN; sheet.columns];
+            for r in 0..sheet.row_count().min(MEASURED_ROWS) {
+                for (column, text) in sheet.row(r).enumerate() {
+                    let first = text.lines().next().unwrap_or_default();
+                    let spans = sheet.merge_at(r, column).is_some_and(|m| m.right > m.left);
+                    if first.is_empty() || spans {
+                        continue;
+                    }
+                    let w = frame.measure(Font::ui(size), first) + 2.0 * PAD;
+                    widths[column] = widths[column].max(w.min(COLUMN_MAX).ceil());
+                }
             }
-            let w = frame.measure(Font::ui(size), first) + 2.0 * PAD;
-            widths[column] = widths[column].max(w.min(COLUMN_MAX).ceil());
+            app.preview.table_layout.widths = Some((key, widths.clone()));
+            widths
+        }
+    };
+    for (column, width) in manual {
+        if let Some(slot) = widths.get_mut(column) {
+            *slot = width;
         }
     }
-    app.preview.table_layout.widths = Some((key, widths.clone()));
     widths
 }

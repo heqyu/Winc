@@ -1468,7 +1468,8 @@ fn read_large(
     let raw = if winc_backend::is_remote(path) {
         open_remote_large(opened, progress)?
     } else {
-        LargeText::open_counting(opened.into_handle(), progress)?
+        // 按路径重新打开，读完一段可以关掉句柄（`LargeText::release_file`）。
+        LargeText::open_counting(winc_backend::fs::Handle::open_by_path(path), progress)?
     };
     match chosen {
         Some(Encoding::Binary) => Ok((raw, Encoding::Binary)),

@@ -128,6 +128,16 @@ cargo run --release -- <路径>        # 打开文件或目录
 
 ## 开发
 
+只检查编译错误时，优先用 `cargo check`，不生成应用二进制，也不运行测试：
+
+```bash
+cargo check --locked                           # 检查默认成员 winc 及其依赖
+cargo check -p winc-editor --locked              # 只检查正在修改的 crate 及其依赖
+cargo check --workspace --all-targets --locked  # 检查整个工作区，包括测试等目标
+```
+
+Winc 的运行菜单提供 `check` 和 `check workspace`，分别对应上面的第一条和第三条命令。开发 profile 已开启增量编译；保留 `target/`，不要在每次修改后运行 `cargo clean`，也不要设置 `CARGO_INCREMENTAL=0` 覆盖项目配置。需要生成可执行文件或运行测试时，再用 `cargo build`、`cargo run` 或 `cargo test`。
+
 ```bash
 cargo xtask test                    # 在 macOS 和 Linux 上只测和 HEAD 相比改动涉及的 crate
 cargo xtask test --all              # 在 macOS 和 Linux 上测试整个 workspace
@@ -135,6 +145,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo xtask bench                   # 测启动、内存、滚动，对照性能预算
 ```
+
+本地试跑优化版可用 `cargo run --profile release-preview --locked -- --new-instance`。该配置使用 Thin LTO、并行代码生成和增量编译，在 `target/release-preview/` 下独立缓存，首次使用仍需构建。正式发布和性能基准继续用 `--release`。可给 `cargo check` 或 `cargo build` 加 `--timings`，在 `target/cargo-timings/` 查看耗时报告。
 
 在 Windows 上，运行 `cargo test --workspace --locked --no-fail-fast` 测试整个 workspace。
 

@@ -32,6 +32,11 @@ pub const PICKER_MAX_ROWS: usize = 10;
 pub const PLACES_FOOTER: f32 = 28.0;
 /// 位置浮窗的宽度（逻辑像素）：放得下文件名、行号和一行代码；窄窗口下随编辑区收窄。
 const PLACES_WIDTH: f32 = 720.0;
+/// 调整过大小后允许的最小宽度、最小高度（逻辑像素）：再小就放不下标题行和一行结果。
+const PLACES_MIN_WIDTH: f32 = 320.0;
+const PLACES_MIN_HEIGHT: f32 = 96.0;
+/// 指针离浮窗右边界、下边界多近时可以按下拖动（逻辑像素）。
+const PLACES_EDGE: f32 = 4.0;
 /// 位置浮窗与名字所在行之间的间距（逻辑像素）。
 const PLACES_GAP: f32 = 4.0;
 
@@ -320,7 +325,13 @@ impl App {
             return;
         };
         let editor = self.layout.editor;
-        let w = PLACES_WIDTH.min(editor.w - 24.0).max(0.0);
+        // 拖动过边缘时按记下的大小，宽度、高度都限制在编辑区内；没有调整过时按条目数定大小。
+        let resized = self.state.places_size;
+        let max_w = (editor.w - 24.0).max(0.0);
+        let w = resized
+            .map_or(PLACES_WIDTH, |size| size.0)
+            .max(PLACES_MIN_WIDTH.min(max_w))
+            .min(max_w);
         let chrome = BAR_HEIGHT + 2.0 * PICKER_PAD + PLACES_FOOTER;
         let fit = |space: f32| ((space - chrome) / PICKER_ROW).floor().max(0.0) as usize;
         let wanted = self.overlays.picker.hits.len().clamp(1, PICKER_MAX_ROWS);
@@ -336,8 +347,15 @@ impl App {
         let below = editor.bottom() - 8.0 - (top + line_h + PLACES_GAP);
         let above = top - PLACES_GAP - (editor.y + 8.0);
         let up = fit(below) < wanted && above > below;
-        let rows = wanted.min(fit(if up { above } else { below })).max(1);
-        let h = chrome + rows as f32 * PICKER_ROW;
+        let space = if up { above } else { below };
+        let rows = wanted.min(fit(space)).max(1);
+        // 调整过高度时用它，放不下时收到可用空间以内；最小为标题行加一行结果。
+        let min_h = (chrome + PICKER_ROW).max(PLACES_MIN_HEIGHT);
+        let max_h = space.max(min_h);
+        let h = match resized {
+            Some(size) => size.1.max(min_h).min(max_h),
+            None => (chrome + rows as f32 * PICKER_ROW).min(max_h).max(min_h),
+        };
         let right = editor.right() - SCROLLBAR_HIT - 8.0;
         let x = (x - 12.0).min(right - w).max(editor.x + 8.0).round();
         let y = if up {
@@ -347,6 +365,52 @@ impl App {
             top + line_h + PLACES_GAP
         };
         self.layout.picker = Rect::new(x, y.round(), w, h);
+    }
+
+    /// 返回指针 (`x`, `y`) 指向的位置浮窗边缘：（是否右边界，是否下边界）。
+    ///
+    /// 右边界沿着整条边、下边界沿着整条底边都算；列表有滚动条时滚动条先于它接住按下，不会争抢。
+    /// 浮窗没打开或不是「用法」这类位置浮窗时返回 `None`。
+    pub(in crate::app) fn places_edge_at(&self, x: f32, y: f32) -> Option<(bool, bool)> {
+        if !self.overlays.picker.open || self.overlays.picker.places.is_none() {
+            return None;
+        }
+        let rect = self.layout.picker;
+        let near_right = (x - rect.right()).abs() <= PLACES_EDGE
+            && y >= rect.y - PLACES_EDGE
+            && y <= rect.bottom() + PLACES_EDGE;
+        let near_bottom = (y - rect.bottom()).abs() <= PLACES_EDGE
+            && x >= rect.x - PLACES_EDGE
+            && x <= rect.right() + PLACES_EDGE;
+        (near_right || near_bottom).then_some((near_right, near_bottom))
+    }
+
+    /// 按下位置浮窗的右边界、下边界后拖动：按拖动的距离调整大小。
+    pub(in crate::app) fn drag_places_edge(
+        &mut self,
+        (x, y): (f32, f32),
+        (right, bottom): (bool, bool),
+        (from, size): ((f32, f32), (f32, f32)),
+    ) {
+        let mut size = size;
+        if right {
+            size.0 = (size.0 + x - from.0).max(PLACES_MIN_WIDTH);
+        }
+        if bottom {
+            size.1 = (size.1 + y - from.1).max(PLACES_MIN_HEIGHT);
+        }
+        self.state.places_size = Some(size);
+        self.relayout();
+        self.request_redraw();
+    }
+
+    /// 把位置浮窗的大小记进状态文件：下次打开同一处位置、下次启动都沿用。
+    pub(in crate::app) fn remember_places_size(&mut self) {
+        let Some(size) = self.state.places_size else {
+            return;
+        };
+        let size = (size.0.round(), size.1.round());
+        self.update_state(move |state| state.places_size = Some(size));
     }
 
     /// 面板是否为分支选择器或位置选择器。

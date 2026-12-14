@@ -638,7 +638,19 @@ impl App {
             Drag::MarkdownText => self.drag_markdown(x, y),
             Drag::MarkdownBlock => self.drag_markdown_block(x, y),
             Drag::ImageResize => self.drag_image_resize(x),
-            Drag::TableCells => self.drag_table(x, y),
+            Drag::TableText => self.drag_table(x, y),
+            Drag::TableCard => self.drag_table_card(x, y),
+            Drag::TableColumn {
+                column,
+                start_x,
+                start_width,
+            } => self.drag_table_column(column, start_x, start_width, x),
+            Drag::PlacesResize {
+                right,
+                bottom,
+                from,
+                size,
+            } => self.drag_places_edge((x, y), (right, bottom), (from, size)),
             Drag::Field => {
                 if let Some(field) = self.focused_field() {
                     let pos = field.view.position_at_point(x, y);

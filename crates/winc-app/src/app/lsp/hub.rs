@@ -709,6 +709,14 @@ impl Hub {
             )
         );
         let timeout = match &request {
+            Request::Definition(_) | Request::References { .. }
+                if key.args.iter().any(|arg| {
+                    std::path::Path::new(arg).ends_with("vsc-llm-jump/winc/server.js")
+                }) =>
+            {
+                // Hy Jump 在 Lua 导航时可能先做项目搜索，再进行两轮模型请求。
+                super::features::HY_JUMP_NAVIGATION_TIMEOUT
+            }
             Request::Interactive(
                 InteractiveRequest::Execute(_)
                 | InteractiveRequest::Rename { .. }
