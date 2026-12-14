@@ -1,4 +1,8 @@
 //! 模糊匹配：子序列匹配和打分，文件多时分成几个线程计算。
+//!
+//! 查询里的拉丁字母也能匹配汉字的拼音首字母（见 `pinyin.rs`）：`xm` 能找到 `项目.md`。
+
+use pinyin::hits;
 
 use super::*;
 
@@ -70,7 +74,7 @@ pub(super) fn normalize(query: &str) -> String {
 ///
 /// `str::to_lowercase` 会把个别字符变成两个（`İ` → `i̇`），字符下标就与原路径对不上；
 /// 这里只取第一个，查询和路径使用同一个函数，因此匹配结果一致。
-fn fold(c: char) -> char {
+pub(super) fn fold(c: char) -> char {
     if c.is_ascii() {
         c.to_ascii_lowercase()
     } else {
@@ -115,7 +119,8 @@ fn is_subsequence(needle: &[char], path: &str) -> bool {
 
     for c in path.chars() {
         match rest.peek() {
-            Some(&&want) if fold(c) == want => {
+            // 汉字也可以按拼音首字母匹配。
+            Some(&&want) if hits(c, want) => {
                 rest.next();
             }
             Some(_) => {}
@@ -176,13 +181,13 @@ fn align(
     let haystack = &lower[..];
     let name_start = haystack.len() - file.name.chars().count();
 
-    // 先从前往后找出每个字符第一次出现的位置。
+    // 先从前往后找出每个字符第一次出现的位置。汉字按拼音首字母匹配时要看原来的字符：小写的
+    // 掩码查不到表。
     let mut hay = 0;
     for &c in needle {
-        let found = haystack[hay..].iter().position(|&h| h == c)?;
-        hay += found;
-        positions.push(hay);
-        hay += 1;
+        let found = (hay..original.len()).find(|&i| hits(original[i], c))?;
+        hay = found + 1;
+        positions.push(found);
     }
 
     // 每个查询字符的命中位置有两种对齐方式，各算一遍分取较高者：往回收（`src/lib.rs` 中找
@@ -194,11 +199,11 @@ fn align(
         let mut limit = limit;
         for i in (0..positions.len()).rev() {
             let c = needle[i];
-            let pos = haystack[..limit].iter().rposition(|&h| h == c)?;
+            let pos = (0..limit).rfind(|&h| hits(original[h], c))?;
             positions[i] = pos;
             limit = pos;
         }
-        let points = rate(positions, haystack, original, name_start, needle.len());
+        let points = rate(positions, haystack, original, name_start, needle);
         if let Some(keep) = keep.as_deref_mut()
             && (points > best || keep.is_empty())
         {
@@ -217,7 +222,7 @@ fn rate(
     haystack: &[char],
     original: &[char],
     name_start: usize,
-    needle: usize,
+    needle: &[char],
 ) -> u32 {
     let mut total: u32 = 0;
     let mut run: u32 = 0;
@@ -226,10 +231,13 @@ fn rate(
     for (i, &pos) in positions.iter().enumerate() {
         let mut points: u32 = 10;
 
-        // 词首：路径开头、分隔符后面，或小写到大写的转换处（`fooBar` 中的 `B`）。
+        // 词首：路径开头、分隔符后面、小写到大写的转换处（`fooBar` 中的 `B`），以及按拼音首字母
+        // 命中的汉字（`项目` 中的 `项` 按 `x` 命中，与英文的词首一样对待）。
+        let pinyin = haystack[pos] != needle[i] && pinyin::initial_is(original[pos], needle[i]);
         let boundary = pos == 0
             || matches!(haystack[pos - 1], '/' | '_' | '-' | '.' | ' ')
-            || (original[pos].is_uppercase() && original[pos - 1].is_lowercase());
+            || (original[pos].is_uppercase() && original[pos - 1].is_lowercase())
+            || pinyin;
         if boundary {
             points += 15;
         }
@@ -257,7 +265,7 @@ fn rate(
 
     // 命中越靠前、占路径的比例越高，分数越高；路径越长，扣分越多。
     let span = positions[positions.len() - 1] - positions[0] + 1;
-    let density = (needle as u32 * 20 / span.max(1) as u32).min(20);
+    let density = (needle.len() as u32 * 20 / span.max(1) as u32).min(20);
     let start_bonus = 20u32.saturating_sub(positions[0] as u32);
     let length_penalty = (haystack.len() as u32 / 8).min(30);
 

@@ -245,7 +245,12 @@ pub fn root_markers(language: &str) -> &'static [&'static str] {
         }
         // lua-language-server 读取工作区根目录中的 `.luarc.json` 与 `.luarc.jsonc`；
         // 手动配置的 EmmyLua（emmylua_ls）读取 `.emmyrc.json` 与 `.emmyrc.jsonc`。
-        "lua" => &[".luarc.json", ".luarc.jsonc", ".emmyrc.json", ".emmyrc.jsonc"],
+        "lua" => &[
+            ".luarc.json",
+            ".luarc.jsonc",
+            ".emmyrc.json",
+            ".emmyrc.jsonc",
+        ],
         // texlab 以这些文件所在的目录为编译的根目录。
         "latex" => &[
             ".texlabroot",

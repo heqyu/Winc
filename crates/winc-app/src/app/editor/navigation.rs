@@ -4,6 +4,9 @@
 //! 只把当前项更新为新位置；换了文件，或一次跳出超过 [`FAR`] 行（转到定义、转到行、点击很远的位置、
 //! 查找跳到下一处）时，才在当前项之后添加新项，并丢弃其后可前进的项。
 //! 编辑引起的光标移动（粘贴一大段、格式化）不算跳转。
+//!
+//! 表格（xlsx 工作簿、只看表格的 csv）没有文字光标，记录的是选中的单元格（页签、行、列）：换了
+//! 页签或跳出超过 [`FAR`] 行同样算跳转，后退、前进时放回那一页的那一格。
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +21,12 @@ const LIMIT: usize = 50;
 /// 同一个文件内，光标一次移动超过多少行才算跳转（行，取自调参）。
 const FAR: usize = 10;
 
+/// 表格中选中的单元格：（页签，行，列）。
+type Cell = (usize, usize, usize);
+
+/// 上一次观察到的位置：文档、光标（字符偏移）、版本号和表格中的单元格。
+type Seen = (DocumentId, usize, u64, Option<Cell>);
+
 /// 去过的一个位置，按行列而不是字符偏移记录：前面的行被修改后，回来时仍大致在原处。
 #[derive(Debug, Clone, PartialEq)]
 struct Spot {
@@ -29,6 +38,8 @@ struct Spot {
     line: usize,
     /// 列号（从 0 起）。
     col: usize,
+    /// 表格中选中的单元格；不在表格中时为 `None`。
+    cell: Option<Cell>,
 }
 
 /// 后退、前进使用的位置历史。
@@ -42,10 +53,10 @@ pub struct Navigation {
     ///
     /// 版本号变化说明光标是随编辑移动的。
     seen: Option<(DocumentId, u64)>,
-    /// 上一次观察时的当前文档、光标位置（字符偏移）和版本号。
+    /// 上一次观察时的当前文档、光标位置（字符偏移）、版本号和表格中的单元格。
     ///
-    /// 每处理完一批事件（包括鼠标移动）都观察一次，三者都没变时不再换算行列、复制路径。
-    last: Option<(DocumentId, usize, u64)>,
+    /// 每处理完一批事件（包括鼠标移动）都观察一次，都没变时不再换算行列、复制路径。
+    last: Option<Seen>,
     /// 下一次观察到光标移动时，无论远近都算作跳转。
     forced: bool,
 }
@@ -99,10 +110,19 @@ impl Navigation {
             self.current = 0;
             return;
         };
-        let moved = (current.line, current.col) != (here.line, here.col);
+        let moved = (current.line, current.col, current.cell) != (here.line, here.col, here.cell);
         let forced = std::mem::take(&mut self.forced) && moved;
-        let jumped =
-            current.id != here.id || forced || (!edited && current.line.abs_diff(here.line) > FAR);
+        // 表格换了页签、或跳到很远的一行同样算跳转。
+        let cell_jump = match (current.cell, here.cell) {
+            (Some((sheet, row, _)), Some((now, now_row, _))) => {
+                sheet != now || row.abs_diff(now_row) > FAR
+            }
+            _ => false,
+        };
+        let jumped = current.id != here.id
+            || forced
+            || cell_jump
+            || (!edited && current.line.abs_diff(here.line) > FAR);
         if !jumped {
             self.spots[self.current] = here;
             return;
@@ -123,7 +143,16 @@ impl App {
         let Some(doc) = self.editor.active() else {
             return;
         };
-        let key = (doc.id, doc.selection.head, doc.revision);
+        // 键盘在表格上时记录选中的单元格；表格没有文字光标，选中的格随点击、按键和查找移动。
+        let cell = if self.table_find_subject() {
+            self.editor
+                .active()
+                .and_then(|d| d.table.as_deref())
+                .map(|v| (v.sheet, v.sheet_row(v.selection.1.0), v.selection.1.1))
+        } else {
+            None
+        };
+        let key = (doc.id, doc.selection.head, doc.revision, cell);
         let nav = &self.jumps.navigation;
         // 当前项仍是该文档、路径也没变（另存为不改版本号）：记下的就是现在的位置。
         let current = nav.spots.get(nav.current);
@@ -139,6 +168,7 @@ impl App {
             path: doc.path.clone(),
             line,
             col,
+            cell,
         };
         let revision = doc.revision;
         self.jumps.navigation.observe(here, revision);
@@ -265,6 +295,13 @@ impl App {
             return false;
         }
         self.set_focus(Focus::Editor);
+
+        // 表格中的位置：切回那一页、选中那一格（读好表格后补上，见 `tables.rs`）。
+        if let Some(cell) = spot.cell
+            && self.restore_table_spot(spot.id, cell)
+        {
+            return true;
+        }
 
         // 标签还没读（刚重新打开、恢复现场后没去过）时，读好再放回光标（`loading.rs`）。
         let (line, col) = (spot.line, spot.col);

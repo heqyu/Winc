@@ -154,8 +154,16 @@ pub struct TableView {
     pub filters: std::collections::HashMap<usize, winc_preview::table::SheetFilter>,
     /// 当前工作表应用筛选/排序后的可见行映射（显示行号 -> 原始行号）；未启用筛选排序时为 `None`。
     pub visible_rows: Option<Vec<usize>>,
-    /// 可见行映射的变化次数：筛选、排序、切换工作表或重新读取后递增，供查找等缓存判断是否过期。
+    /// 可见行映射的变化次数：筛选、排序或重新读取后递增，供查找等缓存判断是否过期。
     pub generation: u64,
+    /// 查找条开着「只显示匹配的行」时的显示行映射：显示行号 -> 未过滤前（筛选、排序之后）的
+    /// 显示行号，按升序排列；没有开启时为 `None`。
+    pub search_rows: Option<Vec<usize>>,
+    /// 是否冻结首行（第 0 个显示行钉在列名一行的下面，滚动时不动），默认为是。
+    pub frozen: bool,
+    /// 手动拖动列边界调整过的列宽（逻辑像素），按（工作表，列）保存；没有调整过的列按单元格的
+    /// 内容定宽（见绘制表格时量出的宽度）。
+    pub widths: std::collections::BTreeMap<(usize, usize), f32>,
 }
 
 impl TableView {
@@ -174,6 +182,9 @@ impl TableView {
             filters: std::collections::HashMap::new(),
             visible_rows: None,
             generation: 0,
+            search_rows: None,
+            frozen: true,
+            widths: std::collections::BTreeMap::new(),
         })
     }
 
@@ -187,21 +198,51 @@ impl TableView {
 
     /// 返回当前显示的总行数（含表头）。
     pub fn display_row_count(&self, sheet: &winc_preview::table::Sheet) -> usize {
+        match &self.search_rows {
+            Some(rows) => rows.len(),
+            None => self
+                .visible_rows
+                .as_ref()
+                .map_or_else(|| sheet.row_count(), Vec::len),
+        }
+    }
+
+    /// 返回当前工作表筛选、排序后的显示行数：查找条没开「只显示匹配的行」时与
+    /// [`Self::display_row_count`] 相同。
+    pub fn base_row_count(&self, sheet: &winc_preview::table::Sheet) -> usize {
         self.visible_rows
             .as_ref()
             .map_or_else(|| sheet.row_count(), Vec::len)
     }
 
-    /// 将显示行号映射为原始工作表中的行号。
-    pub fn sheet_row(&self, display_row: usize) -> usize {
-        self.visible_rows.as_ref().map_or(display_row, |rows| {
+    /// 将显示行号映射为筛选、排序后的显示行号（查找条过滤前的行号）。
+    pub fn sheet_base_row(&self, display_row: usize) -> usize {
+        self.search_rows.as_ref().map_or(display_row, |rows| {
             rows.get(display_row).copied().unwrap_or(display_row)
         })
     }
 
-    /// 当前工作表是否处于筛选或排序状态。
+    /// 将筛选、排序后的显示行号映射为最终显示行号；它被查找过滤隐藏时取离它最近的显示行。
+    pub fn final_display_row(&self, base_row: usize) -> usize {
+        match &self.search_rows {
+            None => base_row,
+            Some(rows) => rows
+                .binary_search(&base_row)
+                .unwrap_or_else(|at| at.min(rows.len().saturating_sub(1))),
+        }
+    }
+
+    /// 将显示行号映射为原始工作表中的行号。
+    pub fn sheet_row(&self, display_row: usize) -> usize {
+        let base = self.sheet_base_row(display_row);
+        self.visible_rows
+            .as_ref()
+            .map_or(base, |rows| rows.get(base).copied().unwrap_or(base))
+    }
+
+    /// 当前工作表是否处于筛选、排序或查找行过滤状态。
     pub fn is_filtered_or_sorted(&self) -> bool {
-        self.visible_rows.is_some()
+        self.visible_rows.is_some() || self.search_rows.is_some()
     }
 
     /// 返回当前工作表的筛选与排序条件（若有）。
@@ -211,6 +252,16 @@ impl TableView {
 
     /// 按当前工作表的筛选与排序条件重建可见行映射，并修正越界的选区。
     pub fn rebuild_visible_rows(&mut self) {
+        self.rebuild_visible_rows_inner(true);
+    }
+
+    /// 切换工作表后重建可见行映射：各工作表的筛选与排序条件没有变化，不递增
+    /// [`Self::generation`]，查找可以跨工作表继续。
+    pub fn rebuild_visible_rows_for_sheet(&mut self) {
+        self.rebuild_visible_rows_inner(false);
+    }
+
+    fn rebuild_visible_rows_inner(&mut self, bumped: bool) {
         let rows = self
             .table()
             .and_then(|t| t.sheets.get(self.sheet))
@@ -220,6 +271,7 @@ impl TableView {
                     .and_then(|f| f.compute_rows(sheet))
             });
         self.visible_rows = rows;
+        self.search_rows = None;
         let max_row = self
             .table()
             .and_then(|t| t.sheets.get(self.sheet))
@@ -227,7 +279,9 @@ impl TableView {
             .unwrap_or(0);
         self.selection.0.0 = self.selection.0.0.min(max_row);
         self.selection.1.0 = self.selection.1.0.min(max_row);
-        self.generation = self.generation.wrapping_add(1);
+        if bumped {
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 }
 

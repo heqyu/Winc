@@ -647,6 +647,7 @@ impl App {
             // 而被隐藏一部分行，或显示属于旧文件的结果。
             self.bars.find.open = false;
             self.bars.find.filter_lines = false;
+            self.preview.table_search.clear();
             self.bars.results.open = false;
             let goto_open = self.bars.goto_input.take().is_some();
 

@@ -127,6 +127,7 @@ impl App {
         view.filters.remove(&sheet);
         view.rebuild_visible_rows();
         view.scroll.1 = 0.0;
+        self.clear_table_text_selection();
         self.request_redraw();
     }
 
@@ -359,6 +360,7 @@ impl App {
         }
         view.rebuild_visible_rows();
         view.scroll.1 = 0.0;
+        self.clear_table_text_selection();
         self.request_redraw();
     }
 }

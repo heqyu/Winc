@@ -46,7 +46,8 @@ impl App {
         self.finish_name_input();
         self.sync_search_history_fields();
 
-        if !seed {
+        // 表格的查找不预填、也不沿用上一次的查询：每次打开都是空的。
+        if !seed || table {
             self.bars.find.input.set_text("");
             self.bars.search.query.clear();
         } else if let Some(seed) = self.search_seed() {
@@ -60,6 +61,10 @@ impl App {
         }
 
         self.bars.find.open = true;
+        if table {
+            // 表格上的查找默认只显示匹配的行。
+            self.bars.find.filter_lines = true;
+        }
         self.bars.search.set_include_empty_matches(true);
         // 预览只读，不能替换。
         self.bars.find.replace_open = replace && !preview;
@@ -89,8 +94,9 @@ impl App {
     /// 范围达到 1024 个字符及以上时直接放弃。两个上限取自调参：更长的文字不适合显示在
     /// 单行输入框中，通常也不是要查找的内容。
     pub(in crate::app) fn search_seed(&self) -> Option<String> {
+        // 表格中总选着一格，不拿它预填：打开查找条时不自动输入文字（沿用上一次的查询）。
         if self.table_find_subject() {
-            return self.table_search_seed();
+            return None;
         }
         if self.markdown_focused() {
             let text = self.markdown_selected_text()?;
@@ -186,6 +192,10 @@ impl App {
     }
 
     fn remember_search(&mut self) {
+        // 表格的查找不记入查找历史。
+        if self.table_find_subject() {
+            return;
+        }
         self.bars.find.input.remember();
         self.bars.find.replace_input.remember();
         let query = self.bars.find.input.text().to_owned();
@@ -285,13 +295,17 @@ impl App {
     /// 显示行，上下移动、滚动、行号都只经过保留的行。查询或选项改变时筛选结果随之更新；
     /// 关闭查找条或再次切换时恢复显示全部行。
     fn toggle_line_filter(&mut self) {
+        // 表格按行筛选：只显示有匹配的行，见 `tables/search.rs`。
+        if self.table_find_active() {
+            self.toggle_table_row_filter();
+            return;
+        }
         // 差异两侧按改动对齐，只显示匹配的行没有意义；查找 Markdown 预览或在可编辑的预览中
-        // 查找原文时，同样没有可筛选的行；表格中查找的是单元格，也没有可筛选的文本行。
+        // 查找原文时，同样没有可筛选的行。
         if self.diff_active()
             || self.combined_active()
             || self.markdown_focused()
             || self.markdown_live()
-            || self.table_find_active()
         {
             return;
         }
@@ -318,6 +332,13 @@ impl App {
     ///
     /// 光标所在行已经不可见时，滚动到使它位于可见区域顶部起约 1/3 处。
     fn stop_line_filter(&mut self) {
+        // 表格的行过滤在显示行映射里，把开关复位后重建映射（清掉过滤）。
+        if self.table_find_active() {
+            self.bars.find.filter_lines = false;
+            self.refresh_table_search_rows();
+            self.request_redraw();
+            return;
+        }
         if !std::mem::take(&mut self.bars.find.filter_lines) {
             return;
         }

@@ -533,7 +533,10 @@ impl App {
                 .map_or(Target::Blocked, |&(_, action)| Target::Conflict(action));
         }
         // 快速打开面板位于编辑区和侧栏之上；结果列表的滚动条位于行的右端，先于行判断。
-        if self.overlays.picker.open && l.picker.contains(x, y) {
+        // 「用法」浮窗的边界稍向外一点也算在浮窗上，按住那里拖动调整大小，不会点在外面关掉。
+        if self.overlays.picker.open
+            && (l.picker.contains(x, y) || self.places_edge_at(x, y).is_some())
+        {
             return (self.list_scrollbar_at(Scrollbar::Picker, x, y)).unwrap_or(Target::Picker);
         }
         // 在文件中查找的对话框浮在编辑区和侧栏之上。

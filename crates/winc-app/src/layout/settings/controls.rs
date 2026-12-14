@@ -138,6 +138,7 @@ impl Setting {
             | Setting::VimYankHighlight
             | Setting::WordWrap
             | Setting::AlignColumns
+            | Setting::OpenTablesReadOnly
             | Setting::WholeLines
             | Setting::Minimap
             | Setting::UnsavedChanges

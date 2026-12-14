@@ -55,6 +55,7 @@ impl Setting {
             Setting::VimYankHighlight => Some(t!("settings-vim-yank-highlight-desc")),
             Setting::WordWrap => Some(t!("settings-word-wrap-desc")),
             Setting::AlignColumns => Some(t!("settings-align-columns-desc")),
+            Setting::OpenTablesReadOnly => Some(t!("settings-open-tables-read-only-desc")),
             Setting::WholeLines => Some(t!("settings-whole-lines-desc")),
             Setting::Outline => Some(t!("settings-outline-desc")),
             Setting::OutlinePosition => Some(t!("settings-outline-position-desc")),

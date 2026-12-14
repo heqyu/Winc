@@ -505,10 +505,16 @@ impl App {
                 }),
             ToggleCase | ToggleWord | ToggleRegex => return false,
             FilterLines => {
-                if !self.bars.find.open {
+                if self.bars.find.open {
+                    self.press_search_button(SearchButton::Filter);
+                } else {
                     self.open_search(false);
+                    // 表格的查找条打开时默认已开启「只显示匹配的行」（见 `open_find`），刚打开时
+                    // 不再切换，否则会把它关掉。
+                    if !self.table_find_subject() {
+                        self.press_search_button(SearchButton::Filter);
+                    }
                 }
-                self.press_search_button(SearchButton::Filter);
             }
             FindInFiles if self.search_style() == winc_config::SearchStyle::Dialog => {
                 self.open_search_dialog()

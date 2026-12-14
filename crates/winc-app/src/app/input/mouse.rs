@@ -159,6 +159,18 @@ impl App {
         if matches!(self.pointer.drag, Drag::ImageResize) {
             self.finish_image_resize();
         }
+        if matches!(self.pointer.drag, Drag::TableColumn { .. }) {
+            self.remember_table_widths();
+        }
+        if matches!(self.pointer.drag, Drag::PlacesResize { .. }) {
+            self.remember_places_size();
+        }
+        if matches!(self.pointer.drag, Drag::TableText) {
+            self.finish_table_text_drag();
+        }
+        if matches!(self.pointer.drag, Drag::TableCard) {
+            self.finish_table_card_drag();
+        }
         if button == MouseButton::Left && matches!(self.pointer.drag, Drag::MarkdownText) {
             self.offer_selection_toolbar();
         }

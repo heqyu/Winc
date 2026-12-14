@@ -4,6 +4,8 @@
 //! [`FileIndex::search`] 对文件表做子序列匹配和打分。
 
 mod fuzzy;
+mod pinyin;
+mod pinyin_generated;
 mod scan;
 
 use fuzzy::*;

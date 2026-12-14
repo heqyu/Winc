@@ -166,6 +166,10 @@ pub struct Config {
     pub word_wrap: Option<bool>,
     /// CSV、TSV 按列对齐显示（不修改文件），默认为开；关闭时按原文排布，仍按列着色。
     pub align_columns: Option<bool>,
+    /// CSV、TSV 打开时设为只读（xlsx 本来就只读），默认为是；需要编辑时解除只读。
+    pub open_tables_read_only: Option<bool>,
+    /// 表格预览默认冻结首行，默认为是；关闭后打开表格不默认冻结首行。
+    pub freeze_first_row: Option<bool>,
     /// 超长行显示全部内容，而不是只显示开头的一部分，默认为否。
     pub whole_lines: Option<bool>,
     /// 在编辑区右侧显示缩略图，默认为否。

@@ -1031,7 +1031,16 @@ impl App {
         let scrolled = self.begin_scroll_frame();
         let drawn = renderer.draw(|frame| view::draw(self, frame));
         self.end_scroll_frame(scrolled);
+        self.release_large_files();
         drawn
+    }
+
+    /// 一帧画完之后关闭大文件上打开着的文件：界面空闲时程序不占着打开的文件（见
+    /// `Document::release_file`）。下一帧的读取按路径重新打开。
+    pub(in crate::app) fn release_large_files(&mut self) {
+        for doc in &self.editor.documents {
+            doc.release_file();
+        }
     }
 
     /// 立即同步绘制一帧，不等待下一轮事件循环，画法与平常的一帧相同（见 `App::prepare_frame`）。
