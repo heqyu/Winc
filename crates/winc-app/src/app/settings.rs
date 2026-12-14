@@ -5,8 +5,10 @@
 
 pub(crate) mod about;
 mod adopt;
+pub(in crate::app) mod app_icon;
 mod card;
 mod choices;
+pub(in crate::app) mod diagnostics;
 mod fields;
 mod fonts;
 mod formatters;
@@ -42,6 +44,8 @@ use crate::layout::{KeyRows, KeysLayout, Listed, SettingsText, SettingsView, the
 /// 设置浮层的状态。
 #[derive(Debug, Default)]
 pub struct SettingsState {
+    /// 独立设置窗口所依据的编辑窗口和目录，用于按实际主机检查和安装语言服务器。
+    pub(crate) lsp_context: Option<(crate::winc::WindowKey, PathBuf)>,
     /// 上次打开导入菜单时找到的 VS Code 配色主题。
     pub(crate) theme_sources: Vec<crate::theme::vscode::Source>,
     /// 保存前只在外观页绘制这套配色。
@@ -115,6 +119,9 @@ pub struct SettingsState {
     ///
     /// 渲染失败时像素为空，不再重试，图标不显示。
     pub logo: Option<(u32, Vec<u8>)>,
+    /// 「应用图标」一组各款式的缩略图：渲染时的边长（物理像素）和各款式的 RGBA 像素，按
+    /// [`winc_config::AppIcon::ALL`] 的顺序；关闭浮层时释放。
+    pub icons: Option<(u32, Vec<Vec<u8>>)>,
     /// 这次显示「关于」页是否已经播放过图标的动画；离开该页或重新打开设置后再播放一次。
     pub logo_played: bool,
     /// 快捷键页的搜索框：按命令名或按键搜索。
@@ -223,10 +230,84 @@ fn tool_setting(setting: Setting) -> Option<(Task, &'static str)> {
 pub(crate) const ZOOM_STEPS: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
 
 impl App {
-    /// 打开设置浮层；已经打开时不处理。
-    ///
-    /// 每次打开都从第一页的顶部开始。
+    /// 独立设置不绘制编辑器的通知栈，失败时用窗口内提示框说明原因。
+    pub(crate) fn show_settings_error(&mut self, message: &str) {
+        use crate::app::lifecycle::alert::AlertButton;
+        self.show_in_app_alert(
+            message,
+            "",
+            vec![AlertButton::cancel(t!("common-close"))],
+            None,
+            false,
+            |_, _| None,
+        );
+    }
+
+    /// 从设置里打开一个可编辑文件：独立设置窗口路由到最近活跃的主编辑窗口，浮层模式关闭设置并在当前窗口打开。
+    pub(in crate::app) fn open_from_settings(&mut self, path: PathBuf) {
+        if self.is_settings_window() {
+            self.link
+                .shared
+                .request(crate::winc::Request::OpenInEditor(path));
+        } else {
+            self.close_settings();
+            self.open_path(&path);
+        }
+    }
+
+    /// 打开设置；窗口模式下请求打开或聚焦全局单例的独立「设置」窗口，无头测试下在当前窗口内打开浮层。
     pub(crate) fn open_settings(&mut self) {
+        self.open_settings_target(crate::winc::SettingsTarget::Default);
+    }
+
+    /// 打开设置并定位到 `target`；窗口模式下路由到全局单例独立设置窗口，无头测试下在当前窗口打开。
+    pub(crate) fn open_settings_target(&mut self, target: crate::winc::SettingsTarget) {
+        if !self.is_settings_window() && self.window.handle.is_some() {
+            self.link
+                .shared
+                .request(crate::winc::Request::OpenSettings(target));
+            return;
+        }
+        self.open_settings_local(target);
+    }
+
+    pub(crate) fn set_lsp_settings_context(
+        &mut self,
+        context: Option<(crate::winc::WindowKey, PathBuf)>,
+    ) {
+        if self.settings.lsp_context != context {
+            self.settings_cancel_field();
+            self.settings.lsp_context = context;
+            self.settings.cache = None;
+            self.settings.error = None;
+            self.refresh_host_rows();
+            self.reset_lsp_settings();
+        }
+    }
+
+    /// 在本窗口内打开设置（若已打开则直接定位）并切换到 `target` 指定的分类页、设置项或插件页。
+    pub(crate) fn open_settings_local(&mut self, target: crate::winc::SettingsTarget) {
+        self.open_settings_now();
+        match target {
+            crate::winc::SettingsTarget::Default => {}
+            crate::winc::SettingsTarget::Page(page) => {
+                self.settings_show_page(page);
+            }
+            crate::winc::SettingsTarget::Setting(setting) => {
+                self.settings_show_page(setting.page());
+                self.settings.selected = setting;
+                self.settings.keyboard = true;
+                self.settings_scroll_into_view();
+            }
+            crate::winc::SettingsTarget::Plugin(index) => {
+                self.open_plugin_settings_local(index);
+            }
+        }
+        self.request_redraw();
+    }
+
+    /// 在当前窗口中初始化并打开设置。
+    fn open_settings_now(&mut self) {
         if self.settings.open {
             return;
         }
@@ -240,9 +321,12 @@ impl App {
 
         self.settings.open = true;
         self.settings.custom_commit_prompt = !matches!(self.read_commit_prompt(), Ok(None));
-        self.settings.motion = self
-            .clock(super::animation::DIALOG_IN)
-            .map(|clock| (true, clock));
+        self.settings.motion = if self.is_settings_window() {
+            None
+        } else {
+            self.clock(super::animation::DIALOG_IN)
+                .map(|clock| (true, clock))
+        };
         self.settings.cache = None;
         self.settings.nav_scroll = 0.0;
         self.settings.scroll = 0.0;
@@ -289,7 +373,7 @@ impl App {
     /// 关闭设置浮层。
     ///
     /// 正在编辑的字体名按 `Esc` 处理：没有按回车确认就不生效。
-    pub(super) fn close_settings(&mut self) {
+    pub(crate) fn close_settings(&mut self) {
         if !self.settings.open {
             return;
         }
@@ -298,6 +382,12 @@ impl App {
         self.cancel_key_edit();
         if self.settings_dragging() {
             self.pointer.drag = Drag::None;
+        }
+        if self.is_settings_window() {
+            self.set_recording(false);
+            self.ime.field_preedit.clear();
+            self.hide_window();
+            return;
         }
         self.settings.open = false;
         if std::mem::take(&mut self.settings.new_terminal_hint) {
@@ -330,6 +420,7 @@ impl App {
         self.settings.error = None;
         self.settings.hover = None;
         self.settings.logo = None;
+        self.settings.icons = None;
         self.ime.field_preedit.clear();
 
         self.set_recording(false);
@@ -490,6 +581,15 @@ impl App {
             nav_scroll: self.settings.nav_scroll,
             scroll: self.settings.scroll,
             offset: self.settings.offset,
+            standalone: self.is_settings_window(),
+            nav_top: if self.is_settings_window()
+                && cfg!(target_os = "macos")
+                && !self.window.fullscreen
+            {
+                crate::theme::SETTINGS_STANDALONE_HEADER
+            } else {
+                0.0
+            },
         };
         SettingsLayout::compute(
             self.layout.window,
@@ -799,12 +899,7 @@ impl App {
 
     /// 打开设置，切到 `setting` 所在的页，选中并滚动到这一项；选中的一行铺上底色，便于找到。
     pub(in crate::app) fn show_setting(&mut self, setting: Setting) {
-        self.open_settings();
-        self.settings_show_page(setting.page());
-        self.settings.selected = setting;
-        self.settings.keyboard = true;
-        self.settings_scroll_into_view();
-        self.request_redraw();
+        self.open_settings_target(crate::winc::SettingsTarget::Setting(setting));
     }
 
     /// 滚动设置页，使选中的设置项进入可见范围。
@@ -908,14 +1003,17 @@ impl App {
             SettingControl::Stepper => self.settings_adjust(setting, forward),
             SettingControl::ThemeList => {
                 let dark = setting == Setting::DarkTheme;
-                let current = self.theme_slot(dark);
-                // 到两端后停止，不绕回。
-                let next = if forward {
-                    (current + 1).min(self.themes.list(dark).len() - 1)
-                } else {
-                    current.saturating_sub(1)
-                };
+                let next = step_index(self.theme_slot(dark), self.themes.list(dark).len(), forward);
                 self.set_named_theme(dark, next);
+                self.settings_scroll_into_view();
+            }
+            SettingControl::AppIcons => {
+                let current = winc_config::AppIcon::ALL
+                    .iter()
+                    .position(|&icon| icon == self.app_icon())
+                    .unwrap_or(0);
+                let next = step_index(current, winc_config::AppIcon::ALL.len(), forward);
+                self.set_app_icon(winc_config::AppIcon::ALL[next]);
                 self.settings_scroll_into_view();
             }
             SettingControl::Themes => {
@@ -923,12 +1021,7 @@ impl App {
                     .iter()
                     .position(|(c, _)| *c == self.theme_choice)
                     .unwrap_or(0);
-                // 到两端后停止，不绕回。
-                let next = if forward {
-                    (current + 1).min(THEME_CHOICES.len() - 1)
-                } else {
-                    current.saturating_sub(1)
-                };
+                let next = step_index(current, THEME_CHOICES.len(), forward);
                 self.set_theme_choice(THEME_CHOICES[next].0);
             }
             SettingControl::Switch => self.settings_set_switch(setting, forward),
@@ -990,9 +1083,10 @@ impl App {
             SettingControl::Product => self.settings_copy_value(setting),
             SettingControl::Preview => {}
             SettingControl::Link => self.settings_open_link(setting),
-            SettingControl::Stepper | SettingControl::Themes | SettingControl::ThemeList => {
-                self.settings_step(true)
-            }
+            SettingControl::Stepper
+            | SettingControl::Themes
+            | SettingControl::ThemeList
+            | SettingControl::AppIcons => self.settings_step(true),
             SettingControl::Search => self.set_focus(Focus::KeySearch),
             SettingControl::Checks => self.toggle_plugin_check(setting, self.plugin_check_focus()),
         }
@@ -1016,29 +1110,7 @@ impl App {
         }
     }
 
-    /// 在编辑器中保存了文档 `id` 之后：它是配置文件时重新读入，改动随即生效，并发给其他窗口。
-    ///
-    /// 文件不是有效的 JSON 对象时保留现有设置；能读入时，无法理解的部分忽略，提示第一处。
-    pub(in crate::app) fn config_file_saved(&mut self, id: DocumentId) {
-        let path = self.editor.document(id).and_then(|doc| doc.path.as_ref());
-        let Some(path) = path.filter(|path| self.store.config_path.as_ref() == Some(*path)) else {
-            return;
-        };
-        let Some((config, problems)) = Config::reload_from(path) else {
-            self.notify(NoticeKind::Warning, t!("settings-config-reload-invalid"));
-            return;
-        };
-        if let Some(problem) = problems.first() {
-            let more = problems.len() - 1;
-            self.notify(
-                NoticeKind::Warning,
-                t!(
-                    "settings-config-problems",
-                    problem = problem.as_str(),
-                    more = more
-                ),
-            );
-        }
+    pub(super) fn apply_saved_config(&mut self, config: Config) {
         self.store.saved_config = config.clone();
         if config != self.config {
             self.store.config_rev += 1;
@@ -1055,7 +1127,21 @@ impl App {
             return;
         };
 
-        match self.config.save_to(path, &self.store.saved_config) {
+        let result = self.config.save_to(path, &self.store.saved_config);
+        if let Some(config) = self.report_config_write(result) {
+            self.store.saved_config = config.clone();
+            if config != self.config {
+                self.adopt_config(config);
+            }
+        }
+    }
+
+    /// 显示写入结果；只把已经落盘的配置交给调用方使用。
+    pub(super) fn report_config_write(
+        &mut self,
+        result: std::io::Result<winc_config::Saved>,
+    ) -> Option<Config> {
+        match result {
             Ok(saved) => {
                 if let Some(backup) = saved.backup {
                     let path = backup.path.display().to_string();
@@ -1068,21 +1154,25 @@ impl App {
                         },
                     );
                 }
-                self.store.saved_config = saved.config.clone();
-                if saved.config != self.config {
-                    self.adopt_config(saved.config);
-                }
+                Some(saved.config)
             }
-            Err(e) => self.notify(
-                NoticeKind::Error,
-                t!("settings-config-write-failed", error = e.to_string()),
-            ),
+            Err(e) => {
+                let message = t!("settings-config-write-failed", error = e.to_string());
+                if self.is_settings_window() {
+                    self.show_settings_error(&message);
+                } else {
+                    self.notify(NoticeKind::Error, message);
+                }
+                None
+            }
         }
     }
 }
 
 /// 配置与状态文件的写回：文件的路径、配置文件当前的内容和配置的版本号。
 pub(crate) struct Store {
+    /// 用户配置和当前工作区各配置文件最近一次读到的问题。
+    pub(in crate::app) problems: Vec<winc_config::ConfigProblem>,
     /// 配置文件当前的内容，即上次读入或写出时的配置。
     ///
     /// 写回时只写入 `config` 中与本字段不同的项，
@@ -1096,4 +1186,13 @@ pub(crate) struct Store {
     pub(crate) state_requests: u64,
     /// 配置的版本号：本窗口每写入一次配置文件加 1，应用层据此把新配置发给其他窗口。
     pub(crate) config_rev: u64,
+}
+
+/// 在长度 `len` 的选项列表中从 `current` 向左或向右移一格，到两端后停止，不绕回。
+fn step_index(current: usize, len: usize, forward: bool) -> usize {
+    if forward {
+        (current + 1).min(len.saturating_sub(1))
+    } else {
+        current.saturating_sub(1)
+    }
 }

@@ -8,6 +8,8 @@ use winc_i18n::t;
 pub enum SearchButton {
     /// 展开或收起替换。
     Expand,
+    /// 搜索历史下拉列表。
+    History,
     /// 区分大小写。
     Case,
     /// 全字匹配。
@@ -59,6 +61,7 @@ impl SearchButton {
         };
         match self {
             SearchButton::Expand => t!("workspace-find-toggle-replace").to_owned(),
+            SearchButton::History => t!("workspace-find-history").to_owned(),
             SearchButton::Case => {
                 with_key(t!("workspace-find-match-case"), Some(Action::ToggleCase))
             }
@@ -202,6 +205,8 @@ pub const SEARCH_WIDTH: f32 = 488.0;
 pub struct SearchParts {
     /// 展开或收起替换的按钮。
     pub expand: Rect,
+    /// 搜索历史下拉按钮。
+    pub history: Rect,
     /// 查找文字和匹配计数所在的区域。
     pub field: Rect,
     /// 「区分大小写」开关。
@@ -238,6 +243,7 @@ impl SearchParts {
 
         let y = bar.y + (BAR_HEIGHT - B) / 2.0;
         let expand = Rect::new(bar.x + 6.0, y, B, B);
+        let history = Rect::new(expand.right() + 2.0, y, B, B);
         let close = Rect::new(bar.right() - 6.0 - B, y, B, B);
         let filter = Rect::new(close.x - BUTTON_GAP - B, y, B, B);
         let results = Rect::new(filter.x - BUTTON_GAP - B, y, B, B);
@@ -247,7 +253,7 @@ impl SearchParts {
         let regex_toggle = Rect::new(divider.x - 5.0 - TOGGLE_W, y, TOGGLE_W, B);
         let word_toggle = Rect::new(regex_toggle.x - BUTTON_GAP - TOGGLE_W, y, TOGGLE_W, B);
         let case_toggle = Rect::new(word_toggle.x - BUTTON_GAP - TOGGLE_W, y, TOGGLE_W, B);
-        let field_x = expand.right() + 6.0;
+        let field_x = history.right() + 4.0;
         let find_h = find_h.max(BAR_HEIGHT);
         let field = Rect::new(
             field_x,
@@ -271,6 +277,7 @@ impl SearchParts {
 
         SearchParts {
             expand,
+            history,
             field,
             case_toggle,
             word_toggle,
@@ -291,6 +298,7 @@ impl SearchParts {
     pub fn rect(&self, button: SearchButton) -> Rect {
         match button {
             SearchButton::Expand => self.expand,
+            SearchButton::History => self.history,
             SearchButton::Case => self.case_toggle,
             SearchButton::Word => self.word_toggle,
             SearchButton::Regex => self.regex_toggle,
@@ -308,6 +316,7 @@ impl SearchParts {
     pub fn button_at(&self, x: f32, y: f32) -> Option<SearchButton> {
         [
             (self.expand, SearchButton::Expand),
+            (self.history, SearchButton::History),
             (self.case_toggle, SearchButton::Case),
             (self.word_toggle, SearchButton::Word),
             (self.regex_toggle, SearchButton::Regex),
