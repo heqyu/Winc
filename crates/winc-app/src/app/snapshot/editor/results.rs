@@ -97,13 +97,16 @@ fn results_button_lists_matches_and_click_jumps_in_source() {
     assert_eq!(doc.text().pos_to_line_col(doc.selection.to()), (47, 9));
     assert_eq!(app.focus, Focus::Editor);
 
-    // 关掉查找条不影响结果视图；再按一次列表按钮才收起。
+    // 关掉查找条时结果视图一起收起；再打开查找条也不自动打开结果视图。
     app.close_search();
     paint(&mut app);
-    assert!(app.bars.results.open);
-    app.press_search_button(SearchButton::Results);
     assert!(!app.bars.results.open);
     assert_eq!(app.layout.results.h, 0.0);
+    app.run_action(Action::Find);
+    paint(&mut app);
+    assert!(app.bars.find.open);
+    assert!(!app.bars.results.open);
+    app.close_search();
 
     let _ = std::fs::remove_dir_all(&dir);
 }

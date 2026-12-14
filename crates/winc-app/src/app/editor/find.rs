@@ -267,6 +267,8 @@ impl App {
         self.remember_search();
         self.stop_line_filter();
         self.bars.find.open = false;
+        // 查找条关掉时底部结果视图一起收起；下次打开查找条不自动再开，避免留下上一次的状态。
+        self.close_results();
         let vim_highlights = self.vim_highlights();
         self.bars.search.set_include_empty_matches(!vim_highlights);
         self.bars.find.pending_jump = None;
