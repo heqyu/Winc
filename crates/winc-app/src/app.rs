@@ -1325,7 +1325,9 @@ impl App {
     /// 在每帧绘制之前推进搜索，并把结果整理给底部的结果面板。
     pub(in crate::app) fn advance_search(&mut self) {
         self.bars.search.begin_frame();
+        self.preview.table_search.begin_frame();
         self.search_frame();
+        self.preview.table_search.end_frame();
         self.bars.search.end_frame();
         self.sync_results();
     }
@@ -1342,6 +1344,13 @@ impl App {
             self.advance_find_jump(id);
             self.apply_line_filter();
             self.follow_find_viewport();
+            return;
+        }
+        // 表格中的查找按单元格推进，与文本查找互不干扰。
+        if self.table_find_subject()
+            && (self.bars.find.open || self.preview.table_search.has_pending())
+        {
+            self.advance_table_search();
             return;
         }
         // 焦点在预览上时查找预览的文字。

@@ -132,6 +132,7 @@ impl App {
                 images: preview::images::ImageJobs::default(),
                 tables: preview::tables::TableJobs::default(),
                 table_layout: Default::default(),
+                table_search: Default::default(),
                 split: preview::images::SplitPreview::default(),
                 markdown: preview::markdown::MarkdownPreview::default(),
                 pdf: preview::pdf::PdfPreview::default(),
