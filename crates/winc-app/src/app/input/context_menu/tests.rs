@@ -8,6 +8,7 @@ const SAVED_FILE: TabFileActions = TabFileActions {
     opened: true,
     copy: true,
     relative: true,
+    rename: true,
     reveal: true,
 };
 
@@ -124,10 +125,13 @@ fn a_commit_matching_a_link_rule_opens_its_web_page() {
         Some(&MenuEntry::Item(MenuCommand::CommitLink(2), true))
     );
     assert!(matches!(menu.get(1), Some(MenuEntry::Separator)));
-    // 没有匹配的规则时（普通提交）：没有这一项，菜单与原来的相同。
+    // 没有匹配的规则时（普通提交）：没有这一项，菜单其余内容照旧从签出开始。
     let menu = log_commit_menu(actions, "main", Vec::new(), &[], &[]);
     assert!(!menu
         .iter()
         .any(|entry| matches!(entry, MenuEntry::Item(MenuCommand::CommitLink(_), _))));
-    assert!(matches!(menu.first(), Some(MenuEntry::Item(MenuCommand::LogCopyOid, _))));
+    assert!(matches!(
+        menu.first(),
+        Some(MenuEntry::Item(MenuCommand::LogCheckout, _))
+    ));
 }

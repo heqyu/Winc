@@ -130,19 +130,19 @@ fn the_shell_environment_drops_the_outer_session_and_declares_utf8() {
     assert_eq!(lookup(&env, b"LC_CTYPE"), None);
 }
 
+#[cfg(unix)]
 #[test]
-fn restored_output_leaves_a_repainting_pty_a_clean_screen() {
-    let size = Size {
-        cols: 20,
-        rows: 4,
-        width: 0,
-        height: 0,
-    };
-    let mut term = Terminal::new(20, 4, 100);
-    term.resize(size);
-    restore_output(&mut term, b"old\r\nnote\r\n", true);
+fn background_budget_caps_feed_work_per_turn() {
+    let payload = vec![b'x'; BACKGROUND_BUDGET * 3];
 
-    assert_eq!(term.cursor(), (0, 0));
-    assert!(term.screen_text().trim().is_empty());
-    assert_eq!(term.history(0, 10).1.len(), 2);
+    let mut bg = Terminal::new(80, 24, 100);
+    let mut total = 0;
+    let fed_bg = feed(&mut bg, &payload, &mut total, BACKGROUND_BUDGET);
+    assert_eq!(fed_bg, BACKGROUND_BUDGET);
+    assert_eq!(total, BACKGROUND_BUDGET);
+
+    let mut fg = Terminal::new(80, 24, 100);
+    let mut total = 0;
+    let fed_fg = feed(&mut fg, &payload, &mut total, READ_BUDGET);
+    assert_eq!(fed_fg, payload.len());
 }

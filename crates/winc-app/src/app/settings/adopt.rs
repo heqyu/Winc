@@ -37,6 +37,8 @@ impl App {
             old.sticky_scroll != new.sticky_scroll,
         );
         let align = (old.align_columns != new.align_columns).then_some(new.align_columns);
+        let controls = (old.render_control_characters != new.render_control_characters)
+            .then_some(new.render_control_characters);
         let defaults = old.tab_width != new.tab_width
             || old.word_wrap != new.word_wrap
             || old.editor_rulers != new.editor_rulers
@@ -51,6 +53,7 @@ impl App {
         let exclude = old.files_exclude != new.files_exclude;
         let diff_layout = old.diff_inline != new.diff_inline;
         let diff_collapse = old.diff_collapse_unchanged != new.diff_collapse_unchanged;
+        let diff_indent = old.diff_indent_heuristic != new.diff_indent_heuristic;
         let staging_view = old.git_staging_area != new.git_staging_area;
         let combined_view = old.git_combined_diff != new.git_combined_diff;
         let language = old.language != new.language;
@@ -102,6 +105,9 @@ impl App {
             self.editor.tab_width = width;
             self.ensure_caret_visible();
         }
+        if old.app_icon != self.config.app_icon {
+            self.app_icon_changed();
+        }
         if theme {
             self.apply_theme(self.config.theme.unwrap_or(ThemeChoice::Auto));
         } else if terminal {
@@ -122,6 +128,12 @@ impl App {
         if let Some(align) = align {
             self.editor.set_align_columns(align != Some(false));
         }
+        if let Some(controls) = controls {
+            self.editor.set_render_controls(controls != Some(false));
+            self.caches.sticky_cache = None;
+            self.relayout();
+            self.clamp_scroll();
+        }
         if minimap {
             self.relayout();
         }
@@ -139,6 +151,9 @@ impl App {
         }
         if diff_collapse {
             self.apply_diff_collapse();
+        }
+        if diff_indent {
+            self.apply_diff_indent_heuristic();
         }
         if diff_layout {
             self.apply_diff_layout();
@@ -162,6 +177,9 @@ impl App {
             || old.network_proxy != self.config.network_proxy
         {
             winc_editor::proxy::configure(&self.config);
+        }
+        if old.word_separators != self.config.word_separators {
+            winc_core::movement::set_word_separators(self.config.word_separators.as_deref());
         }
         if images {
             self.preview.markdown.forget_images();

@@ -21,13 +21,11 @@ use winc_preview::markdown::{self, Markdown};
 use winc_preview::svg;
 
 use super::images::system_glyphs;
-// 缓存的清理只有测试直接调用。
-#[cfg(test)]
-pub(in crate::app) use targets::{CACHE_AGE, clean_cache};
 use targets::{download, is_remote, load_downloaded};
 pub(crate) use targets::{image_path, local_target, percent_decode};
 use winit::keyboard::{Key, NamedKey};
 
+use crate::app::lsp::LspSource;
 use crate::app::{App, Focus, UserEvent};
 use crate::system;
 
@@ -284,6 +282,8 @@ pub(crate) struct MarkdownPreview {
     pub find_doc: Option<winc_editor::Document>,
     /// `find_doc` 的装入次数：每次装入使用新的文档标识，原有的查找结果随之作废。
     find_serial: u64,
+    /// 查找匹配在滚动条上对应的内容位置。
+    find_marks: Option<scroll::FindMarks>,
     /// 分栏时上一次两侧对齐的状态：文档、源代码的滚动行、预览的总高度。
     ///
     /// 左侧滚动（滚轮、光标移出屏幕、输入）或预览重排后，下一帧按左侧重新对齐右侧；
@@ -471,6 +471,7 @@ impl Default for MarkdownPreview {
             menu_source: None,
             find_doc: None,
             find_serial: 0,
+            find_marks: None,
             synced: None,
             live_drag: None,
             goal: None,
@@ -538,6 +539,55 @@ impl MarkdownPreview {
         }
     }
 
+    /// 是否有可释放的图片像素或解码原图。
+    pub(crate) fn has_reclaimable_bitmaps(&self) -> bool {
+        self.images.values().any(|slot| {
+            matches!(
+                slot,
+                ImageSlot::Ready {
+                    picture,
+                    pixels,
+                    drawing,
+                    ..
+                } if drawing.is_empty() && (picture.is_some() || !pixels.is_empty())
+            )
+        })
+    }
+
+    /// 释放不需要的图片数据：`shown` 是绘制范围内的图片，`wanted` 是其中还缺显示大小像素的图片。
+    ///
+    /// 排版只需要图片的宽高，绘制只需要显示大小的像素。不在绘制范围内的图片释放像素和解码后
+    /// 的图片；在绘制范围内、像素已经齐全的图片只释放解码后的图片。占用的内存因此只取决于
+    /// 屏幕上的图片，与文档中图片的数量无关；图片再次进入绘制范围时重新读取。
+    pub(crate) fn release_images(&mut self, shown: &[PathBuf], wanted: &[PathBuf]) {
+        for (path, slot) in &mut self.images {
+            let ImageSlot::Ready {
+                picture,
+                pixels,
+                drawing,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            // 正在后台绘制的图片保持不变：绘制的结果仍然要采用。
+            if !drawing.is_empty() {
+                continue;
+            }
+            if !shown.contains(path) {
+                pixels.clear();
+                *picture = None;
+            } else if !wanted.contains(path) {
+                *picture = None;
+            }
+        }
+    }
+
+    /// 释放已缓存的图片像素与解码原图，保留图片尺寸与排版结果；再次绘制时按视口重新读取。
+    pub(crate) fn release_bitmaps(&mut self) {
+        self.release_images(&[], &[]);
+    }
+
     /// 丢弃已读取的图片（联网设置改变时调用）：下次绘制时重新排版并重新读取。
     pub fn forget_images(&mut self) {
         self.images.clear();
@@ -563,6 +613,7 @@ impl MarkdownPreview {
         self.layout = None;
         self.memo = Default::default();
         self.find_doc = None;
+        self.find_marks = None;
         self.motion = None;
         self.drag = drag::DragState::default();
         self.forget_images();
@@ -933,14 +984,14 @@ impl App {
     ///
     /// 目标同为 Markdown 时沿用当前的显示方式（分栏或只看预览）；`其他.md#标题` 在排版完成后
     /// 滚动到该标题。
-    fn open_markdown_file(&mut self, path: &Path, url: &str) {
+    fn open_markdown_file(&mut self, path: &Path, url: &str, lsp_source: Option<LspSource>) {
         let source = self.editor.active().map(|d| (d.id, d.preview_mode()));
         let count = self.editor.documents.len();
         let anchor = url
             .split_once('#')
             .map(|(_, anchor)| anchor.to_owned())
             .filter(|a| !a.is_empty());
-        self.open_path_then(path, move |app| {
+        self.open_lsp_path_then(path, lsp_source, move |app| {
             let Some(doc) = app.editor.active() else {
                 return;
             };

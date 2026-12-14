@@ -104,8 +104,6 @@ pub(crate) struct PreviewState {
     pub(in crate::app) images: images::ImageJobs,
     /// 后台的表格读取任务。
     pub(in crate::app) tables: tables::TableJobs,
-    /// 后台的表格过滤任务（显示行、列的唯一值）。
-    pub(in crate::app) filters: tables::FilterJobs,
     /// 表格预览上次绘制的几何：工作表标签、最大滚动距离和列宽缓存。
     pub(crate) table_layout: tables::TableLayout,
     /// 分栏中的图片预览。
@@ -145,9 +143,37 @@ impl PanePreview {
     pub(crate) fn pdf_place(&self) -> Option<(&PathBuf, &pdf::Place)> {
         self.pdf.current_place()
     }
+
+    /// 该窗格是否存在可释放的预览位图缓存。
+    pub(crate) fn has_reclaimable_bitmaps(&self) -> bool {
+        self.picture_cache.is_some()
+            || self.markdown.has_reclaimable_bitmaps()
+            || self.pdf.has_reclaimable_bitmaps()
+    }
+
+    /// 释放该窗格可重建的预览位图缓存，保留排版与滚动位置。
+    pub(crate) fn release_bitmaps(&mut self) {
+        self.picture_cache = None;
+        self.markdown.release_bitmaps();
+        self.pdf.release_bitmaps();
+    }
 }
 
 impl PreviewState {
+    /// 当前窗格是否存在可释放的预览位图缓存。
+    pub(crate) fn has_reclaimable_bitmaps(&self) -> bool {
+        self.picture_cache.is_some()
+            || self.markdown.has_reclaimable_bitmaps()
+            || self.pdf.has_reclaimable_bitmaps()
+    }
+
+    /// 释放当前窗格可重建的预览位图缓存，保留排版与滚动位置。
+    pub(crate) fn release_bitmaps(&mut self) {
+        self.picture_cache = None;
+        self.markdown.release_bitmaps();
+        self.pdf.release_bitmaps();
+    }
+
     /// 和 `other` 交换随窗格走的预览状态；PDF 和书的阅读位置不随窗格走。
     pub(crate) fn exchange(&mut self, other: &mut PanePreview) {
         std::mem::swap(&mut self.picture_cache, &mut other.picture_cache);
