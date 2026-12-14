@@ -450,7 +450,7 @@ impl App {
             self.close_results();
             return;
         }
-        if !self.active_shows_text() || self.markdown_focused() {
+        if !self.active_shows_text() || self.markdown_focused() || self.table_find_active() {
             return;
         }
         self.bars.results.open = true;
