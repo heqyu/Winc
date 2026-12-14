@@ -28,9 +28,10 @@ impl App {
             self.pointer.mouse = (x, y);
             return;
         }
+        let prev_hover = self.pointer.hover;
         self.follow_pointer(x, y);
         if moved {
-            self.restart_blame_hover();
+            self.restart_blame_hover(prev_hover != self.pointer.hover);
         }
     }
 
