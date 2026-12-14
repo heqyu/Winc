@@ -28,6 +28,13 @@ impl Content {
         }
     }
 
+    /// 大文件关闭原文上打开着的文件（见 [`LargeText::release_file`]）；普通文档什么也不做。
+    pub fn release_file(&self) {
+        if let Content::Large(large) = self {
+            large.release_file();
+        }
+    }
+
     /// 是否为大文件（原文留在磁盘上按需读取）。
     pub fn is_large(&self) -> bool {
         matches!(self, Content::Large(_))

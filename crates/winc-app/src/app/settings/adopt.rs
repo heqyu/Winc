@@ -134,6 +134,16 @@ impl App {
             self.relayout();
             self.clamp_scroll();
         }
+        let lock = self.config.open_tables_read_only != Some(false);
+        self.editor.set_lock_tables(lock);
+        if self.config.freeze_first_row == Some(false) {
+            for doc in &mut self.editor.documents {
+                if let Some(view) = doc.table.as_deref_mut() {
+                    view.frozen = false;
+                }
+            }
+            self.request_redraw();
+        }
         if minimap {
             self.relayout();
         }

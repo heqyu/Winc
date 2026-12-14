@@ -218,6 +218,7 @@ impl SettingsPage {
                         S::WordWrap,
                         S::WholeLines,
                         S::AlignColumns,
+                        S::OpenTablesReadOnly,
                         S::DragAndDrop,
                         S::WordSeparators,
                     ],
@@ -624,7 +625,7 @@ impl Setting {
             S::LineNumbers | S::WordWrap | S::EditorRulers | S::WordSeparators => {
                 SettingsPage::Editor
             }
-            S::AlignColumns => SettingsPage::Editor,
+            S::AlignColumns | S::OpenTablesReadOnly => SettingsPage::Editor,
             S::Minimap
             | S::StickyScroll
             | S::RenderWhitespace

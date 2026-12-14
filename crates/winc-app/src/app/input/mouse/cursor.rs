@@ -173,6 +173,29 @@ impl App {
             || matches!(target, Target::MarkdownText(None))
             || (matches!(target, Target::LogText) && self.log_text_at(x, y, false).is_some());
 
+        // 「用法」浮窗的右边界、下边界：指针提示可以拖动调整大小。
+        let places_edges = match self.pointer.drag {
+            Drag::PlacesResize { right, bottom, .. } => Some((right, bottom)),
+            _ => self.places_edge_at(x, y),
+        };
+        if let Some((right, bottom)) = places_edges {
+            let icon = match (right, bottom) {
+                (true, true) => CursorIcon::NwseResize,
+                (true, false) => CursorIcon::EwResize,
+                _ => CursorIcon::NsResize,
+            };
+            self.set_cursor_icon(icon);
+            return;
+        }
+
+        // 表格列名一行上的列边界：指针提示可以拖动调整列宽。
+        if matches!(self.pointer.drag, Drag::TableColumn { .. })
+            || self.table_column_edge(x, y).is_some()
+        {
+            self.set_cursor_icon(CursorIcon::ColResize);
+            return;
+        }
+
         let icon = if let Hover::ResizeEdge(direction) = self.pointer.hover {
             resize_cursor(direction)
         } else if matches!(self.pointer.drag, Drag::Scrollbar { .. }) {
@@ -192,10 +215,14 @@ impl App {
             }
         } else if matches!(
             self.pointer.drag,
-            Drag::ResultsResize { .. } | Drag::OutlineDivider { .. } | Drag::CommitDrawerDivider { .. }
+            Drag::ResultsResize { .. }
+                | Drag::OutlineDivider { .. }
+                | Drag::CommitDrawerDivider { .. }
         ) || matches!(
             self.pointer.hover,
-            Hover::Results(ResultsHit::Handle) | Hover::OutlineDivider | Hover::CommitDrawerDivider(_)
+            Hover::Results(ResultsHit::Handle)
+                | Hover::OutlineDivider
+                | Hover::CommitDrawerDivider(_)
         ) {
             CursorIcon::RowResize
         } else if let Some(axis) = self.pane_divider_axis() {

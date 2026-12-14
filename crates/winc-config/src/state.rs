@@ -112,6 +112,9 @@ pub struct State {
     /// 各文件上次的位置，最近用到的在前，每个文件一条，最多 [`MAX_PLACES`] 条；所有窗口共用，
     /// 与文件是否在打开的目录里无关。
     pub places: Vec<(PathBuf, FilePlace)>,
+    /// 各文件在表格预览中调整过的列宽，最近用到的在前，每个文件一条，最多
+    /// [`MAX_TABLE_WIDTHS`] 条；所有窗口共用。
+    pub table_widths: Vec<(PathBuf, ColumnWidths)>,
     /// 每个目录上次的现场，最近的在前，每个目录一条，最多 [`MAX_SESSIONS`] 条。
     pub sessions: Vec<Session>,
     /// 上次退出时当前窗口没有打开目录：其中的标签，下次启动时恢复；现场的 `folder` 为空。
@@ -175,6 +178,8 @@ pub struct State {
     pub recent_languages: Vec<String>,
     /// 侧栏宽度（逻辑像素）；`None` 表示没有调整过。所有视图、窗口和仓库共用，下次启动沿用。
     pub panel_width: Option<f32>,
+    /// 「用法」等位置浮窗的大小（逻辑像素，宽、高）；`None` 表示没有调整过，按条目数定大小。
+    pub places_size: Option<(f32, f32)>,
     /// 各类能预览的文件打开时的显示方式：键为种类（`markdown`、`svg`、`table`），值为
     /// `"split"`（分栏）或 `"preview"`（只看预览），没有记录的种类显示源代码。记录用户最近一次
     /// 在标签栏右端为该类文件选择的方式，下次启动沿用。
@@ -642,6 +647,16 @@ impl State {
             .get("panelWidth")
             .and_then(Json::as_number)
             .map(|width| width as f32);
+        state.places_size = root
+            .get("placesSize")
+            .and_then(Json::as_array)
+            .and_then(|size| {
+                let positive = |value: &Json| {
+                    let n = value.as_number().filter(|n| n.is_finite() && *n > 0.0)?;
+                    Some(n as f32)
+                };
+                Some((positive(size.first()?)?, positive(size.get(1)?)?))
+            });
         state.window = root
             .get("window")
             .and_then(Json::as_object)
@@ -682,6 +697,7 @@ impl State {
                 state.places.push((path, FilePlace { text: None, view }));
             }
         }
+        state.table_widths = read_table_widths(root.get("tableWidths"));
         state.read_recent_details(root);
         // 旧文件和手工修改过的文件里，颜色可能缺失、重复或越界；读入后统一理顺。
         state.assign_badges();
@@ -773,6 +789,9 @@ impl State {
         if !self.places.is_empty() {
             fields.push(("places", write_file_places(&self.places)));
         }
+        if !self.table_widths.is_empty() {
+            fields.push(("tableWidths", write_table_widths(&self.table_widths)));
+        }
         if let Some(last) = &self.last {
             fields.push(("last", path(last)));
         }
@@ -852,6 +871,15 @@ impl State {
         }
         if let Some(width) = self.panel_width {
             fields.push(("panelWidth", Json::Number(f64::from(width))));
+        }
+        if let Some((width, height)) = self.places_size {
+            fields.push((
+                "placesSize",
+                Json::Array(vec![
+                    Json::Number(f64::from(width)),
+                    Json::Number(f64::from(height)),
+                ]),
+            ));
         }
         if !self.preview_modes.is_empty() {
             let modes = self.preview_modes.iter();
@@ -1452,6 +1480,7 @@ mod recent;
 mod rename;
 mod repositories;
 mod session;
+mod table_widths;
 mod terminal;
 pub mod writer;
 pub use aux_layout::{AuxKind, AuxPanel, AuxSearch, AuxSession};
@@ -1463,6 +1492,8 @@ pub use plugins::{ApprovalKey, PluginSource};
 pub use repositories::SessionRepositories;
 use repositories::repositories_json;
 use session::read_session;
+pub use table_widths::{ColumnWidths, MAX_TABLE_WIDTHS};
+use table_widths::{read_table_widths, write_table_widths};
 use terminal::terminal_groups_json;
 pub use terminal::{TerminalEditor, TerminalGroup};
 

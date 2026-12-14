@@ -472,10 +472,13 @@ impl App {
             self.preview.markdown.focused = false;
             self.preview.markdown.selection = None;
         }
-        // 分栏的表格同理：点在表格（含其滚动条）以外时键盘焦点回到源代码。
+        // 分栏的表格同理：点在表格（含其滚动条）以外时键盘焦点回到源代码。点查找条不算：查找条
+        // 正在查表格时，点上一个、下一个仍查表格。
         let keeps_table = matches!(
             target,
-            Target::Table | Target::Scrollbar(Scrollbar::Table | Scrollbar::TableHorizontal, _)
+            Target::Table
+                | Target::Search
+                | Target::Scrollbar(Scrollbar::Table | Scrollbar::TableHorizontal, _)
         );
         if !keeps_table {
             self.preview.table_layout.focused = false;

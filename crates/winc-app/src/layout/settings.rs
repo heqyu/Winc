@@ -147,6 +147,8 @@ pub enum Setting {
     HoverAbove,
     /// CSV、TSV 按列对齐显示。
     AlignColumns,
+    /// CSV、TSV 打开时设为只读（`editor.openTablesReadOnly`）。
+    OpenTablesReadOnly,
     /// 超长行显示全部内容（`wholeLines`）。
     WholeLines,
     /// 编辑区右侧的缩略图。

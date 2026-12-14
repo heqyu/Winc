@@ -204,6 +204,15 @@ impl LargeText {
         Ok(text)
     }
 
+    /// 关闭原文上打开着的文件，下次读取时按路径重新打开；本机的文件在两次读取之间调用，
+    /// 不占着文件（例如关闭了同一文件的 Excel 要写入）。远端的原文和转码用的副本不受影响。
+    pub fn release_file(&self) {
+        self.original.file.release();
+        if let Some(raw) = self.decoded_from.as_deref() {
+            raw.file.release();
+        }
+    }
+
     /// 是否原文件的全部内容都是合法的 UTF-8。
     pub fn is_utf8(&self) -> bool {
         self.original.utf8

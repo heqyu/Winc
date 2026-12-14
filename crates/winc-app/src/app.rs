@@ -690,8 +690,25 @@ enum Drag {
     MarkdownBlock,
     /// 拖动预览中图片的把手调整大小（`App::drag_image_resize`）。
     ImageResize,
-    /// 在表格中拖选单元格（`App::drag_table`）。
-    TableCells,
+    /// 在表格中拖着选单元格文字（`App::drag_table`）。
+    TableText,
+    /// 在当前格的卡片里拖着选文字（`App::drag_table_card`）。
+    TableCard,
+    /// 拖动表格列名一行的列边界调整列宽（`App::drag_table_column`）：`column` 是左边那一列，
+    /// `start_x`、`start_width` 是按下时的横坐标和这一列当时的宽度。
+    TableColumn {
+        column: usize,
+        start_x: f32,
+        start_width: f32,
+    },
+    /// 拖动「用法」等位置浮窗的右边界、下边界调整大小（`App::drag_places_edge`）：
+    /// `right`、`bottom` 表示拖的是哪两条边，`from`、`size` 是按下时的鼠标位置和大小。
+    PlacesResize {
+        right: bool,
+        bottom: bool,
+        from: (f32, f32),
+        size: (f32, f32),
+    },
     /// 拖动图片预览中的图片（`App::drag_picture`）；`at` 是上一次的鼠标位置（窗口坐标）。
     Picture {
         at: (f32, f32),

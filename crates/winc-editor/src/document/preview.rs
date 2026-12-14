@@ -4,6 +4,14 @@
 use super::*;
 
 impl Document {
+    /// 大文件关闭原文上打开着的文件，两次读取之间不占着文件；普通文档什么也不做。
+    ///
+    /// 读取时按路径重新打开（见 `LargeText::release_file`）。界面线程在每帧绘制之后调用，
+    /// 界面空闲时程序不占着任何打开着的文件。
+    pub fn release_file(&self) {
+        self.text().release_file();
+    }
+
     /// 返回编辑区显示的图；尚未解码完成或没有图时返回 `None`。
     pub fn picture(&self) -> Option<&Arc<Picture>> {
         match &self.picture {

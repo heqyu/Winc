@@ -121,6 +121,8 @@ pub struct Palette {
     pub gutter_text_current: Color,
     /// 光标所在行的底色。
     pub current_line: Color,
+    /// 表格预览中冻结的首行的底色。
+    pub frozen_row: Color,
     /// 选区中文字的底色。
     pub selection: Color,
     /// 编辑区没有键盘焦点时选区的底色。
@@ -453,6 +455,7 @@ impl Palette {
             gutter_text: t.gutter[0],
             gutter_text_current: t.gutter[1],
             current_line: ink.alpha(if dark { 0.03 } else { 0.025 }),
+            frozen_row: mix(ink, t.card, if dark { 0.04 } else { 0.035 }),
             selection: t.selection,
             selection_inactive: mix(
                 t.selection,

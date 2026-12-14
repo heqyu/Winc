@@ -360,6 +360,17 @@ impl App {
 
         let rect = self.layout.picker;
 
+        // 「用法」浮窗的边缘：先于「点在外面关掉」判断，稍微点偏也不会关掉浮窗。
+        if let Some((right, bottom)) = self.places_edge_at(x, y) {
+            self.pointer.drag = Drag::PlacesResize {
+                right,
+                bottom,
+                from: (x, y),
+                size: self.state.places_size.unwrap_or((rect.w, rect.h)),
+            };
+            return true;
+        }
+
         if !rect.contains(x, y) {
             self.close_picker();
             return true;

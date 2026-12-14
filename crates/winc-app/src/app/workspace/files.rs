@@ -429,6 +429,10 @@ impl App {
             let (old, new) = (from.to_path_buf(), to.to_path_buf());
             self.update_state(move |state| state.move_places(&old, &new));
         }
+        if (self.state.table_widths.iter()).any(|(path, _)| path.starts_with(from)) {
+            let (old, new) = (from.to_path_buf(), to.to_path_buf());
+            self.update_state(move |state| state.move_table_widths(&old, &new));
+        }
         self.picker_touched(vec![from.to_path_buf(), to.to_path_buf()]);
         self.files_changed_under_results();
     }

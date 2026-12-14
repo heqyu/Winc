@@ -223,6 +223,8 @@ pub(super) const EDITOR: &[Field] = &[
     auto_pair_field!(Cjk),
     bool_field!("wordWrap", word_wrap),
     bool_field!("alignColumns", align_columns),
+    bool_field!("openTablesReadOnly", open_tables_read_only),
+    bool_field!("freezeFirstRow", freeze_first_row),
     bool_field!("wholeLines", whole_lines),
     bool_field!("minimap", minimap),
     bool_field!("markUnsavedChanges", mark_unsaved_changes),

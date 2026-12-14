@@ -128,6 +128,16 @@ For versioning, signing configuration and release workflows, see [Releasing winc
 
 ## Development
 
+Use `cargo check` first when you only need compiler diagnostics. It does not produce an application binary or run tests:
+
+```bash
+cargo check --locked                           # check the default member, winc, and its dependencies
+cargo check -p winc-editor --locked              # check only the crate you are editing and its dependencies
+cargo check --workspace --all-targets --locked  # check the whole workspace, including test targets
+```
+
+The Winc run menu offers `check` and `check workspace` for the first and third commands. The dev profile enables incremental compilation. Keep `target/` between edits instead of running `cargo clean`, and avoid setting `CARGO_INCREMENTAL=0`, which overrides the profile. Use `cargo build`, `cargo run`, or `cargo test` when you need executables or test results.
+
 ```bash
 cargo xtask test                    # test the crates changed since HEAD on macOS and Linux
 cargo xtask test --all              # test the whole workspace on macOS and Linux
@@ -135,6 +145,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo xtask bench                   # measure startup, memory, and scrolling against budgets
 ```
+
+To run an optimized local preview, use `cargo run --profile release-preview --locked -- --new-instance`. This profile uses Thin LTO, parallel code generation, and incremental compilation; its first build has a separate cache in `target/release-preview/`. Keep using `--release` for distribution and performance benchmarks. Add `--timings` to `cargo check` or `cargo build` for a report in `target/cargo-timings/`.
 
 On Windows, use `cargo test --workspace --locked --no-fail-fast` to test the whole workspace.
 
