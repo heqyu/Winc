@@ -183,6 +183,7 @@ impl App {
             return None;
         }
         let (LogTarget::Row(row)
+        | LogTarget::Dot(row)
         | LogTarget::Avatar(row)
         | LogTarget::RefBadge(row, _)
         | LogTarget::RefsMore(row)) = crate::layout::hit(&self.hits.log, x, y)?
@@ -206,6 +207,7 @@ impl App {
             return None;
         }
         let (LogTarget::Row(row)
+        | LogTarget::Dot(row)
         | LogTarget::Avatar(row)
         | LogTarget::RefBadge(row, _)
         | LogTarget::RefsMore(row)) = crate::layout::hit(&self.hits.log, x, y)?

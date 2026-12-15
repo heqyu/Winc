@@ -222,8 +222,9 @@ impl App {
             }
         };
         let language = match winc_i18n::locale() {
-            winc_i18n::Locale::ZhCn => "Simplified Chinese (zh_CN)",
-            winc_i18n::Locale::EnUs => "English (en_US)",
+            winc_i18n::Locale::ZhCn => "Simplified Chinese",
+            winc_i18n::Locale::ZhHant => "Traditional Chinese",
+            winc_i18n::Locale::EnUs => "English",
         };
         let generating = &mut self.git.commit.generating;
         let id = generating.next;
