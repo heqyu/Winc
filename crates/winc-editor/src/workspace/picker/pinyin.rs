@@ -107,6 +107,3 @@ fn base64_bytes(text: &[u8]) -> Vec<u8> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

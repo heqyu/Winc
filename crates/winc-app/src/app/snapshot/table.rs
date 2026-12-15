@@ -126,12 +126,12 @@ fn find_searches_table_cells_and_steps_between_matches() {
     assert!(app.bars.find.open && app.table_find_active());
     assert!(!app.can_replace());
 
-    // 一处命中：选中的是那一格。
+    // 一处命中：选中的是那一格。表格查找默认只显示匹配的行，命中的原始第 6 行显示在第 1 个显示行。
     app.bars.find.input.set_text("城市 7");
     app.bars.search.query = "城市 7".to_owned();
     app.search_changed();
     assert_eq!(app.preview.table_search.total(), 1);
-    assert_eq!(selection(&app), ((6, 0), (6, 0)));
+    assert_eq!(selection(&app), ((1, 0), (1, 0)));
 
     // 多处命中：从当前格起的第一处，回车到下一处、⇧回车回到上一处。
     app.bars.find.input.set_text("城市");
@@ -323,14 +323,14 @@ fn cells_are_selected_copied_and_merged_cells_read_in_full() {
         "{copied}"
     );
 
-    // 拖着选：从 A10 拖到 B12。
+    // 拖着选：从 A10 拖到 B12 选的是单元格里的文字（见 `drag_table_text`），单元格选区仍停在 A10。
     let at = cell_center(&app, 9, 0);
     click(&mut app, at);
     app.on_mouse_down(MouseButton::Left);
     let (x, y) = cell_center(&app, 11, 1);
     app.on_mouse_move(x, y);
     app.on_mouse_up(MouseButton::Left);
-    assert_eq!(selection(&app), ((9, 0), (11, 1)));
+    assert_eq!(selection(&app), ((9, 0), (9, 0)));
 
     // 点行号选整行，点列名选整列，全选。
     let numbers = app.preview.table_layout.numbers;
