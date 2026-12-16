@@ -241,9 +241,13 @@ impl Hover {
                         | workspace::search_dialog::DialogPart::MaskToggle
                         | workspace::search_dialog::DialogPart::Dock
                         | workspace::search_dialog::DialogPart::Close
-                        | workspace::search_dialog::DialogPart::Scope(1)
+                        | workspace::search_dialog::DialogPart::Scope(1 | 2)
                 )
-                | Hover::SearchDock(workspace::search_dialog::DialogPart::Option(_))
+                | Hover::SearchDock(
+                    workspace::search_dialog::DialogPart::Option(_)
+                        | workspace::search_dialog::DialogPart::CopyAll
+                        | workspace::search_dialog::DialogPart::OpenInEditor
+                )
                 | Hover::Change(_)
                 | Hover::RulerChange(_)
                 | Hover::Log(
@@ -252,7 +256,15 @@ impl Hover {
                         | git::log::LogTarget::CompareSwap
                         | git::log::LogTarget::ToggleMessage
                         | git::log::LogTarget::Refresh
+                        | git::log::LogTarget::Fetch
+                        | git::log::LogTarget::CompareWorktree
+                        | git::log::LogTarget::CherryPick
+                        | git::log::LogTarget::LocateHead
+                        | git::log::LogTarget::BranchesToggle
                         | git::log::LogTarget::DetailsToggle
+                        | git::log::LogTarget::Columns
+                        | git::log::LogTarget::BranchesExpandAll
+                        | git::log::LogTarget::BranchesCollapseAll
                         | git::log::LogTarget::FilesFoldAll
                         | git::log::LogTarget::Avatar(_)
                         | git::log::LogTarget::RefBadge(..)
@@ -262,16 +274,17 @@ impl Hover {
                         | git::log::LogTarget::File(_)
                         | git::log::LogTarget::Line(..)
                         | git::log::LogTarget::BranchRow(_)
-                        | git::log::LogTarget::PullBranch(_)
+                        | git::log::LogTarget::StarBranch(_)
                 )
                 | Hover::Blame(_)
                 | Hover::InlineBlame(_)
                 | Hover::PickerPart(
                     PickerPart::Pull
-                        | PickerPart::PullRow(_)
+                        | PickerPart::StarRow(_)
                         | PickerPart::Push
                         | PickerPart::Fetch
                         | PickerPart::DockPlaces
+                        | PickerPart::ConfigureShortcut(_)
                 )
                 | Hover::Combined(
                     git::combined::CombinedHit::OpenFile(_)

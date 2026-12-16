@@ -37,6 +37,8 @@ pub enum Action {
     JumpHistory,
     Settings,
     ExportSettings,
+    /// 打开全局配置文件（`config.json`）。
+    OpenConfigFile,
     ImportSettings,
     ReleaseNotes,
     RecentNotices,
@@ -50,11 +52,17 @@ pub enum Action {
     EditProjectSnippets,
 
     NewFile,
+    /// 在当前文件或选中项所在目录中新建文件。
+    NewFileInCurrentFolder,
+    /// 在当前工作区根目录中新建文件。
+    NewFileInRoot,
     NewWindow,
     /// 从磁盘重新加载：重新扫描打开的目录，按磁盘核对已打开的文档，重启中断的监视。
     ReloadFromDisk,
     OpenFile,
     OpenFolder,
+    /// 选择 WSL 发行版中的目录并打开（仅 Windows 且已安装发行版时可用）。
+    OpenWslFolder,
     /// 把一个目录加为窗口的附加目录。
     AddFolder,
     /// 把窗口中的目录另存为项目文件。
@@ -240,6 +248,8 @@ pub enum Action {
     JumpToBracket,
     TransformToUppercase,
     TransformToLowercase,
+    /// 切换选中文本或光标所在词的大小写。
+    TransformToggleCase,
     TransformToTitlecase,
     SortLinesAscending,
     SortLinesDescending,
@@ -314,6 +324,8 @@ pub enum Action {
     OpenSelected,
     PreviewSelected,
     FindInFolder,
+    /// 折叠文件树中的所有已展开目录。
+    CollapseAllFolders,
 
     ToggleSidebar,
     FocusSidebar,
@@ -401,6 +413,8 @@ pub enum Action {
     GitGoToChildCommit,
     /// 日志：转到选中提交的父提交（合并提交是第一个父提交）。
     GitGoToParentCommit,
+    /// 日志：刷新提交日志、分支、工作树与未提交的更改。
+    GitRefreshLog,
     /// 在只读标签中打开 Git 操作的输出。
     GitShowOutput,
     /// 用设置的模型生成提交信息；正在生成时取消。
@@ -592,7 +606,7 @@ impl Action {
     /// 返回没有预设快捷键时，自定义绑定的生效范围。
     pub(crate) fn unbound_scope(self) -> super::When {
         match self {
-            Self::CopyAsPrompt => super::When::Tree,
+            Self::CopyAsPrompt | Self::FindInFolder => super::When::Tree,
             Self::DiffCopyToLeft
             | Self::DiffCopyToRight
             | Self::GoToSupertypes

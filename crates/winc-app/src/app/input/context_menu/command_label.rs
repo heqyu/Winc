@@ -155,6 +155,10 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::RightClick(i) => winc_config::TerminalRightClick::ALL
             .get(i)
             .map_or("", |&choice| crate::layout::right_click_label(choice)),
+        MenuCommand::TerminalTheme(i) => winc_config::ThemeChoice::ALL
+            .get(i)
+            .map_or("", |&choice| crate::layout::terminal_theme_label(choice)),
+        MenuCommand::OutlineItem(_) | MenuCommand::OutlineEmpty => "",
         MenuCommand::NewWorktree => t!("menu-new-worktree"),
         MenuCommand::LocationThisWindow => t!("git-location-this-window"),
         MenuCommand::LocationNewWindow => t!("git-location-new-window"),
@@ -209,6 +213,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::LogCopyOid => t!("menu-log-copy-oid"),
         MenuCommand::LogCopyShortOid => t!("menu-log-copy-short-oid"),
         MenuCommand::LogGoTo => t!("menu-log-go-to"),
+        MenuCommand::LogCompareWorktree => t!("menu-log-compare-worktree"),
         MenuCommand::LogCompareRevision => t!("menu-log-compare-revision"),
         MenuCommand::LogShowRefs => t!("menu-log-show-refs"),
         MenuCommand::LogShowInLog => t!("menu-log-show-in-log"),
@@ -284,6 +289,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::ReplaceResult(true) => t!("cmd-replace-all"),
         MenuCommand::ReplaceResult(false) => t!("cmd-replace"),
         MenuCommand::DismissResult => t!("menu-search-dismiss"),
+        MenuCommand::CopyAllSearchResults => t!("workspace-search-tool-copy-all"),
         MenuCommand::OpenSearchInEditor => t!("workspace-search-tool-open-in-editor"),
         MenuCommand::Table(op) => match op {
             "row-above" => t!("menu-table-insert-row-above"),
@@ -306,7 +312,8 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::LogPathOther => t!("menu-log-other-path"),
         MenuCommand::LogAuthorMe => t!("menu-log-author-me"),
         MenuCommand::LogColumn(column) => column.label(),
-        MenuCommand::LogSince(_) | MenuCommand::LogPath(_) => "",
+        MenuCommand::LogFirstParent => t!("git-log-first-parent"),
+        MenuCommand::LogRepo(_) | MenuCommand::LogSince(_) | MenuCommand::LogPath(_) => "",
         MenuCommand::LogAuthor(_) | MenuCommand::FormRemote(_) => "",
         MenuCommand::GitAbort => t!("git-operation-abort"),
         MenuCommand::GitBranch(op, _) => op.label(),

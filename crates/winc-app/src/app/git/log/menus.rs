@@ -26,6 +26,7 @@ impl App {
         };
         let view = self.log_view();
         let rev = view.and_then(|v| match &v.compare {
+            Some(c) if c.worktree => Some(c.from.clone()),
             Some(c) => Some(c.to.clone()),
             None => v.selected_oid().map(str::to_owned),
         });
@@ -46,7 +47,7 @@ impl App {
                     table_diff::prepare_local(&git, &root, &rev, &path, &name)
                         .map(|table| PreparedDiff::Table(Box::new(table)))
                 } else {
-                    local_diff(&git, &root, &rev, &path, indent_heuristic)
+                    local_diff(&git, &root, &rev, &path, &path, indent_heuristic)
                         .map(|view| PreparedDiff::Text(Box::new(view)))
                 }
             });
@@ -381,6 +382,7 @@ impl App {
                 | MenuCommand::LogGoTo
                 | MenuCommand::LogGoToChild
                 | MenuCommand::LogGoToParent
+                | MenuCommand::LogCompareWorktree
                 | MenuCommand::LogCompareRevision
                 | MenuCommand::LogShowRefs
         );
@@ -420,17 +422,9 @@ impl App {
                     self.run_tag_op(op, name.to_owned());
                 }
             }
-            MenuCommand::LogCherryPick => self.git_operate(
-                t!("git-op-cherry-pick", commit = tag.as_str()),
-                move |git, root| {
-                    let mut args = vec!["cherry-pick"];
-                    if merge {
-                        args.extend(["-m", "1"]);
-                    }
-                    args.extend(["--end-of-options", &oid]);
-                    git.operate(root, &args)
-                },
-            ),
+            MenuCommand::LogCherryPick => {
+                self.confirm_log(LogConfirmed::CherryPick { oid, merge });
+            }
             MenuCommand::LogRevert => self.git_operate(
                 t!("git-op-revert", commit = tag.as_str()),
                 move |git, root| {
@@ -480,6 +474,7 @@ impl App {
                     self.go_to_log_relative(command == MenuCommand::LogGoToParent);
                 }
             }
+            MenuCommand::LogCompareWorktree => self.compare_log_with_worktree(oid),
             MenuCommand::LogCompareRevision => self.open_compare_revision(oid),
             MenuCommand::LogShowRefs => self.open_log_refs_popover_for_oid(&oid),
             MenuCommand::LogCopyPatch => {
@@ -527,6 +522,18 @@ impl App {
                 t!("git-log-detach-confirm", commit = short(oid)),
                 t!("git-log-detach-confirm-detail").to_owned(),
                 t!("git-log-detach-confirm-button"),
+            ),
+            LogConfirmed::CherryPick { oid, .. } => (
+                t!(
+                    "git-log-cherry-pick-confirm",
+                    commit = short(oid),
+                    branch = branch.as_str()
+                ),
+                t!(
+                    "git-log-cherry-pick-confirm-detail",
+                    branch = branch.as_str()
+                ),
+                t!("git-log-cherry-pick-confirm-button"),
             ),
             LogConfirmed::CheckoutTag(name) => (
                 t!("git-tag-checkout-confirm", name = name.as_str()),
@@ -603,6 +610,20 @@ impl App {
                     t!("git-op-checkout-commit", commit = tag.as_str()),
                     move |git, root| {
                         git.operate(root, &["switch", "--detach", "--end-of-options", &oid])
+                    },
+                );
+            }
+            LogConfirmed::CherryPick { oid, merge } => {
+                let tag = short(&oid).to_owned();
+                self.git_operate(
+                    t!("git-op-cherry-pick", commit = tag.as_str()),
+                    move |git, root| {
+                        let mut args = vec!["cherry-pick"];
+                        if merge {
+                            args.extend(["-m", "1"]);
+                        }
+                        args.extend(["--end-of-options", &oid]);
+                        git.operate(root, &args)
                     },
                 );
             }

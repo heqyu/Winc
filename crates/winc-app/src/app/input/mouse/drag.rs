@@ -409,6 +409,10 @@ impl App {
                 grab,
             } => self.drag_list_scrollbar(bar, y, grab),
             Drag::Scrollbar {
+                bar: Scrollbar::SearchPreview,
+                grab,
+            } => self.drag_search_preview_scrollbar(x, grab),
+            Drag::Scrollbar {
                 bar: Scrollbar::Panel,
                 grab,
             } => {
@@ -675,6 +679,14 @@ impl App {
     /// 更新指针下方的设置控件，以及其悬停提示和光标形状。
     pub(in crate::app) fn update_settings_pointer(&mut self, x: f32, y: f32) {
         if self.overlays.has_dialog() || self.modal_open() {
+            return;
+        }
+        // 独立设置窗口中，指针在自绘的窗口按钮上时悬停于按钮，不指向下方的设置控件。
+        if self.is_settings_window()
+            && let Some(control) = self.window_control_at(x, y)
+        {
+            self.set_settings_pointer(None, Hover::WindowControl(control));
+            self.set_settings_cursor(None);
             return;
         }
         let part = self.settings_part_at(x, y);

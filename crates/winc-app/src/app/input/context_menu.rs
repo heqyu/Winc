@@ -493,6 +493,13 @@ pub enum MenuCommand {
     /// 设置中终端「右键单击」菜单的一项，参数为
     /// [`TerminalRightClick::ALL`](winc_config::TerminalRightClick::ALL) 中的序号（从 0 起）。
     RightClick(usize),
+    /// 设置中终端「终端外观」菜单的一项，参数为
+    /// [`ThemeChoice::ALL`](winc_config::ThemeChoice::ALL) 中的序号（从 0 起）。
+    TerminalTheme(usize),
+    /// 状态栏当前文件大纲菜单的一项，参数为 `OutlineState::items` 中的下标。
+    OutlineItem(usize),
+    /// 状态栏当前文件大纲菜单为空时的禁用说明项。
+    OutlineEmpty,
     /// 设置中字体菜单的「系统默认」（终端字体为「跟随编辑器」）。
     FontDefault,
     /// 设置中字体菜单的一项，参数为 [`cpui_render::installed_fonts`] 中的序号（从 0 起）。
@@ -602,10 +609,14 @@ pub enum MenuCommand {
     StatusPlace(usize),
     /// 推送对话框的远程：远程列表里第几个。
     FormRemote(usize),
+    /// 日志的仓库切换：`GitState::repositories` 的下标。
+    LogRepo(usize),
     /// 日志的作者筛选：0 是全部作者，`i + 1` 是作者菜单里第 `i` 个作者。
     LogAuthor(usize),
     /// 日志列表显示、隐藏一列。
     LogColumn(crate::app::git::log::LogColumn),
+    /// 日志视图选项：切换是否仅显示第一父提交（`--first-parent`）。
+    LogFirstParent,
     /// 日志的作者筛选：只看自己（仓库配置的 `user.email`）的提交。
     LogAuthorMe,
     /// 日志的日期筛选：只看最近几天的提交，0 是全部日期。
@@ -679,6 +690,8 @@ pub enum MenuCommand {
     LogCompareWithLocal,
     /// 日志：转到提交号、分支或标签。
     LogGoTo,
+    /// 日志里的提交：与当前本地工作区比较。
+    LogCompareWorktree,
     /// 日志里的提交：与输入的提交号、分支或标签比较。
     LogCompareRevision,
     /// 日志里的提交：在弹窗中展示全部引用（分支与标签）。
@@ -817,6 +830,8 @@ pub enum MenuCommand {
     ReplaceResult(bool),
     /// 搜索结果：把这一行从结果中移除，不改文件。
     DismissResult,
+    /// 搜索结果：复制当前全部匹配行到剪贴板。
+    CopyAllSearchResults,
     /// 搜索结果：将当前全部搜索结果导出到新的编辑器标签页。
     OpenSearchInEditor,
     /// 可编辑的预览中光标位于表格内时的表格操作：增删行和列、修改对齐、删除整张表。
@@ -943,6 +958,7 @@ impl MenuCommand {
             MenuCommand::CompareWithBranch => Action::GitCompareWithBranch,
             MenuCommand::CompareWithPrevious => Action::GitCompareWithPrevious,
             MenuCommand::NewFile => Action::NewFile,
+            MenuCommand::TreeCollapseAll => Action::CollapseAllFolders,
             MenuCommand::IndentUsingSpaces => Action::IndentUsingSpaces,
             MenuCommand::IndentUsingTabs => Action::IndentUsingTabs,
             MenuCommand::ConvertToSpaces => Action::ConvertIndentationToSpaces,

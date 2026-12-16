@@ -24,6 +24,8 @@ pub enum SearchButton {
     Results,
     /// 只显示有匹配的行。
     Filter,
+    /// 在辅助栏中列出当前文件的全部匹配。
+    Dock,
     /// 关闭查找条。
     Close,
     /// 替换当前匹配。
@@ -79,6 +81,7 @@ impl SearchButton {
             SearchButton::Filter => {
                 with_key(t!("workspace-find-filter-lines"), Some(Action::FilterLines))
             }
+            SearchButton::Dock => t!("workspace-search-dock-bottom").to_owned(),
             SearchButton::Close => format!(
                 "{}{TIP_KEY}{}",
                 t!("workspace-find-close"),
@@ -189,14 +192,14 @@ impl PickerParts {
 
 /// 查找条的宽度（逻辑像素）。
 ///
-/// 按 `SearchParts::new` 的排布，三个选项开关和五个按钮占用后，查找文字区域（含右端的匹配计数）
+/// 按 `SearchParts::new` 的排布，三个选项开关和六个按钮占用后，查找文字区域（含右端的匹配计数）
 /// 宽 213 像素。
-pub const SEARCH_WIDTH: f32 = 488.0;
+pub const SEARCH_WIDTH: f32 = 534.0;
 
 /// 查找条中各部件的位置，绘制和点击判断共用。
 ///
 /// 第一行依次是：展开按钮、查找文字（右端是匹配计数）、三个选项开关、竖线、上一个、下一个、
-/// 「搜索结果」列表、「只显示匹配的行」、关闭。
+/// 「搜索结果」面板开关、「只显示匹配的行」、「在辅助栏中显示全部匹配」、关闭。
 ///
 /// 展开时有第二行：替换文字、「替换」「全部替换」两个按钮。收起时第二行的部件尺寸为 0。
 ///
@@ -225,6 +228,8 @@ pub struct SearchParts {
     pub results: Rect,
     /// 「只显示匹配的行」按钮。
     pub filter: Rect,
+    /// 「在辅助栏中显示全部匹配」按钮。
+    pub dock: Rect,
     /// 关闭按钮。
     pub close: Rect,
     /// 替换文字所在的区域（第二行）。
@@ -245,7 +250,8 @@ impl SearchParts {
         let expand = Rect::new(bar.x + 6.0, y, B, B);
         let history = Rect::new(expand.right() + 2.0, y, B, B);
         let close = Rect::new(bar.right() - 6.0 - B, y, B, B);
-        let filter = Rect::new(close.x - BUTTON_GAP - B, y, B, B);
+        let dock = Rect::new(close.x - BUTTON_GAP - B, y, B, B);
+        let filter = Rect::new(dock.x - BUTTON_GAP - B, y, B, B);
         let results = Rect::new(filter.x - BUTTON_GAP - B, y, B, B);
         let next = Rect::new(results.x - BUTTON_GAP - B, y, B, B);
         let prev = Rect::new(next.x - BUTTON_GAP - B, y, B, B);
@@ -287,6 +293,7 @@ impl SearchParts {
             next,
             results,
             filter,
+            dock,
             close,
             replace_field,
             replace_one,
@@ -306,6 +313,7 @@ impl SearchParts {
             SearchButton::Next => self.next,
             SearchButton::Results => self.results,
             SearchButton::Filter => self.filter,
+            SearchButton::Dock => self.dock,
             SearchButton::Close => self.close,
             SearchButton::ReplaceOne => self.replace_one,
             SearchButton::ReplaceAll => self.replace_all,
@@ -324,6 +332,7 @@ impl SearchParts {
             (self.next, SearchButton::Next),
             (self.results, SearchButton::Results),
             (self.filter, SearchButton::Filter),
+            (self.dock, SearchButton::Dock),
             (self.close, SearchButton::Close),
             (self.replace_one, SearchButton::ReplaceOne),
             (self.replace_all, SearchButton::ReplaceAll),
