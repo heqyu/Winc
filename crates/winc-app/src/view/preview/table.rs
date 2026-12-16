@@ -804,7 +804,8 @@ fn draw_diff_header(app: &mut App, frame: &mut Frame<'_>, bar: Rect, diff: &Tabl
     let (current, total) = app.table_diff_navigation();
     let only = app.table_diff_only();
     let enabled = !diff.spots.is_empty();
-    let nav_enabled = total > 1;
+    // 只有一处改动时也允许点击箭头定位到那一处（例如选区被点到别处后）。
+    let nav_enabled = total > 0;
     const BUTTON: f32 = 24.0;
     const CHIP: f32 = 8.0;
     const GAP: f32 = 12.0;
