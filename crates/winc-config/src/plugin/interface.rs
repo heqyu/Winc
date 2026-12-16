@@ -26,11 +26,13 @@ pub enum MenuLocation {
     Selection,
     /// 项目菜单。
     Project,
+    /// 表格预览中的单元格。
+    Table,
 }
 
 impl MenuLocation {
     /// 插件菜单位置的数量。
-    pub const COUNT: usize = Self::Project as usize + 1;
+    pub const COUNT: usize = Self::Table as usize + 1;
 
     fn parse(text: &str) -> Option<Self> {
         if !MENU_LOCATIONS.contains(&text) {
@@ -43,6 +45,7 @@ impl MenuLocation {
             "editor" => Self::Editor,
             "selection" => Self::Selection,
             "project" => Self::Project,
+            "table" => Self::Table,
             _ => return None,
         })
     }

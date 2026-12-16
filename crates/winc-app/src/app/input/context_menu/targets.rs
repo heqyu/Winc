@@ -178,6 +178,31 @@ impl App {
         Some(id)
     }
 
+    /// 右键点在表格预览的数据单元格上时，若不在现有选区内则切到该格，焦点给编辑区并返回文档编号。
+    pub(super) fn table_context_target(&mut self, x: f32, y: f32) -> Option<DocumentId> {
+        if !self.table_at(x, y)
+            || self.preview.table_layout.card.contains(x, y)
+            || self.preview.table_layout.filter_popover.is_some()
+        {
+            return None;
+        }
+        let doc = self.editor.active()?;
+        let id = doc.id;
+        let view = doc.table.as_deref()?;
+        let (scroll, selection) = (view.scroll, view.selection);
+        let crate::app::preview::tables::TableHit::Cell(row, col) =
+            self.preview.table_layout.hit(x, y, scroll, false)?
+        else {
+            return None;
+        };
+        let area = winc_preview::table::Area::spanning(selection.0, selection.1);
+        if !(row >= area.top && row <= area.bottom && col >= area.left && col <= area.right) {
+            self.set_table_selection((row, col), (row, col), false);
+        }
+        self.set_focus(Focus::Editor);
+        Some(id)
+    }
+
     /// 右键点在终端的标签上：它成为正在看的标签，返回它的编号。
     pub(super) fn aux_tab_context_target(&self, x: f32, y: f32) -> Option<crate::app::AuxTab> {
         use crate::app::terminal::HeaderHit;

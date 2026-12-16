@@ -517,3 +517,51 @@ fn setting_types_constraints_and_secret_references() {
     assert_eq!(expand_home("~/out", "/home/me/"), "/home/me/out");
     assert_eq!(expand_home("/srv/out", "/home/me"), "/srv/out");
 }
+
+#[test]
+fn table_menu_and_variables_are_validated() {
+    let valid = r#"{
+        "id": "table.tools",
+        "name": "Table tools",
+        "version": "0.1.0",
+        "winc": ">=0.3.600",
+        "permissions": ["process"],
+        "contributes": {
+            "commands": [{
+                "id": "inspect",
+                "title": "Inspect cell",
+                "command": "tool",
+                "args": ["--sheet", "${table:sheet}", "--row", "${table:row}", "--col", "${table:col}"],
+                "shell": false,
+                "in": "background"
+            }],
+            "menus": [{
+                "command": "inspect",
+                "where": ["table"]
+            }]
+        }
+    }"#;
+    let ok = Plugin::parse(valid, "0.3.601").unwrap();
+    assert!(ok.compatible);
+    assert!(ok.problems.is_empty(), "{:?}", ok.problems);
+    assert_eq!(ok.commands.len(), 1);
+    assert_eq!(
+        ok.menus[0].locations,
+        vec![crate::plugin::MenuLocation::Table]
+    );
+
+    let unknown = Plugin::parse(
+        &valid.replace("${table:col}", "${table:unknown}"),
+        "0.3.601",
+    )
+    .unwrap();
+    assert!(unknown.commands.is_empty());
+    assert!(
+        unknown
+            .problems
+            .iter()
+            .any(|problem| problem.contains("table:unknown")),
+        "{:?}",
+        unknown.problems
+    );
+}
