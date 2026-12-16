@@ -334,6 +334,8 @@ fn plugin_table_context_resolves_sheet_mapped_row_and_column() {
         search_rows: None,
         frozen: true,
         widths: std::collections::BTreeMap::new(),
+        diff_only: false,
+        diff_rows: Vec::new(),
     }));
 
     let mut app = App::for_test(editor, Config::default());
