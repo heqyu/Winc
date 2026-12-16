@@ -323,7 +323,7 @@ enum Loaded {
     /// 一个文件在某个版本里与工作区里的并排差异，打开为新标签。
     LocalDiff {
         title: String,
-        view: Result<Box<DiffView>, String>,
+        view: Result<super::table_diff::PreparedDiff, String>,
     },
     /// 一个提交的补丁（[`Git::commit_patch`]），复制到剪贴板。
     Patch {

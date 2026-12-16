@@ -741,7 +741,7 @@ enum Outcome {
     PeekDiff(
         u64,
         String,
-        Result<Box<winc_editor::diff_view::DiffView>, String>,
+        Result<Box<crate::app::git::table_diff::PreparedDiff>, String>,
     ),
 }
 

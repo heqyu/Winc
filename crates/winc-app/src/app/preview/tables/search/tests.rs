@@ -30,6 +30,8 @@ fn view(filters: HashMap<usize, SheetFilter>) -> TableView {
         search_rows: None,
         frozen: true,
         widths: Default::default(),
+        diff_only: false,
+        diff_rows: Vec::new(),
     }
 }
 

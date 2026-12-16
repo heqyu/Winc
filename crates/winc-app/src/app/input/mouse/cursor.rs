@@ -65,6 +65,9 @@ impl App {
             return;
         }
         if self.preview.table_layout.clear_filters_btn.contains(x, y)
+            || self.preview.table_layout.diff_prev.contains(x, y)
+            || self.preview.table_layout.diff_next.contains(x, y)
+            || self.preview.table_layout.diff_only.contains(x, y)
             || self
                 .preview
                 .table_layout

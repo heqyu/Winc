@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::NoticeKind;
+use crate::app::git::table_diff::PreparedDiff;
 
 /// 点击尚未读取到的父提交或提交图连线时，最多再读取的提交数（个）。
 ///
@@ -181,7 +182,22 @@ impl App {
                 }
                 Loaded::LocalDiff { title, view } => match view {
                     Ok(view) => {
-                        self.editor.show_diff(&title, *view);
+                        match view {
+                            PreparedDiff::Text(view) => {
+                                self.editor.show_diff(&title, *view);
+                            }
+                            PreparedDiff::Table(table) => {
+                                let table = *table;
+                                self.editor.show_table_diff_in(
+                                    None,
+                                    &title,
+                                    &table.old_title,
+                                    &table.new_title,
+                                    table.diff,
+                                    None,
+                                );
+                            }
+                        }
                         self.set_focus(Focus::Editor);
                         self.relayout();
                     }
@@ -274,21 +290,51 @@ impl App {
                     ..
                 } => match view {
                     Ok(prepared) => {
-                        let (mut view, review) = match prepared {
-                            Prepared::Diff(view) => (view, None),
-                            Prepared::Review(view, review) => (view, Some(review)),
-                        };
-                        // 标题栏上方写明是哪个提交；侧栏仍是工作区的改动，不换成这个提交的文件。
-                        view.banner = Some(winc_editor::diff_view::DiffBanner {
-                            version: source.version(file),
-                            subject: source.subject.clone(),
-                            detail: source.detail.clone(),
-                        });
                         // 上一个文件的三栏审阅先交还差异，标签才能按差异标签复用。
                         self.end_merge_review();
-                        let index =
-                            self.editor
-                                .show_diff_in(self.git.log.preview, &title, *view, None);
+                        let (index, review) = match prepared {
+                            Prepared::Diff(mut view) => {
+                                // 标题栏上方写明是哪个提交；侧栏仍是工作区的改动，不换成这个提交的文件。
+                                view.banner = Some(winc_editor::diff_view::DiffBanner {
+                                    version: source.version(file),
+                                    subject: source.subject.clone(),
+                                    detail: source.detail.clone(),
+                                });
+                                let index = self.editor.show_diff_in(
+                                    self.git.log.preview,
+                                    &title,
+                                    *view,
+                                    None,
+                                );
+                                (index, None)
+                            }
+                            Prepared::Review(mut view, review) => {
+                                view.banner = Some(winc_editor::diff_view::DiffBanner {
+                                    version: source.version(file),
+                                    subject: source.subject.clone(),
+                                    detail: source.detail.clone(),
+                                });
+                                let index = self.editor.show_diff_in(
+                                    self.git.log.preview,
+                                    &title,
+                                    *view,
+                                    None,
+                                );
+                                (index, Some(review))
+                            }
+                            Prepared::Table(table) => {
+                                let table = *table;
+                                let index = self.editor.show_table_diff_in(
+                                    self.git.log.preview,
+                                    &title,
+                                    &table.old_title,
+                                    &table.new_title,
+                                    table.diff,
+                                    None,
+                                );
+                                (index, None)
+                            }
+                        };
                         let id = self.editor.documents[index].id;
                         self.git.log.preview = Some(id);
                         // 合并提交里两个父提交都改过的文件：放得下时改为三栏审阅。

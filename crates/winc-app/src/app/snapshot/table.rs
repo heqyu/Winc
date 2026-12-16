@@ -369,3 +369,122 @@ fn cells_are_selected_copied_and_merged_cells_read_in_full() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn table_diff_shows_changes_and_old_new_values() {
+    use winc_preview::table::{Table, diff, read_delimited};
+
+    let old = Table {
+        sheets: vec![read_delimited("name,value\nA,1\nB,2\n", false)],
+    };
+    let new = Table {
+        sheets: vec![read_delimited("name,value\nA,10\nB,2\nC,3\n", false)],
+    };
+    let diff = diff::compare(Some(&old), Some(&new));
+    assert_eq!((diff.added, diff.modified, diff.removed), (2, 1, 0));
+
+    let mut app = blank_app(false);
+    app.editor.show_table_diff_in(
+        None,
+        "数据.csv · 差异",
+        "HEAD · a1b2c3d",
+        "工作区",
+        diff,
+        None,
+    );
+    app.relayout();
+    paint(&mut app);
+    let doc = app.editor.active().unwrap();
+    assert!(doc.is_table_diff());
+    let view = doc.table.as_deref().unwrap();
+    // 默认只显示有改动的行（原第 2 行和第 4 行），选中第一处改动；卡片里列出旧值和新值。
+    assert!(view.diff_only);
+    assert_eq!(view.visible_rows, Some(vec![1, 3]));
+    assert_eq!(view.selection, ((0, 1), (0, 1)));
+    assert_eq!(app.table_diff_navigation(), (1, 3));
+    assert!(app.preview.table_layout.card.h > 0.0);
+    let card = app.preview.table_layout.card_text.as_ref().unwrap();
+    let text = card.lines.join("\n");
+    assert!(text.contains('1') && text.contains("10"), "{text}");
+    // 信息条占去顶部一条，表格主体在它下面。
+    let area = app.layout.editor;
+    assert!(app.preview.table_layout.header.y > area.y + 20.0);
+    shoot_if_asked(&mut app, "table-diff");
+
+    // 选中的修改格复制到的是新值；往下到只显示出来的新增行。
+    app.copy(false);
+    assert_eq!(app.clipboard.copied.as_deref(), Some("10"));
+    table_key(&mut app, winit::keyboard::NamedKey::ArrowDown, false);
+    assert_eq!(selection(&app), ((1, 1), (1, 1)));
+    app.copy(false);
+    assert_eq!(app.clipboard.copied.as_deref(), Some("3"));
+
+    // 顶部信息条上的下一处、上一处按钮与位置计数。
+    let next = app.preview.table_layout.diff_next;
+    let prev = app.preview.table_layout.diff_prev;
+    let only = app.preview.table_layout.diff_only;
+    assert!(next.w > 0.0 && prev.w > 0.0 && only.w > 0.0);
+    click(&mut app, (prev.x + prev.w / 2.0, prev.y + prev.h / 2.0));
+    assert_eq!(app.table_diff_navigation(), (2, 3));
+    click(&mut app, (prev.x + prev.w / 2.0, prev.y + prev.h / 2.0));
+    assert_eq!(app.table_diff_navigation(), (1, 3));
+    assert_eq!(selection(&app), ((0, 1), (0, 1)));
+    // 下一处按钮轮到新增行的第一个改动格；再回到原处。
+    click(&mut app, (next.x + next.w / 2.0, next.y + next.h / 2.0));
+    assert_eq!(app.table_diff_navigation(), (2, 3));
+    assert_eq!(selection(&app), ((1, 0), (1, 0)));
+    app.copy(false);
+    assert_eq!(app.clipboard.copied.as_deref(), Some("C"));
+    // 键盘命令同样能在改动之间跳转，到首尾时绕回。
+    app.run_action(crate::keymap::Action::NextDifference);
+    app.run_action(crate::keymap::Action::NextDifference);
+    assert_eq!(app.table_diff_navigation(), (1, 3));
+    app.run_action(crate::keymap::Action::PreviousDifference);
+    assert_eq!(app.table_diff_navigation(), (3, 3));
+
+    // 关掉「仅显示改动」后显示整张表，选区仍停在同一格（原第 4 行）。
+    click(&mut app, (only.x + only.w / 2.0, only.y + only.h / 2.0));
+    paint(&mut app);
+    let doc = app.editor.active().unwrap();
+    let view = doc.table.as_deref().unwrap();
+    assert!(!view.diff_only);
+    assert_eq!(view.visible_rows, None);
+    assert_eq!(selection(&app), ((3, 1), (3, 1)));
+    // 再打开又只剩改动行，选区映射到显示行。
+    let only = app.preview.table_layout.diff_only;
+    click(&mut app, (only.x + only.w / 2.0, only.y + only.h / 2.0));
+    paint(&mut app);
+    let doc = app.editor.active().unwrap();
+    let view = doc.table.as_deref().unwrap();
+    assert!(view.diff_only);
+    assert_eq!(view.visible_rows, Some(vec![1, 3]));
+    assert_eq!(selection(&app), ((1, 1), (1, 1)));
+    app.run_action(crate::keymap::Action::PreviousDifference);
+    assert_eq!(selection(&app), ((1, 0), (1, 0)));
+    assert_eq!(app.table_diff_navigation(), (2, 3));
+
+    // 表格差异标签的显示网格不会被后台重新读取表格替换掉。
+    app.advance_tables();
+    paint(&mut app);
+    let doc = app.editor.active().unwrap();
+    let view = doc.table.as_deref().unwrap();
+    assert!(view.table().is_some_and(|table| table.sheets[0].row_count() == 4));
+}
+
+#[test]
+fn comparing_two_table_files_opens_table_diff() {
+    let dir = search_folder("table-compare");
+    let left = dir.join("old.csv");
+    let right = dir.join("new.csv");
+    std::fs::write(&left, "name,value\nA,1\nB,2\n").unwrap();
+    std::fs::write(&right, "name,value\nA,10\nB,2\nC,3\n").unwrap();
+    let mut app = blank_app(false);
+    app.compare_files(&left, &right);
+    let doc = app.editor.active().unwrap();
+    assert!(doc.is_table_diff());
+    let view = doc.table.as_deref().unwrap();
+    assert_eq!(view.selection, ((0, 1), (0, 1)));
+    paint(&mut app);
+    assert!(app.preview.table_layout.card.h > 0.0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -13,16 +13,17 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 use cpui_render::{Font, Frame, Rect};
-use winc_editor::DocumentId;
+use winc_editor::{DocumentId, TableDiffView};
 use winc_i18n::t;
+use winc_preview::table::diff::{CellChange, SheetStatus};
 use winc_preview::table::{Area, Sheet, SortOrder, Table, column_name, parse_numeric};
 
 use crate::app::App;
 use crate::icons::{self, Direction};
 use crate::layout::drawn_scroll;
-use crate::theme::RADIUS_ROW;
+use crate::theme::{DiffShade, Palette, RADIUS_ROW};
 use crate::view::workspace::top_bar::TAB_FADE;
-use crate::view::{ScrollArea, fade, fit, ui_baseline};
+use crate::view::{ScrollArea, ellipsize, fade, fit, ui_baseline};
 
 /// 单元格左右的留白（逻辑像素，取自调参）。
 const PAD: f32 = 8.0;
@@ -34,6 +35,8 @@ const COLUMN_MAX: f32 = 320.0;
 const MEASURED_ROWS: usize = 200;
 /// 底部工作表一栏的高度（逻辑像素，取自调参）。
 const BAR: f32 = 36.0;
+/// 表格差异顶部信息条的高度（逻辑像素）：两侧版本标题与改动统计。
+const DIFF_HEADER: f32 = 32.0;
 /// 当前格卡片的最小宽度（逻辑像素，取自调参）；格子更宽时按格子的宽度。
 const CARD_MIN_W: f32 = 280.0;
 /// 当前格卡片的最大宽度（逻辑像素，取自调参）；更宽时靠换行把文字排成更多行。
@@ -59,10 +62,12 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     let Some(view) = doc.table.as_deref() else {
         return;
     };
+    let diff = doc.table_diff.as_ref().map(Arc::clone);
     let (id, sheet_index, scroll) = (doc.id, view.sheet, view.scroll);
     let (selection, card_scroll, card_closed) =
         (view.selection, view.card_scroll, view.card_closed);
     let frozen = view.frozen;
+    let diff_only = view.diff_only;
     let visible_rows = view.visible_rows.clone();
     let search_rows = view.search_rows.clone();
     let active_filter = view.active_filter().cloned();
@@ -72,9 +77,9 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     let Some(sheet) = table.sheets.get(sheet_index) else {
         return;
     };
-    let filtered = visible_rows.is_some();
+    let filtered = visible_rows.is_some() && !diff_only;
     // 查找条开着「只显示匹配的行」时，显示行先按查找过滤（行号是筛选排序后的显示行号）。
-    let mapped = filtered || search_rows.is_some();
+    let mapped = visible_rows.is_some() || search_rows.is_some();
     let display_rows = match (&search_rows, &visible_rows) {
         (Some(rows), _) => rows.len(),
         (None, Some(rows)) => rows.len(),
@@ -92,18 +97,34 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             .map_or(base, |rows| rows.get(base).copied().unwrap_or(base))
     };
     // 没有行时没有可钉住的首行。
-    let frozen = frozen && display_rows > 0;
+    // 只显示改动行时若原来的首行（表头）被隐藏，就不把第一行改动钉在顶部。
+    let frozen = frozen && display_rows > 0 && (!diff_only || sheet_row(0) == 0);
 
     let palette = std::sync::Arc::clone(&app.palette);
 
     let p = &*palette;
-    app.preview.table_layout.area = area;
+    let layout = &mut app.preview.table_layout;
+    layout.area = area;
+    layout.diff_prev = Rect::default();
+    layout.diff_next = Rect::default();
+    layout.diff_only = Rect::default();
     frame.surface(area, p.editor_bg);
     let bar = (table.sheets.len() > 1 || sheet.truncated || filtered)
         .then(|| Rect::new(area.x, area.bottom() - BAR, area.w, BAR));
+    let header_h = if diff.is_some() { DIFF_HEADER } else { 0.0 };
+    if let Some(diff) = diff.as_deref() {
+        let header = Rect::new(area.x, area.y, area.w, DIFF_HEADER);
+        draw_diff_header(app, frame, header, diff);
+    }
+    let sheet_diff = diff.as_deref().and_then(|d| d.sheets.get(sheet_index));
 
     let head = selection.1;
-    let grid = Rect::new(area.x, area.y, area.w, area.h - bar.map_or(0.0, |b| b.h));
+    let grid = Rect::new(
+        area.x,
+        area.y + header_h,
+        area.w,
+        area.h - header_h - bar.map_or(0.0, |b| b.h),
+    );
 
     let size = app.fonts.ui;
     let row_h = (size * 2.0).round();
@@ -282,7 +303,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     for row in first..last {
         let y = row_y(row);
         let raw_row = sheet_row(row);
-        if mapped && row == 0 {
+        if mapped && diff.is_none() && row == 0 {
             frame.rect_clipped(
                 Rect::new(body.x, y, body.w, row_h),
                 0.0,
@@ -292,6 +313,17 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         }
         for &(column, x, w) in &columns {
             let cell = Rect::new(x, y, w, row_h);
+            // 表格差异的改动格铺上对应颜色的底色，左边一条深色竖线标出改动种类。
+            if let Some(change) = sheet_diff.and_then(|diff| diff.cell(raw_row, column)) {
+                let shade = change_shade(p, change.kind);
+                frame.rect_clipped(cell, 0.0, shade.line, scroll_clip);
+                frame.rect_clipped(
+                    Rect::new(cell.x, cell.y, 2.0, cell.h),
+                    0.0,
+                    shade.mark,
+                    scroll_clip,
+                );
+            }
             // 查找命中铺在文字下面，当前一处用更浓的底色。
             if let Some(color) = find_color((row, column)) {
                 frame.rect_clipped(cell, 0.0, color, scroll_clip);
@@ -306,7 +338,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             }
             draw_cell(app, frame, cell, text, cell.intersect(scroll_clip));
         }
-        let line_color = if mapped && row == 0 {
+        let line_color = if mapped && diff.is_none() && row == 0 {
             p.border
         } else {
             p.separator
@@ -389,6 +421,16 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         }
         for &(column, x, w) in &columns {
             let cell = Rect::new(x, strip.y, w, row_h);
+            if let Some(change) = sheet_diff.and_then(|diff| diff.cell(sheet_row(0), column)) {
+                let shade = change_shade(p, change.kind);
+                frame.rect_clipped(cell, 0.0, shade.line, strip);
+                frame.rect_clipped(
+                    Rect::new(cell.x, cell.y, 2.0, cell.h),
+                    0.0,
+                    shade.mark,
+                    strip,
+                );
+            }
             if let Some(color) = find_color((0, column)) {
                 frame.rect_clipped(cell, 0.0, color, strip);
             }
@@ -488,7 +530,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         .as_ref()
         .filter(|pop| pop.doc == id && pop.sheet == sheet_index)
         .map(|pop| pop.column);
-    let can_filter = sheet.row_count() > 1;
+    let can_filter = diff.is_none() && sheet.row_count() > 1;
     let mut header_filters = Vec::new();
     let mut popover_anchor = None;
 
@@ -638,8 +680,12 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     frame.rect(Rect::new(grid.x, body.y - 1.0, grid.w, 1.0), p.border);
     frame.rect(Rect::new(body.x - 1.0, grid.y, 1.0, grid.h), p.border);
 
-    if sheet.columns == 0 {
-        let message = t!("preview-table-empty");
+    if sheet.columns == 0 || (diff_only && display_rows == 0) {
+        let message = if sheet.columns == 0 {
+            t!("preview-table-empty")
+        } else {
+            t!("editor-diff-identical")
+        };
         let text_w = frame.measure(Font::ui(size), message);
         let row = Rect::new(body.x, body.y + 24.0, body.w, row_h);
         let left = (body.x + (body.w - text_w) / 2.0).round();
@@ -647,8 +693,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         frame.text(Font::ui(size), (left, baseline), message, p.text_dim, body);
     }
 
-    // 当前格的卡片：只选了一格（或一个合并区域）、文字没有显示全时浮在格子旁边；拖着选的
-    // 时候、按 Esc 收起以后不显示。
+    // 当前格的卡片：只选了一格（或一个合并区域）时浮在格子旁边；改动格总是显示新旧值，
+    // 其余格子文字没有显示全时显示完整文字。拖着选的时候、按 Esc 收起以后不显示。
     app.preview.table_layout.card = Rect::default();
     app.preview.table_layout.card_text = None;
     let text = if has_cells {
@@ -656,16 +702,32 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     } else {
         ""
     };
+    let change = if has_cells {
+        sheet_diff.and_then(|diff| diff.cell(sheet_row(current.top), current.left))
+    } else {
+        None
+    };
+    let detail = change.map(|change| match change.kind {
+        CellChange::Modified => format!(
+            "{}\n{}",
+            t!("preview-table-diff-old", value = change.old.as_str()),
+            t!("preview-table-diff-new", value = change.new.as_str())
+        ),
+        CellChange::Added => t!("preview-table-diff-cell-added", value = change.new.as_str()),
+        CellChange::Removed => t!("preview-table-diff-cell-removed", value = change.old.as_str()),
+    });
     let cell = area_rect(&current);
     let show_card = has_cells
         && selected == current
         && !card_closed
         && open_filter_col.is_none()
-        && !text.is_empty()
         && !app.table_dragging()
         && cell.intersect(body).w > 0.0
         && cell.intersect(body).h > 0.0
-        && cut_off(frame, text, size, cell);
+        && match &detail {
+            Some(_) => true,
+            None => !text.is_empty() && cut_off(frame, text, size, cell),
+        };
     if show_card {
         let key = (
             Arc::as_ptr(&table) as usize,
@@ -678,7 +740,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             (body, cell),
             (id, key),
             (current.top, current.left),
-            text,
+            detail.as_deref().unwrap_or(text),
             card_scroll,
         );
     } else {
@@ -718,6 +780,199 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
     } else if open_filter_col.is_some() {
         app.preview.table_layout.filter_popover = None;
     }
+}
+
+/// 返回一种改动使用的颜色。
+fn change_shade(p: &Palette, kind: CellChange) -> DiffShade {
+    match kind {
+        CellChange::Added => p.diff_added,
+        CellChange::Modified => p.diff_modified,
+        CellChange::Removed => p.diff_deleted,
+    }
+}
+
+/// 绘制表格差异顶部的信息条：左侧是旧、新两个版本的标题，右侧依次是改动统计、只显示改动开关、
+/// 上一处与下一处按钮及位置。
+fn draw_diff_header(app: &mut App, frame: &mut Frame<'_>, bar: Rect, diff: &TableDiffView) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let size = app.fonts.ui_small;
+    frame.surface(bar, p.sidebar_bg);
+    frame.rect(Rect::new(bar.x, bar.bottom() - 1.0, bar.w, 1.0), p.separator);
+    let baseline = ui_baseline(app, bar, size);
+    let (mx, my) = app.mouse_position();
+    let (current, total) = app.table_diff_navigation();
+    let only = app.table_diff_only();
+    let enabled = !diff.spots.is_empty();
+    let nav_enabled = total > 1;
+    const BUTTON: f32 = 24.0;
+    const CHIP: f32 = 8.0;
+    const GAP: f32 = 12.0;
+    let y = bar.y + (bar.h - BUTTON) / 2.0;
+
+    // 最右端：上一处、位置、下一处。
+    let mut right = bar.right() - 12.0;
+    let next_rect = Rect::new(right - BUTTON, y, BUTTON, BUTTON);
+    right = next_rect.x - 4.0;
+    let counter = format!("{current} / {total}");
+    let counter_text_w = frame.measure(Font::ui(size), &counter);
+    let counter_w = counter_text_w.max(34.0).ceil();
+    let counter_rect = Rect::new(right - counter_w, bar.y, counter_w, bar.h);
+    frame.text(
+        Font::ui(size),
+        (
+            counter_rect.x + (counter_w - counter_text_w) / 2.0,
+            baseline,
+        ),
+        &counter,
+        if enabled && current > 0 { p.text } else { p.text_dim },
+        bar,
+    );
+    right = counter_rect.x - 4.0;
+    let prev_rect = Rect::new(right - BUTTON, y, BUTTON, BUTTON);
+    for (rect, direction) in [
+        (prev_rect, Direction::Up),
+        (next_rect, Direction::Down),
+    ] {
+        let hovered = nav_enabled && rect.contains(mx, my);
+        if hovered {
+            frame.rect_clipped(rect, [RADIUS_ROW; 4], p.hover, bar);
+        }
+        let color = if !nav_enabled {
+            p.text_dim
+        } else if hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        icons::chevron(
+            frame,
+            (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+            8.0,
+            direction,
+            color,
+            rect,
+        );
+    }
+    right = prev_rect.x - 16.0;
+
+    // 改动统计。
+    let legend_left = if diff.changes() == 0 {
+        let label = t!("editor-diff-identical");
+        let w = frame.measure(Font::ui(size), label);
+        let x = (right - w).max(bar.x + 12.0);
+        frame.text(Font::ui(size), (x, baseline), label, p.text_muted, bar);
+        x
+    } else {
+        let items: [(String, cpui_render::Color); 3] = [
+            (
+                t!("preview-table-diff-added", count = diff.added),
+                p.diff_added.mark,
+            ),
+            (
+                t!("preview-table-diff-modified", count = diff.modified),
+                p.diff_modified.mark,
+            ),
+            (
+                t!("preview-table-diff-removed", count = diff.removed),
+                p.diff_deleted.mark,
+            ),
+        ];
+        let total: f32 = (items.iter().enumerate())
+            .map(|(i, (label, _))| {
+                frame.measure(Font::ui(size), label) + CHIP + 5.0 + if i > 0 { GAP } else { 0.0 }
+            })
+            .sum();
+        let mut x = (right - total).max(bar.x + 12.0);
+        let left = x;
+        let chip_y = bar.y + (bar.h - CHIP) / 2.0;
+        for (i, (label, color)) in items.iter().enumerate() {
+            if i > 0 {
+                x += GAP;
+            }
+            frame.rect(Rect::new(x, chip_y, CHIP, CHIP), *color);
+            x += CHIP + 5.0;
+            let w = frame.measure(Font::ui(size), label);
+            frame.text(Font::ui(size), (x, baseline), label, p.text_muted, bar);
+            x += w;
+        }
+        left
+    };
+    right = legend_left - 16.0;
+
+    // 「仅显示改动」开关。
+    let only_label = t!("preview-table-diff-only");
+    let only_text_w = frame.measure(Font::ui(size), only_label);
+    let only_w = only_text_w + 16.0;
+    let only_h = 22.0;
+    let only_rect = Rect::new(
+        (right - only_w).max(bar.x + 12.0),
+        bar.y + (bar.h - only_h) / 2.0,
+        only_w,
+        only_h,
+    );
+    let hovered = enabled && only_rect.contains(mx, my);
+    if enabled && only {
+        frame.rect_clipped(only_rect, [RADIUS_ROW; 4], p.selected, bar);
+    } else if hovered {
+        frame.rect_clipped(only_rect, [RADIUS_ROW; 4], p.hover, bar);
+    }
+    let color = if !enabled {
+        p.text_dim
+    } else if only {
+        p.accent
+    } else if hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    let only_baseline = ui_baseline(app, only_rect, size);
+    frame.text(
+        Font::ui(size),
+        (
+            only_rect.x + (only_rect.w - only_text_w) / 2.0,
+            only_baseline,
+        ),
+        only_label,
+        color,
+        only_rect,
+    );
+    let layout = &mut app.preview.table_layout;
+    layout.diff_prev = if nav_enabled { prev_rect } else { Rect::default() };
+    layout.diff_next = if nav_enabled { next_rect } else { Rect::default() };
+    layout.diff_only = if enabled { only_rect } else { Rect::default() };
+
+    let clip = Rect::new(
+        bar.x + 12.0,
+        bar.y,
+        (only_rect.x - 12.0 - (bar.x + 12.0)).max(0.0),
+        bar.h,
+    );
+    if clip.w <= 0.0 {
+        return;
+    }
+    let arrow = "→";
+    let arrow_w = frame.measure(Font::ui(size), arrow);
+    let room = (clip.w - arrow_w - 16.0).max(0.0);
+    let old_measured = frame.measure(Font::ui(size), &diff.old_title);
+    let new_measured = frame.measure(Font::ui(size), &diff.new_title);
+    let (old_room, new_room) = if old_measured + new_measured <= room {
+        (old_measured, new_measured)
+    } else {
+        let old_share = (room * 0.45).floor().min(old_measured);
+        (old_share, (room - old_share).max(0.0))
+    };
+    let old_text = ellipsize(frame, &diff.old_title, size, old_room);
+    let old_end = frame.text(Font::ui(size), (clip.x, baseline), &old_text, p.text_muted, clip);
+    let arrow_end = frame.text(Font::ui(size), (old_end + 8.0, baseline), arrow, p.text_dim, clip);
+    let new_text = ellipsize(frame, &diff.new_title, size, new_room);
+    frame.text(
+        Font::ui(size),
+        (arrow_end + 8.0, baseline),
+        &new_text,
+        p.text,
+        clip,
+    );
 }
 
 /// 绘制列名或行号的一格：`picked` 时加底色；`centered` 时居中（列名），否则靠右（行号）。
@@ -1000,6 +1255,7 @@ fn draw_bar(
     let (mx, my) = app.mouse_position();
     frame.surface(bar, p.sidebar_bg);
     frame.rect(Rect::new(bar.x, bar.y, bar.w, 1.0), p.border);
+    let diff = app.editor.documents[index].table_diff.clone();
     let Some(view) = app.editor.documents[index].table.as_deref() else {
         return;
     };
@@ -1061,12 +1317,18 @@ fn draw_bar(
     // 各标签的名字、宽度和相对第一个标签的偏移。
     let names: Vec<(String, f32)> = (table.sheets.iter().enumerate())
         .map(|(i, sheet)| {
-            let name = if sheet.name.is_empty() {
+            let base = if sheet.name.is_empty() {
                 t!("preview-table-sheet", number = i + 1)
             } else {
                 sheet.name.clone()
             };
-            let name = fit(frame, &name, size, 200.0, false).into_owned();
+            let label = match diff.as_deref().and_then(|d| d.sheets.get(i)) {
+                Some(meta) if meta.changes() > 0 => {
+                    t!("preview-table-diff-sheet", name = base, count = meta.changes())
+                }
+                _ => base,
+            };
+            let name = fit(frame, &label, size, 200.0, false).into_owned();
             let w = frame.measure(Font::ui(size), &name) + 2.0 * 10.0;
             (name, w)
         })
@@ -1113,7 +1375,17 @@ fn draw_bar(
         if selected {
             frame.rect_clipped(tab, [RADIUS_ROW; 4], p.selected, strip);
         }
-        let color = if selected { p.text } else { p.text_muted };
+        let status = diff.as_deref().and_then(|d| d.sheets.get(i)).map(|s| s.status);
+        let color = if selected {
+            p.text
+        } else {
+            match status {
+                Some(SheetStatus::Added) => p.git_added,
+                Some(SheetStatus::Removed) => p.git_deleted,
+                Some(SheetStatus::Modified) => p.accent,
+                _ => p.text_muted,
+            }
+        };
         let baseline = ui_baseline(app, tab, size);
         frame.text(Font::ui(size), (tab.x + 10.0, baseline), name, color, strip);
     }

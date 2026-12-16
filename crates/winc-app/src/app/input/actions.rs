@@ -597,7 +597,9 @@ impl App {
             }
             NextDifference | PreviousDifference => {
                 let forward = action == NextDifference;
-                if self.combined_active() {
+                if self.table_diff_active() {
+                    self.step_table_diff(forward);
+                } else if self.combined_active() {
                     self.step_combined_change(forward);
                 } else if self.editor.active().is_some_and(|d| d.diff.is_some()) {
                     self.jump_difference(forward);

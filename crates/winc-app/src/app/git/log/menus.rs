@@ -7,6 +7,7 @@ use winc_i18n::t;
 use super::*;
 use crate::app::NoticeKind;
 use crate::app::input::context_menu::CommitActions;
+use crate::app::git::table_diff::{self, PreparedDiff};
 
 /// 返回引用 `reference` 的标签名；不是标签时返回 `None`。
 pub(in crate::app) fn tag_name(reference: &Ref) -> Option<&str> {
@@ -40,10 +41,15 @@ impl App {
         let sender = self.git.log.results.0.clone();
         let indent_heuristic = self.editor.diff_indent_heuristic;
         self.spawn_git(UserEvent::GitLog, move |tool| {
-            let view = tool
-                .map_err(|e| unusable(&e))
-                .and_then(|git| local_diff(&git, &root, &rev, &path, indent_heuristic))
-                .map(Box::new);
+            let view = tool.map_err(|e| unusable(&e)).and_then(|git| {
+                if table_diff::is_table_path(&path) {
+                    table_diff::prepare_local(&git, &root, &rev, &path, &name)
+                        .map(|table| PreparedDiff::Table(Box::new(table)))
+                } else {
+                    local_diff(&git, &root, &rev, &path, indent_heuristic)
+                        .map(|view| PreparedDiff::Text(Box::new(view)))
+                }
+            });
             let _ = sender.send(Loaded::LocalDiff { title, view });
         });
     }

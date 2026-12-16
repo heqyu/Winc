@@ -97,6 +97,15 @@ preview-table-filter-empty = No matching values
 preview-table-filter-truncated = Showing first { $limit } unique values
 preview-table-filter-summary = { $shown } / { $total } rows
 preview-table-filter-clear-all = Clear Filters
+preview-table-diff-added = Added { $count }
+preview-table-diff-modified = Changed { $count }
+preview-table-diff-removed = Removed { $count }
+preview-table-diff-old = Old: { $value }
+preview-table-diff-new = New: { $value }
+preview-table-diff-cell-added = Added: { $value }
+preview-table-diff-cell-removed = Deleted: { $value }
+preview-table-diff-sheet = { $name } ({ $count })
+preview-table-diff-only = Only Changes
 
 ## Open in browser
 preview-browser-open = Open in Browser

@@ -7,6 +7,7 @@ use winc_editor::DocumentId;
 use winc_editor::git::CommitFile;
 
 use super::*;
+use crate::app::git::table_diff::{self, PreparedDiff};
 
 /// 正在查看的储藏或提交下面最多列出的文件行数（行），包括「还有 N 个文件」：再多时上方的
 /// 改动列表高度过小。列出的一段总包含正在查看的文件，其余文件通过差异标签里的上一个、下一个
@@ -129,14 +130,30 @@ impl App {
         let indent_heuristic = self.editor.diff_indent_heuristic;
         self.run_git_job(move |git, root| {
             let diff = git.and_then(|git| {
-                crate::app::git::log::commit_diff(
-                    git,
-                    root,
-                    old.as_deref(),
-                    &new,
-                    &file,
-                    indent_heuristic,
-                )
+                if table_diff::is_table_path(&file.path) {
+                    let old_path = file.from.clone().unwrap_or_else(|| file.path.clone());
+                    let name = winc_editor::display_name(&file.path).into_owned();
+                    table_diff::prepare_revisions(
+                        git,
+                        root,
+                        old.as_deref(),
+                        &old_path,
+                        &new,
+                        &file.path,
+                        &name,
+                    )
+                    .map(|table| PreparedDiff::Table(Box::new(table)))
+                } else {
+                    crate::app::git::log::commit_diff(
+                        git,
+                        root,
+                        old.as_deref(),
+                        &new,
+                        &file,
+                        indent_heuristic,
+                    )
+                    .map(|view| PreparedDiff::Text(Box::new(view)))
+                }
             });
             let _ = sender.send(Outcome::PeekDiff(request, title, diff.map(Box::new)));
         });
@@ -148,16 +165,30 @@ impl App {
         &mut self,
         request: u64,
         title: String,
-        view: Result<Box<winc_editor::diff_view::DiffView>, String>,
+        view: Result<Box<PreparedDiff>, String>,
     ) {
         if request != self.git.commit.peek_request {
             return;
         }
         match view {
             Ok(view) => {
-                let index =
-                    self.editor
-                        .show_diff_in(self.git.commit.peek_preview, &title, *view, None);
+                let index = match *view {
+                    PreparedDiff::Text(view) => {
+                        self.editor
+                            .show_diff_in(self.git.commit.peek_preview, &title, *view, None)
+                    }
+                    PreparedDiff::Table(table) => {
+                        let table = *table;
+                        self.editor.show_table_diff_in(
+                            self.git.commit.peek_preview,
+                            &title,
+                            &table.old_title,
+                            &table.new_title,
+                            table.diff,
+                            None,
+                        )
+                    }
+                };
                 self.git.commit.peek_preview = Some(self.editor.documents[index].id);
                 self.relayout();
                 self.clamp_scroll();

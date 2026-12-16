@@ -2,6 +2,7 @@
 //!
 //! 与图片相同，只读当前标签；不在屏幕上的标签释放读好的表格（见 `release_hidden_pictures`）。
 
+mod diff;
 mod filter;
 mod search;
 mod split;
@@ -420,6 +421,19 @@ impl App {
     /// 的起点扩大到该处；按在单元格上可以拖着选。点在当前格的卡片上不改选区。
     pub(crate) fn click_table(&mut self, x: f32, y: f32) -> bool {
         self.clear_table_text_selection();
+        let layout = &self.preview.table_layout;
+        if layout.diff_prev.contains(x, y) {
+            self.step_table_diff(false);
+            return true;
+        }
+        if layout.diff_next.contains(x, y) {
+            self.step_table_diff(true);
+            return true;
+        }
+        if layout.diff_only.contains(x, y) {
+            self.toggle_table_diff_only();
+            return true;
+        }
         if self.preview.table_layout.clear_filters_btn.contains(x, y) {
             self.clear_table_filters();
             return true;
@@ -753,6 +767,11 @@ pub(crate) struct TableLayout {
     pub(crate) freeze_button: Rect,
     /// 表格是否冻结首行（第 0 个显示行钉在列名一行下面）。
     pub(crate) frozen: bool,
+    /// 表格差异顶部信息条中的「上一处」「下一处」按钮区域；不可用时为空矩形。
+    pub(crate) diff_prev: Rect,
+    pub(crate) diff_next: Rect,
+    /// 表格差异顶部信息条中的「仅显示改动」开关区域；无改动时为空矩形。
+    pub(crate) diff_only: Rect,
 }
 
 /// 表格上一点对应的位置，见 [`TableLayout::hit`]。

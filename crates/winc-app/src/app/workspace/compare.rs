@@ -17,6 +17,7 @@ use winc_i18n::t;
 use super::*;
 use crate::app::NoticeKind;
 use crate::app::editor::compare::comparable;
+use crate::app::git::table_diff::{self, PreparedDiff};
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
 use crate::cli::Diff;
 
@@ -35,7 +36,7 @@ struct Compared {
     /// 两侧的名字：文件名，或未命名文档的名字。
     names: [String; 2],
     /// 两个文件的差异，或无法比较的原因。
-    view: Result<DiffView, String>,
+    view: Result<PreparedDiff, String>,
 }
 
 /// 两个文件的比较的后台结果通道：发送端交给工作线程，接收端由界面线程轮询。
@@ -92,7 +93,19 @@ fn compare_view(
     titles: [String; 2],
     opened: [Option<OpenedText>; 2],
     indent_heuristic: bool,
-) -> Result<DiffView, String> {
+) -> Result<PreparedDiff, String> {
+    // 两个文件都是表格文件时按单元格比较：工作簿读磁盘，分隔符文本优先用编辑器中已打开的内容。
+    if paths.iter().all(|path| table_diff::is_table_path(path)) {
+        let texts = [0, 1].map(|side| (opened[side].as_ref()).map(|(_, text)| text.to_string()));
+        let names = [&paths[0], &paths[1]].map(|path| display_name(path).into_owned());
+        let table = table_diff::compare_paths(
+            [&paths[0], &paths[1]],
+            [texts[0].as_deref(), texts[1].as_deref()],
+            [&titles[0], &titles[1]],
+            [&names[0], &names[1]],
+        )?;
+        return Ok(PreparedDiff::Table(Box::new(table)));
+    }
     let versions = opened
         .each_ref()
         .map(|o| o.as_ref().map(|(version, _)| *version));
@@ -116,7 +129,7 @@ fn compare_view(
         let [_, right] = paths;
         view.snapshot_path = Some(right);
     }
-    Ok(view)
+    Ok(PreparedDiff::Text(Box::new(view)))
 }
 
 /// 返回两侧名字为 `names` 的比较标签的标题，形式为「左 ↔ 右」。
@@ -212,7 +225,7 @@ impl App {
             let _ = sender.send(Compared {
                 origin,
                 names,
-                view: Ok(view),
+                view: Ok(PreparedDiff::Text(Box::new(view))),
             });
         });
     }
@@ -274,17 +287,39 @@ impl App {
             } = compared;
             let tree = origin == Origin::Tree;
             let opened = match view {
-                Ok(view) if tree && view.is_identical() => {
-                    self.flash(identical(&names));
-                    None
-                }
                 Ok(view) => {
-                    let same = view.is_identical();
-                    let index = self.show_compare(&title_of(&names), view);
-                    if same {
+                    let same = match &view {
+                        PreparedDiff::Text(view) => view.is_identical(),
+                        PreparedDiff::Table(table) => table.diff.changes() == 0,
+                    };
+                    if tree && same {
                         self.flash(identical(&names));
+                        None
+                    } else {
+                        let title = title_of(&names);
+                        let index = match view {
+                            PreparedDiff::Text(view) => self.show_compare(&title, *view),
+                            PreparedDiff::Table(table) => {
+                                let table = *table;
+                                let index = self.editor.show_table_diff_in(
+                                    None,
+                                    &title,
+                                    &table.old_title,
+                                    &table.new_title,
+                                    table.diff,
+                                    None,
+                                );
+                                self.set_focus(Focus::Editor);
+                                self.relayout();
+                                self.request_redraw();
+                                index
+                            }
+                        };
+                        if same {
+                            self.flash(identical(&names));
+                        }
+                        Some(self.editor.documents[index].id)
                     }
-                    Some(self.editor.documents[index].id)
                 }
                 Err(e) if tree => {
                     self.flash(e);

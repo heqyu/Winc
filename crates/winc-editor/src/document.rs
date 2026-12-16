@@ -60,6 +60,8 @@ pub(crate) use parked::Parked;
 pub(crate) mod large;
 mod preview;
 pub(crate) mod progress;
+mod table_diff;
+pub use table_diff::TableDiffView;
 mod provisional;
 mod replaced;
 pub(crate) mod swatches;
@@ -164,6 +166,10 @@ pub struct TableView {
     /// 手动拖动列边界调整过的列宽（逻辑像素），按（工作表，列）保存；没有调整过的列按单元格的
     /// 内容定宽（见绘制表格时量出的宽度）。
     pub widths: std::collections::BTreeMap<(usize, usize), f32>,
+    /// 表格差异是否只显示有改动的行；普通表格预览中不使用。
+    pub diff_only: bool,
+    /// 表格差异中各工作表有改动的显示行（升序），与表格的工作表一一对应；普通表格中为空。
+    pub diff_rows: Vec<Vec<usize>>,
 }
 
 impl TableView {
@@ -185,6 +191,8 @@ impl TableView {
             search_rows: None,
             frozen: true,
             widths: std::collections::BTreeMap::new(),
+            diff_only: false,
+            diff_rows: Vec::new(),
         })
     }
 
@@ -262,14 +270,17 @@ impl TableView {
     }
 
     fn rebuild_visible_rows_inner(&mut self, bumped: bool) {
-        let rows = self
-            .table()
-            .and_then(|t| t.sheets.get(self.sheet))
-            .and_then(|sheet| {
-                self.filters
-                    .get(&self.sheet)
-                    .and_then(|f| f.compute_rows(sheet))
-            });
+        let rows = if self.diff_only {
+            Some(self.diff_rows.get(self.sheet).cloned().unwrap_or_default())
+        } else {
+            self.table()
+                .and_then(|t| t.sheets.get(self.sheet))
+                .and_then(|sheet| {
+                    self.filters
+                        .get(&self.sheet)
+                        .and_then(|f| f.compute_rows(sheet))
+                })
+        };
         self.visible_rows = rows;
         self.search_rows = None;
         let max_row = self
@@ -571,6 +582,8 @@ pub struct Document {
     pub picture: Option<PictureState>,
     /// 编辑区显示的表格：xlsx 工作簿，或仅预览的 csv、tsv；分栏时表格显示在右侧。
     pub table: Option<Box<TableView>>,
+    /// 表格差异的改动信息（两侧标题、每张工作表的改动）；`table` 中是对齐后的显示网格。
+    pub table_diff: Option<Arc<TableDiffView>>,
     /// 编辑区显示并排差异而不是文本，差异由 `DiffView` 管理。
     ///
     /// 此类文档只读，没有对应的文件。
@@ -744,6 +757,7 @@ impl Document {
             unsupported: None,
             picture: None,
             table: None,
+            table_diff: None,
             diff: None,
             log: None,
             hex: None,
@@ -858,7 +872,12 @@ impl Document {
     ///
     /// 当前内容作为保存基线：不修改时关闭不询问是否保存。不是输出标签时不做处理。
     pub fn make_untitled(&mut self) {
-        if self.reading.is_some() || self.diff.is_some() || self.log.is_some() || self.terminal {
+        if self.reading.is_some()
+            || self.diff.is_some()
+            || self.table_diff.is_some()
+            || self.log.is_some()
+            || self.terminal
+        {
             return;
         }
         if let Some(title) = self.title.take() {
