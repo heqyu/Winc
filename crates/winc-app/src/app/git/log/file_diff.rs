@@ -6,6 +6,7 @@ use winc_editor::git::VersionContent;
 
 use super::*;
 use crate::app::git::merge::MergeReview;
+use crate::app::git::table_diff::{self, PreparedTable};
 
 /// 日志里一个文件打开成的视图。
 pub(in crate::app) enum Prepared {
@@ -13,6 +14,8 @@ pub(in crate::app) enum Prepared {
     Diff(Box<DiffView>),
     /// 合并提交里两个父提交都改过的文件：三栏审阅，以及放不下三栏时显示的两栏差异。
     Review(Box<DiffView>, Box<MergeReview>),
+    /// 表格文件的单元格级差异。
+    Table(Box<PreparedTable>),
 }
 
 /// 在后台准备日志里 `source` 打开的第 `file` 个文件。
@@ -27,6 +30,20 @@ pub(in crate::app) fn prepare_log_file(
 ) -> Result<Prepared, String> {
     let (old, new) = source.revs(file);
     let file = &source.files[file];
+    if table_diff::is_table_path(&file.path) {
+        let name = winc_editor::display_name(&file.path).into_owned();
+        let old_path = file.from.clone().unwrap_or_else(|| file.path.clone());
+        let table = table_diff::prepare_revisions(
+            git,
+            &source.root,
+            old,
+            &old_path,
+            new,
+            &file.path,
+            &name,
+        )?;
+        return Ok(Prepared::Table(Box::new(table)));
+    }
     let view = commit_diff(git, &source.root, old, new, file, indent_heuristic)?;
     Ok(match merge_review(git, source, file) {
         Some(review) => Prepared::Review(Box::new(view), Box::new(review)),

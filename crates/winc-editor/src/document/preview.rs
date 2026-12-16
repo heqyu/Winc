@@ -178,6 +178,10 @@ impl Document {
     ///
     /// 用于不在屏幕上的标签：读好的表格最多有上百万个单元格。
     pub fn release_table(&mut self) -> bool {
+        // 表格差异的显示网格是准备好后放进来的，不在屏幕上时也保留，再次切回时仍能显示。
+        if self.table_diff.is_some() {
+            return false;
+        }
         match &mut self.table {
             Some(view) if matches!(view.state, TableState::Ready(_)) => {
                 view.state = TableState::Loading;
@@ -192,6 +196,10 @@ impl Document {
     /// 尚未读取过，或者读好的表格落后于文档时返回当前版本，例如文本被编辑过、表格文件在磁盘上
     /// 已改变。读好的表格在按新版本读好之前继续显示。
     pub fn table_to_load(&self) -> Option<u64> {
+        // 表格差异的显示网格由差异结果直接给出，不按文档内容重新读取表格。
+        if self.table_diff.is_some() {
+            return None;
+        }
         let view = self.table.as_ref()?;
         let stale = matches!(view.state, TableState::Loading) || view.revision != self.revision;
         stale.then_some(self.revision)

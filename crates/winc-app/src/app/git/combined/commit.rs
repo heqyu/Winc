@@ -6,6 +6,7 @@
 use winc_editor::git::CommitFile;
 
 use super::*;
+use crate::app::git::table_diff::{self, PreparedDiff};
 
 /// 一批比较的文件数（16 个，取自调参）。
 ///
@@ -47,11 +48,11 @@ pub(crate) struct CommitSource {
 /// 后台交回合并差异标签的结果。
 pub(super) enum Arrival {
     /// 比较完的一段。
-    Compared(Compared),
+    Compared(Box<Compared>),
     /// 读到了提交（提交号）改动的文件，或者失败的原因。
     Files(String, Result<Vec<CommitFile>, String>),
     /// 准备好了要在单独的差异标签中打开的一个文件（标签的标题），或者失败的原因。
-    Opened(String, Result<DiffView, String>),
+    Opened(String, Result<PreparedDiff, String>),
     /// 提交（提交号）的一批比较完了，各段已经由 [`Arrival::Compared`] 交回。
     Batched(String),
 }
@@ -224,14 +225,14 @@ impl App {
         self.spawn_git(UserEvent::GitCombined, move |tool| {
             let root = source.root.clone();
             let send = |path: &Path, view| {
-                let _ = sender.send(Arrival::Compared(Compared {
+                let _ = sender.send(Arrival::Compared(Box::new(Compared {
                     root: root.clone(),
                     path: path.to_path_buf(),
                     kind: DiffKind::Whole,
                     revision: None,
                     stamp: None,
                     view,
-                }));
+                })));
             };
             match &tool {
                 Ok(git) => {
@@ -291,6 +292,20 @@ impl App {
         let indent_heuristic = self.editor.diff_indent_heuristic;
         self.spawn_git(UserEvent::GitCombined, move |tool| {
             let view = match &tool {
+                Ok(git) if table_diff::is_table_path(&file.path) => {
+                    let old_path = file.from.clone().unwrap_or_else(|| file.path.clone());
+                    let name = winc_editor::display_name(&file.path).into_owned();
+                    table_diff::prepare_revisions(
+                        git,
+                        &root,
+                        parent.as_deref(),
+                        &old_path,
+                        &oid,
+                        &file.path,
+                        &name,
+                    )
+                    .map(|table| PreparedDiff::Table(Box::new(table)))
+                }
                 Ok(git) => crate::app::git::log::commit_diff(
                     git,
                     &root,
@@ -298,7 +313,8 @@ impl App {
                     &oid,
                     &file,
                     indent_heuristic,
-                ),
+                )
+                .map(|view| PreparedDiff::Text(Box::new(view))),
                 Err(e) => Err(unusable(e)),
             };
             let _ = sender.send(Arrival::Opened(title, view));
@@ -306,10 +322,25 @@ impl App {
     }
 
     /// 收到要单独打开的一个文件的差异：新开差异标签。
-    fn commit_section_opened(&mut self, title: &str, view: Result<DiffView, String>) {
+    fn commit_section_opened(&mut self, title: &str, view: Result<PreparedDiff, String>) {
         match view {
             Ok(view) => {
-                self.editor.show_diff_in(None, title, view, None);
+                match view {
+                    PreparedDiff::Text(view) => {
+                        self.editor.show_diff_in(None, title, *view, None);
+                    }
+                    PreparedDiff::Table(table) => {
+                        let table = *table;
+                        self.editor.show_table_diff_in(
+                            None,
+                            title,
+                            &table.old_title,
+                            &table.new_title,
+                            table.diff,
+                            None,
+                        );
+                    }
+                }
                 self.relayout();
                 self.request_redraw();
             }

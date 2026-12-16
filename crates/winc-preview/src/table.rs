@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+pub mod diff;
 mod filter;
 mod source;
 mod xlsx;
@@ -24,7 +25,7 @@ pub const MAX_COLUMNS: usize = 16_384;
 /// 能读的 xlsx 文件的大小上限（字节，256 MiB）。
 ///
 /// 取自调参：再大的工作簿解压后占用内存过多。
-pub(crate) const MAX_FILE: u64 = 256 * 1024 * 1024;
+pub const MAX_FILE: u64 = 256 * 1024 * 1024;
 /// 一张工作表最多保存的单元格数（个，含行内的空单元格）。
 ///
 /// 每个单元格记一个 4 字节的结束位置，取 2²⁸ 个，结束位置共占 1 GiB，与 [`MAX_TEXT`] 相同；

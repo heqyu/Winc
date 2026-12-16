@@ -97,6 +97,15 @@ preview-table-filter-empty = 无匹配项
 preview-table-filter-truncated = 仅列出前 { $limit } 个唯一值
 preview-table-filter-summary = 显示 { $shown } / { $total } 行
 preview-table-filter-clear-all = 清除筛选
+preview-table-diff-added = 新增 { $count }
+preview-table-diff-modified = 修改 { $count }
+preview-table-diff-removed = 删除 { $count }
+preview-table-diff-old = 旧：{ $value }
+preview-table-diff-new = 新：{ $value }
+preview-table-diff-cell-added = 新增：{ $value }
+preview-table-diff-cell-removed = 删除：{ $value }
+preview-table-diff-sheet = { $name }（{ $count }）
+preview-table-diff-only = 仅显示改动
 
 ## 在浏览器中打开
 preview-browser-open = 在浏览器中打开

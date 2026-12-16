@@ -820,14 +820,14 @@ impl App {
                 ),
                 Err(e) => Err(unusable(e)),
             };
-            let _ = sender.send(Arrival::Compared(Compared {
+            let _ = sender.send(Arrival::Compared(Box::new(Compared {
                 root,
                 path,
                 kind,
                 revision,
                 stamp,
                 view,
-            }));
+            })));
         });
     }
 
@@ -854,6 +854,7 @@ impl App {
             None => self.git.root.clone(),
         };
         for compared in done {
+            let compared = *compared;
             if root.as_deref() != Some(compared.root.as_path()) {
                 continue;
             }

@@ -3,6 +3,7 @@
 
 use winc_editor::FolderLinks;
 
+use super::table_diff::{self, PreparedDiff};
 use super::*;
 
 /// 提交视图打开的差异比较哪两份内容。
@@ -41,7 +42,7 @@ pub(super) struct Prepared {
     kind: DiffKind,
     target: Target,
     /// 比较结果；无法比较时为原因（二进制、过大、无法读取）。
-    view: Result<DiffView, String>,
+    view: Result<PreparedDiff, String>,
 }
 
 /// 发起比较时编辑器中该文件的快照。
@@ -56,6 +57,13 @@ pub(super) struct Snapshot {
     dirty: bool,
     /// 文档的语言，左右两侧都按该语言着色。
     language: &'static winc_syntax::Language,
+}
+
+impl Snapshot {
+    /// 表格差异用的文字快照（含未保存的修改）是否有未保存的修改。
+    fn table_view(&self) -> (String, bool) {
+        (self.text.to_string(), self.dirty)
+    }
 }
 
 use super::combined::{FileStamp, file_stamp};
@@ -319,7 +327,8 @@ impl App {
     pub(in crate::app) fn git_preview_changes(&mut self, path: &Path) {
         let kind = self.commit_diff_kind(path);
         // 合并差异视图（`git.combinedDiff`）：滚到这个文件那一段，焦点留在列表里。
-        if self.config.git_combined_diff == Some(true) {
+        // 表格文件仍打开单独的表格差异标签，合并差异里只逐行比较文本。
+        if self.config.git_combined_diff == Some(true) && !table_diff::is_table_path(path) {
             let focus = self.focus;
             self.open_combined(Some((path.to_path_buf(), kind)));
             self.set_focus(focus);
@@ -463,8 +472,23 @@ impl App {
         let sender = self.git.prepared.0.clone();
         let links = self.editor.folder_links();
         let indent_heuristic = self.editor.diff_indent_heuristic;
+        let table_file = table_diff::is_table_path(&path);
+        let name = winc_editor::display_name(&path).into_owned();
         self.spawn_git(UserEvent::GitContent, move |tool| {
             let view = match &tool {
+                Ok(git) if table_file => {
+                    let snapshot = snapshot.as_ref().map(Snapshot::table_view);
+                    table_diff::prepare_changes(
+                        git,
+                        &root,
+                        &path,
+                        snapshot.as_ref(),
+                        oid.as_deref(),
+                        kind,
+                        &name,
+                    )
+                    .map(|table| PreparedDiff::Table(Box::new(table)))
+                }
                 Ok(git) => prepare(
                     git,
                     &root,
@@ -474,7 +498,8 @@ impl App {
                     kind,
                     &links,
                     indent_heuristic,
-                ),
+                )
+                .map(|view| PreparedDiff::Text(Box::new(view))),
                 Err(e) => Err(unusable(e)),
             };
             let _ = sender.send(Prepared {
@@ -530,34 +555,74 @@ impl App {
             let title = diff_title(&tab.path, tab.kind);
             // 合并差异标签的标题随正在查看的段变化，可能与单独的文件差异同名。
             let combined = self.combined_tab().map(|tab| tab.doc);
-            let index = match prepared.target {
-                Target::Refresh(id) => {
-                    // 替换内容，保留滚动位置。
-                    if let Some(index) = self.editor.replace_diff(id, &title, view) {
-                        self.git.diff_tabs.insert(id, tab);
-                        if self.editor.active == Some(index) {
-                            self.clamp_scroll();
+            if let Target::Refresh(id) = prepared.target {
+                // 替换内容，保留滚动位置。
+                match view {
+                    PreparedDiff::Text(view) => {
+                        if let Some(index) = self.editor.replace_diff(id, &title, *view) {
+                            self.git.diff_tabs.insert(id, tab);
+                            if self.editor.active == Some(index) {
+                                self.clamp_scroll();
+                            }
                         }
                     }
-                    self.request_redraw();
-                    continue;
+                    PreparedDiff::Table(table) => {
+                        let table = *table;
+                        if self
+                            .editor
+                            .replace_table_diff(
+                                id,
+                                &title,
+                                &table.old_title,
+                                &table.new_title,
+                                table.diff,
+                            )
+                            .is_some()
+                        {
+                            self.git.diff_tabs.insert(id, tab);
+                        }
+                    }
                 }
-                _ if view.is_identical() => {
-                    self.diff.land = None;
-                    // 逐行比较不计换行符的写法，没有改动时两侧的内容仍可能只差换行符。这类差别
-                    // 是否算作修改由 `git` 按 `core.autocrlf` 和文件属性判定，提示只说明差别所在。
-                    let text = if view.old.text == view.new.text {
-                        t!("git-diff-identical", name = name.as_str())
-                    } else {
-                        t!("git-diff-line-endings-only", name = name.as_str())
-                    };
-                    self.flash(text);
-                    continue;
-                }
+                self.request_redraw();
+                continue;
+            }
+            // 文本差异没有改动时提示原因，不打开标签；表格差异即使显示的文字没有变化也
+            // 打开（公式、样式等改动不在这里比较）。
+            if let PreparedDiff::Text(ref view) = view
+                && view.is_identical()
+            {
+                self.diff.land = None;
+                // 逐行比较不计换行符的写法，没有改动时两侧的内容仍可能只差换行符。这类差别
+                // 是否算作修改由 `git` 按 `core.autocrlf` 和文件属性判定，提示只说明差别所在。
+                let text = if view.old.text == view.new.text {
+                    t!("git-diff-identical", name = name.as_str())
+                } else {
+                    t!("git-diff-line-endings-only", name = name.as_str())
+                };
+                self.flash(text);
+                continue;
+            }
+            let index = match prepared.target {
+                Target::Refresh(_) => unreachable!(),
                 Target::Preview(seq) => {
                     let slot = self.git.commit.preview;
                     let count = self.editor.documents.len();
-                    let index = self.editor.show_diff_in(slot, &title, view, combined);
+                    let index = match view {
+                        PreparedDiff::Text(view) => {
+                            self.editor.show_diff_in(slot, &title, *view, combined)
+                        }
+                        PreparedDiff::Table(table) => {
+                            let table = *table;
+                            self.editor.show_table_diff_in(
+                                slot,
+                                &title,
+                                &table.old_title,
+                                &table.new_title,
+                                table.diff,
+                                combined,
+                            )
+                        }
+                    };
                     let id = self.editor.documents[index].id;
                     if let Some(preview) = &mut self.git.conflict_preview
                         && preview.seq == seq
@@ -572,7 +637,22 @@ impl App {
                     }
                     index
                 }
-                Target::Open => self.editor.show_diff_in(None, &title, view, combined),
+                Target::Open => match view {
+                    PreparedDiff::Text(view) => {
+                        self.editor.show_diff_in(None, &title, *view, combined)
+                    }
+                    PreparedDiff::Table(table) => {
+                        let table = *table;
+                        self.editor.show_table_diff_in(
+                            None,
+                            &title,
+                            &table.old_title,
+                            &table.new_title,
+                            table.diff,
+                            combined,
+                        )
+                    }
+                },
             };
             let id = self.editor.documents[index].id;
             self.git.diff_tabs.insert(id, tab);

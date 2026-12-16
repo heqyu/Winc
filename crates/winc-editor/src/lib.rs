@@ -37,8 +37,9 @@ pub use document::progress::ReadProgress;
 pub use document::swatches::{ColorFormat, SWATCH_CELLS, format_color};
 pub use document::{
     ByteEdit, COPY_LIMIT, DiskChange, Document, DocumentId, EDIT_LIMIT, LARGE_FILE,
-    LanguageDefaults, OpenError, PictureState, PreviewKind, PreviewMode, Reading, TableState,
-    TableView, Unsupported, line_highlight_tokens, looks_binary, opens_as_large, size_text,
+    LanguageDefaults, OpenError, PictureState, PreviewKind, PreviewMode, Reading, TableDiffView,
+    TableState, TableView, Unsupported, line_highlight_tokens, looks_binary, opens_as_large,
+    size_text,
 };
 pub use document::{editorconfig, encoding};
 pub use editing::command::Command;
@@ -428,8 +429,13 @@ impl Editor {
     ///
     /// 用于输出在标签开着的时候有了新内容：标签已经关闭时不再打开。
     pub fn refresh_output(&mut self, title: &str, more: Option<&str>, text: &str) -> bool {
-        let found = (self.documents.iter_mut())
-            .find(|d| !d.terminal && d.path.is_none() && d.title.as_deref() == Some(title));
+        let found = (self.documents.iter_mut()).find(|d| {
+            !d.terminal
+                && d.path.is_none()
+                && d.table.is_none()
+                && d.table_diff.is_none()
+                && d.title.as_deref() == Some(title)
+        });
         let Some(slot) = found else {
             return false;
         };
@@ -508,6 +514,7 @@ impl Editor {
                 && d.reading.is_none()
                 && d.diff.is_none()
                 && d.log.is_none()
+                && d.table_diff.is_none()
         })
     }
 
@@ -556,7 +563,7 @@ impl Editor {
         let index = slot.filter(|&id| Some(id) != except).and_then(|id| {
             self.documents
                 .iter()
-                .position(|d| d.id == id && d.diff.is_some())
+                .position(|d| d.id == id && (d.diff.is_some() || d.table_diff.is_some()))
         });
         let Some(index) = index else {
             return self.show_readonly(title, except, |id| Document::diff(id, title, view));
