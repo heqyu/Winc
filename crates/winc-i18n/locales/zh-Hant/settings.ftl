@@ -932,6 +932,7 @@ settings-plugin-hidden-targets = 需要在檔案樹中選取檔案
 settings-plugin-hidden-selection = 需要選取文字
 settings-plugin-hidden-document = 需要文字文件
 settings-plugin-hidden-line = 需要游標位於檔案中
+settings-plugin-hidden-table = 需要選取表格中的儲存格
 settings-plugin-hidden-root = 需要開啟專案
 settings-plugin-hidden-host-os = 尚未識別執行主機的系統
 settings-plugin-hidden-host-arch = 尚未識別執行主機的處理器架構

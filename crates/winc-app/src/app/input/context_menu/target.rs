@@ -27,6 +27,8 @@ pub enum MenuTarget {
     Tab(DocumentId),
     /// 编辑区中当前标签的文字。
     Editor(DocumentId),
+    /// 表格预览中的单元格。
+    Table(DocumentId),
     /// 当前标签显示的图片（图片、SVG 的预览，含分栏预览右侧的 SVG）。
     Picture,
     /// Markdown 预览（分栏右边，或只看预览时整个编辑区），可带有点中的链接。

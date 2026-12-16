@@ -185,6 +185,8 @@ impl App {
                 return;
             };
             MenuTarget::Editor(id)
+        } else if let Some(id) = self.table_context_target(x, y) {
+            MenuTarget::Table(id)
         } else if let Some(id) = self.editor_context_target(x, y) {
             MenuTarget::Editor(id)
         } else {
@@ -418,6 +420,7 @@ impl App {
                 menu.extend(ignore_menus(&ignore));
                 menu
             }
+            MenuTarget::Table(_) => vec![MenuEntry::Item(MenuCommand::Copy, true)],
             MenuTarget::Picture => vec![MenuEntry::Item(MenuCommand::CopyImage, true)],
             MenuTarget::Editor(id) => 'editor: {
                 let Some(doc) = self.editor.document(*id) else {
@@ -1095,6 +1098,7 @@ impl App {
                 Context::Markdown
             }
             MenuTarget::Editor(_)
+            | MenuTarget::Table(_)
             | MenuTarget::Diff(..)
             | MenuTarget::DiffGutter(..)
             | MenuTarget::Markdown(_)
