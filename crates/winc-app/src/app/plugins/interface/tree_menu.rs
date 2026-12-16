@@ -105,7 +105,11 @@ impl App {
         };
         let index = self.interface_command(command, targets.command_target())?;
         let command = &all.commands[index];
-        if !command.needs_targets || command.needs_file || command.needs_name || command.needs_line
+        if !command.needs_targets
+            || command.needs_file
+            || command.needs_name
+            || command.needs_line
+            || command.needs_table
         {
             return None;
         }

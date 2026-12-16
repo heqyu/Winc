@@ -133,6 +133,11 @@ impl App {
                 }
             }
             MenuTarget::Editor(id) => self.run_editor_command(command, id),
+            MenuTarget::Table(_) => {
+                if command == MenuCommand::Copy {
+                    self.copy_table();
+                }
+            }
             MenuTarget::Picture => {
                 if command == MenuCommand::CopyImage {
                     self.copy_shown_picture();

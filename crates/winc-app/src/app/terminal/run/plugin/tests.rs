@@ -289,3 +289,76 @@ fn secret_values_stay_out_of_launch_arguments() {
         assert_eq!(output.stdout, format!("{secret}rest").into_bytes());
     }
 }
+
+#[test]
+fn plugin_table_context_resolves_sheet_mapped_row_and_column() {
+    use std::sync::Arc;
+    use winc_editor::{TableState, TableView};
+    use winc_preview::table::{Table, read_delimited};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = winc_config::files::canonicalize(dir.path()).unwrap();
+    let xlsx = root.join("config.xlsx");
+    let text = root.join("plain.txt");
+    winc_backend::fs::write(&xlsx, b"placeholder").unwrap();
+    winc_backend::fs::write(&text, b"hello").unwrap();
+
+    let mut sheet = read_delimited("id,name,desc\n1,a,first\n2,b,second\n3,c,third\n", false);
+    sheet.name = "灰度配置".to_owned();
+    let empty_sheet = read_delimited("", false);
+    let table = Arc::new(Table {
+        sheets: vec![sheet, empty_sheet],
+    });
+
+    let mut editor = winc_editor::Editor::default();
+    editor.workspace = Some(winc_editor::Workspace::open(&root).unwrap());
+    let plain_idx = editor.open(&text);
+    assert_eq!(
+        editor.documents[plain_idx].path.as_deref(),
+        Some(text.as_path())
+    );
+    let xlsx_idx = editor.open(&xlsx);
+    editor.documents[xlsx_idx].table = Some(Box::new(TableView {
+        state: TableState::Ready(Arc::clone(&table)),
+        revision: 1,
+        sheet: 0,
+        scroll: (0.0, 0.0),
+        selection: ((1, 2), (1, 2)),
+        card_scroll: 0.0,
+        card_closed: false,
+        bar_scroll: 0.0,
+        bar_revealed: false,
+        filters: std::collections::HashMap::new(),
+        visible_rows: Some(vec![0, 3]),
+        generation: 1,
+        search_rows: None,
+        frozen: true,
+        widths: std::collections::BTreeMap::new(),
+    }));
+
+    let mut app = App::for_test(editor, Config::default());
+    let ctx = app.plugin_command_context();
+    assert_eq!(
+        ctx.value(ContextVariable::TableSheet).as_deref(),
+        Some("灰度配置")
+    );
+    assert_eq!(ctx.value(ContextVariable::TableRow).as_deref(), Some("4"));
+    assert_eq!(ctx.value(ContextVariable::TableCol).as_deref(), Some("3"));
+
+    // 切换到空工作表或非表格文本文档时返回 None。
+    app.editor
+        .active_mut()
+        .unwrap()
+        .table
+        .as_deref_mut()
+        .unwrap()
+        .sheet = 1;
+    let empty_ctx = app.plugin_command_context();
+    assert_eq!(empty_ctx.value(ContextVariable::TableSheet), None);
+    assert_eq!(empty_ctx.value(ContextVariable::TableRow), None);
+    assert_eq!(empty_ctx.value(ContextVariable::TableCol), None);
+
+    app.editor.active = Some(plain_idx);
+    let plain_ctx = app.plugin_command_context();
+    assert_eq!(plain_ctx.value(ContextVariable::TableSheet), None);
+}

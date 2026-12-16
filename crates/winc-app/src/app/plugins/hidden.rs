@@ -41,6 +41,8 @@ pub(in crate::app) enum Need {
     Document,
     /// 命令引用光标所在的行，当前没有打开的文件。
     Line,
+    /// 命令引用表格单元格坐标，当前没有在表格预览中选中单元格。
+    Table,
     /// 命令引用项目目录，当前没有打开项目。
     Root,
     /// 命令引用运行主机的系统，系统尚未识别。
@@ -257,6 +259,7 @@ fn need_text(need: Need, command: &PluginCommand, languages: &[&winc_syntax::Lan
         Need::Selection => t!("settings-plugin-hidden-selection").to_owned(),
         Need::Document => t!("settings-plugin-hidden-document").to_owned(),
         Need::Line => t!("settings-plugin-hidden-line").to_owned(),
+        Need::Table => t!("settings-plugin-hidden-table").to_owned(),
         Need::Root => t!("settings-plugin-hidden-root").to_owned(),
         Need::HostOs => t!("settings-plugin-hidden-host-os").to_owned(),
         Need::HostArch => t!("settings-plugin-hidden-host-arch").to_owned(),

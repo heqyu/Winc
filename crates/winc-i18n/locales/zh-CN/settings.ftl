@@ -937,6 +937,7 @@ settings-plugin-hidden-targets = 需要在文件树中选中文件
 settings-plugin-hidden-selection = 需要选中文本
 settings-plugin-hidden-document = 需要文本文档
 settings-plugin-hidden-line = 需要光标位于文件中
+settings-plugin-hidden-table = 需要选中表格中的单元格
 settings-plugin-hidden-root = 需要打开项目
 settings-plugin-hidden-host-os = 尚未识别运行主机的系统
 settings-plugin-hidden-host-arch = 尚未识别运行主机的处理器架构

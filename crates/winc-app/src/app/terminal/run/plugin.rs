@@ -541,7 +541,7 @@ impl<'a> PluginCommandContext<'a> {
                 .is_some_and(|doc| !doc.selection.is_empty())
         };
         let document = || self.io_document.is_some();
-        let checks: [(Need, &dyn Fn() -> bool); 14] = [
+        let checks: [(Need, &dyn Fn() -> bool); 15] = [
             (Need::File, &|| !command.needs_file || self.file.is_some()),
             (Need::Targets, &|| {
                 !command.needs_targets
@@ -569,6 +569,9 @@ impl<'a> PluginCommandContext<'a> {
             }),
             (Need::Line, &|| {
                 !command.needs_line || (self.file.is_some() && self.document.is_some())
+            }),
+            (Need::Table, &|| {
+                !command.needs_table || (self.file.is_some() && self.active_table_cell().is_some())
             }),
             (Need::Selection, &|| {
                 !command.needs_selection
@@ -622,6 +625,20 @@ impl<'a> PluginCommandContext<'a> {
         }
     }
 
+    fn active_table_cell(&self) -> Option<(&winc_preview::table::Sheet, usize, usize)> {
+        let view = self.document?.table.as_deref()?;
+        let table = view.table()?;
+        let sheet = table.sheets.get(view.sheet)?;
+        if sheet.row_count() == 0 || sheet.columns == 0 {
+            return None;
+        }
+        let (row, col) = view.selection.1;
+        if row >= view.display_row_count(sheet) || col >= sheet.columns {
+            return None;
+        }
+        Some((sheet, view.sheet_row(row) + 1, col + 1))
+    }
+
     fn selection(&self) -> Option<ropey::RopeSlice<'_>> {
         let doc = self.io_document?;
         let range = doc.selection.range();
@@ -660,6 +677,18 @@ impl<'a> PluginCommandContext<'a> {
                 self.file?;
                 let doc = self.document?;
                 Some((1 + doc.text().line_of(doc.selection.head)).to_string())
+            }
+            ContextVariable::TableSheet => {
+                self.file?;
+                Some(self.active_table_cell()?.0.name.clone())
+            }
+            ContextVariable::TableRow => {
+                self.file?;
+                Some(self.active_table_cell()?.1.to_string())
+            }
+            ContextVariable::TableCol => {
+                self.file?;
+                Some(self.active_table_cell()?.2.to_string())
             }
             ContextVariable::HostOs => Some(self.platform?.key().to_owned()),
             ContextVariable::HostArch => program_arch(self.folder).map(str::to_owned),

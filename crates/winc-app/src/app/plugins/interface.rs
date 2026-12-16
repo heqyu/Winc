@@ -646,6 +646,9 @@ impl App {
             MenuTarget::Editor(id) if self.editor.active().is_some_and(|doc| doc.id == *id) => {
                 Some((PluginTarget::Active, MenuLocation::Editor))
             }
+            MenuTarget::Table(id) if self.editor.active().is_some_and(|doc| doc.id == *id) => {
+                Some((PluginTarget::Active, MenuLocation::Table))
+            }
             _ => None,
         }
     }
@@ -816,7 +819,7 @@ impl App {
                     self.run_interface_target(target, PluginTarget::Folder(&root), force);
                 }
             }
-            MenuTarget::Editor(_) if location.is_some() => {
+            MenuTarget::Editor(_) | MenuTarget::Table(_) if location.is_some() => {
                 self.run_interface_target(target, PluginTarget::Active, force)
             }
             _ => {}

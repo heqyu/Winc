@@ -534,7 +534,12 @@ impl App {
     /// 把选区设为以 `anchor`、`head` 为对角的区域；`reveal` 时滚动到当前格完整可见。
     ///
     /// 只选一格且落在合并区域中时，选中的是区域的左上角（卡片显示该格的文字）。
-    fn set_table_selection(&mut self, anchor: (usize, usize), head: (usize, usize), reveal: bool) {
+    pub(in crate::app) fn set_table_selection(
+        &mut self,
+        anchor: (usize, usize),
+        head: (usize, usize),
+        reveal: bool,
+    ) {
         self.preview.tables.text = None;
         self.preview.tables.card_text = None;
         let filtered = self

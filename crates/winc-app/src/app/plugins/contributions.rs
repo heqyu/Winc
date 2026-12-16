@@ -92,6 +92,7 @@ pub(crate) struct PluginCommand {
     pub(in crate::app) needs_name: bool,
     pub(in crate::app) needs_root: bool,
     pub(in crate::app) needs_line: bool,
+    pub(in crate::app) needs_table: bool,
     pub(in crate::app) needs_selection: bool,
     /// 命令引用了 `${host:os}`，须已知运行主机的系统。
     pub(in crate::app) needs_host_os: bool,
@@ -400,6 +401,16 @@ impl CommandFrom<'_> {
                 .any(|reference| reference == Reference::Context(ContextVariable::ProjectRoot)),
             needs_line: command_references(command)
                 .any(|reference| reference == Reference::Context(ContextVariable::FileLine)),
+            needs_table: command_references(command).any(|reference| {
+                matches!(
+                    reference,
+                    Reference::Context(
+                        ContextVariable::TableSheet
+                            | ContextVariable::TableRow
+                            | ContextVariable::TableCol
+                    )
+                )
+            }),
             needs_selection: command_references(command)
                 .any(|reference| reference == Reference::Context(ContextVariable::SelectionText)),
             needs_host_os: command_references(command)

@@ -954,6 +954,7 @@ settings-plugin-hidden-targets = Needs files selected in the file tree
 settings-plugin-hidden-selection = Needs selected text
 settings-plugin-hidden-document = Needs a text document
 settings-plugin-hidden-line = Needs the cursor in a file
+settings-plugin-hidden-table = Needs a cell selected in a table
 settings-plugin-hidden-root = Needs an open project
 settings-plugin-hidden-host-os = The host’s operating system isn’t known yet
 settings-plugin-hidden-host-arch = The host’s processor architecture isn’t known yet
