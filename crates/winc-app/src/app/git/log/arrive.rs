@@ -181,10 +181,14 @@ impl App {
                     }
                 }
                 Loaded::LocalDiff { title, view } => match view {
-                    Ok(view) => {
-                        match view {
-                            PreparedDiff::Text(view) => {
-                                self.editor.show_diff(&title, *view);
+                    Ok(prepared) => {
+                        match prepared {
+                            PreparedDiff::Text(mut view) => {
+                                let editable = self.bind_diff_worktree_path(&mut view);
+                                let index = self.editor.show_diff(&title, *view);
+                                if editable {
+                                    self.sync_diff_source(index);
+                                }
                             }
                             PreparedDiff::Table(table) => {
                                 let table = *table;
@@ -293,35 +297,6 @@ impl App {
                         // 上一个文件的三栏审阅先交还差异，标签才能按差异标签复用。
                         self.end_merge_review();
                         let (index, review) = match prepared {
-                            Prepared::Diff(mut view) => {
-                                // 标题栏上方写明是哪个提交；侧栏仍是工作区的改动，不换成这个提交的文件。
-                                view.banner = Some(winc_editor::diff_view::DiffBanner {
-                                    version: source.version(file),
-                                    subject: source.subject.clone(),
-                                    detail: source.detail.clone(),
-                                });
-                                let index = self.editor.show_diff_in(
-                                    self.git.log.preview,
-                                    &title,
-                                    *view,
-                                    None,
-                                );
-                                (index, None)
-                            }
-                            Prepared::Review(mut view, review) => {
-                                view.banner = Some(winc_editor::diff_view::DiffBanner {
-                                    version: source.version(file),
-                                    subject: source.subject.clone(),
-                                    detail: source.detail.clone(),
-                                });
-                                let index = self.editor.show_diff_in(
-                                    self.git.log.preview,
-                                    &title,
-                                    *view,
-                                    None,
-                                );
-                                (index, Some(review))
-                            }
                             Prepared::Table(table) => {
                                 let table = *table;
                                 let index = self.editor.show_table_diff_in(
@@ -333,6 +308,43 @@ impl App {
                                     None,
                                 );
                                 (index, None)
+                            }
+                            Prepared::Diff(mut view) => {
+                                // 标题栏上方写明是哪个提交；侧栏仍是工作区的改动，不换成这个提交的文件。
+                                view.banner = Some(winc_editor::diff_view::DiffBanner {
+                                    version: source.version(file),
+                                    subject: source.subject.clone(),
+                                    detail: source.detail.clone(),
+                                });
+                                let editable = self.bind_diff_worktree_path(&mut view);
+                                let index = self.editor.show_diff_in(
+                                    self.git.log.preview,
+                                    &title,
+                                    *view,
+                                    None,
+                                );
+                                if editable {
+                                    self.sync_diff_source(index);
+                                }
+                                (index, None)
+                            }
+                            Prepared::Review(mut view, review) => {
+                                view.banner = Some(winc_editor::diff_view::DiffBanner {
+                                    version: source.version(file),
+                                    subject: source.subject.clone(),
+                                    detail: source.detail.clone(),
+                                });
+                                let editable = self.bind_diff_worktree_path(&mut view);
+                                let index = self.editor.show_diff_in(
+                                    self.git.log.preview,
+                                    &title,
+                                    *view,
+                                    None,
+                                );
+                                if editable {
+                                    self.sync_diff_source(index);
+                                }
+                                (index, Some(review))
                             }
                         };
                         let id = self.editor.documents[index].id;
@@ -356,6 +368,16 @@ impl App {
             }
         }
         self.request_redraw();
+    }
+
+    /// 若差异右侧指向工作区文件，规范化其路径并返回 `true`（可编辑）。
+    fn bind_diff_worktree_path(&self, view: &mut DiffView) -> bool {
+        if let Some(path) = view.new.path.as_deref() {
+            view.new.path = Some(self.editor.document_path(path));
+            true
+        } else {
+            false
+        }
     }
 
     fn log_commits_arrived(

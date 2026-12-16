@@ -24,6 +24,7 @@ impl Action {
             | JumpHistory
             | Settings
             | ExportSettings
+            | OpenConfigFile
             | ImportSettings
             | ReleaseNotes
             | RecentNotices
@@ -35,8 +36,11 @@ impl Action {
             | InstallShellCommand
             | UninstallShellCommand => Group::General,
             NewFile
+            | NewFileInCurrentFolder
+            | NewFileInRoot
             | OpenFile
             | OpenFolder
+            | OpenWslFolder
             | OpenProject
             | AddFolder
             | SaveProjectAs
@@ -167,6 +171,7 @@ impl Action {
             | JumpToBracket
             | TransformToUppercase
             | TransformToLowercase
+            | TransformToggleCase
             | TransformToTitlecase
             | SortLinesAscending
             | SortLinesDescending
@@ -216,7 +221,8 @@ impl Action {
             | DeleteFilePermanently
             | OpenSelected
             | PreviewSelected
-            | FindInFolder => Group::Tree,
+            | FindInFolder
+            | CollapseAllFolders => Group::Tree,
             ToggleSidebar
             | FocusSidebar
             | ShowFiles
@@ -272,6 +278,7 @@ impl Action {
             | GitRewordCommit
             | GitGoToChildCommit
             | GitGoToParentCommit
+            | GitRefreshLog
             | GitShowOutput
             | GitGenerateCommitMessage
             | GitClone
@@ -373,6 +380,7 @@ impl Action {
             | Action::GitRewordCommit
             | Action::GitGoToChildCommit
             | Action::GitGoToParentCommit
+            | Action::GitRefreshLog
             | Action::GitShowOutput
             | Action::GitGenerateCommitMessage
             | Action::GitClone

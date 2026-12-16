@@ -139,7 +139,7 @@ impl App {
         };
         match Client::start(&path, wake) {
             Ok(client) => {
-                client.send(&ToHelper::Theme(theme_colors(&self.palette)));
+                client.send(&ToHelper::Theme(theme_colors(&self.terminal_palette())));
                 self.terminal.client = Some(client);
                 self.terminal.error = None;
             }
@@ -393,7 +393,7 @@ impl App {
     /// 主题变了：告诉辅助进程，程序再来问颜色时答新的。
     pub(crate) fn terminal_theme_changed(&mut self) {
         if let Some(client) = &self.terminal.client {
-            client.send(&ToHelper::Theme(theme_colors(&self.palette)));
+            client.send(&ToHelper::Theme(theme_colors(&self.terminal_palette())));
         }
     }
 
@@ -566,7 +566,16 @@ impl App {
             for (i, want) in std::mem::take(&mut t.want).into_iter().enumerate() {
                 t.next_id = t.next_id.wrapping_add(1);
                 let id = t.next_id;
-                let dir = if want.is_empty() { cwd.clone() } else { want };
+                let dir = if want.is_empty() {
+                    cwd.clone()
+                } else {
+                    let path = bytes_path(&want);
+                    if winc_backend::locate(&path).is_none() && !winc_backend::fs::is_dir(path) {
+                        cwd.clone()
+                    } else {
+                        want
+                    }
+                };
                 let chosen = shells.get(i).cloned().flatten();
                 // 远端的目录只接受在那台主机上检测到的 shell：本机的命令（设置里的、恢复现场
                 // 时记下的）对远端不适用，不传过去，也不再记到标签上。
@@ -723,6 +732,7 @@ impl App {
             }
         }
         t.client = Some(owned);
+        self.ensure_open_aux_dock_groups();
         for (id, drop) in to_editor {
             self.move_terminal_tab_to_editor(id, drop);
         }
@@ -975,12 +985,14 @@ impl App {
                     self.start_run(config);
                     return;
                 }
-                // shell 正常退出（`exit`、⌃D）时关掉标签，不留一个等回车的空标签；异常退出的
-                // 和运行配置的标签留着，用户要看退出码和输出。
+                // shell 正常退出（`exit`、⌃D）时关掉标签，不留一个等回车的空标签：POSIX shell
+                // 在无参 `exit` 或 ⌃D（EOF）时会沿用上一条命令（或启动脚本）的退出码，因此用户
+                // 已交互过的普通 shell 标签无论退出码如何都关闭；尚未输入就非零退出的（启动崩溃、
+                // 远端连接失败）和运行配置的标签留着，便于查看退出码和输出。
                 // 拆分出的终端也一样，只关它自己。
-                let shell = (self.terminal.tabs.iter().flat_map(TermTab::panes))
-                    .any(|tab| tab.id == id && tab.run.is_none());
-                if code == 0 && shell {
+                let close = (self.terminal.tabs.iter().flat_map(TermTab::panes))
+                    .any(|tab| tab.id == id && tab.run.is_none() && (code == 0 || tab.typed));
+                if close {
                     self.close_terminal_now(id);
                 }
             }

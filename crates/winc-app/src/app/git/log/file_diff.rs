@@ -32,17 +32,33 @@ pub(in crate::app) fn prepare_log_file(
     let file = &source.files[file];
     if table_diff::is_table_path(&file.path) {
         let name = winc_editor::display_name(&file.path).into_owned();
-        let old_path = file.from.clone().unwrap_or_else(|| file.path.clone());
-        let table = table_diff::prepare_revisions(
+        let table = if source.worktree {
+            table_diff::prepare_local(git, &source.root, old.unwrap_or_default(), &file.path, &name)?
+        } else {
+            let old_path = file.from.clone().unwrap_or_else(|| file.path.clone());
+            table_diff::prepare_revisions(
+                git,
+                &source.root,
+                old,
+                &old_path,
+                new,
+                &file.path,
+                &name,
+            )?
+        };
+        return Ok(Prepared::Table(Box::new(table)));
+    }
+    if source.worktree {
+        let from = file.from.as_deref().unwrap_or(&file.path);
+        let view = local_diff(
             git,
             &source.root,
-            old,
-            &old_path,
-            new,
+            old.unwrap_or_default(),
+            from,
             &file.path,
-            &name,
+            indent_heuristic,
         )?;
-        return Ok(Prepared::Table(Box::new(table)));
+        return Ok(Prepared::Diff(Box::new(view)));
     }
     let view = commit_diff(git, &source.root, old, new, file, indent_heuristic)?;
     Ok(match merge_review(git, source, file) {
@@ -268,32 +284,56 @@ fn revisions_view(
     view
 }
 
-/// 文件 `path` 在版本 `rev` 里与工作区里的并排差异：左边是该版本，右边是磁盘上的内容。
+/// 读取工作区中的文件 `path` 的文字；文件不存在时为 `None`，其余限制同 [`revision_text`]。
+fn optional_worktree_text(path: &Path, name: &str) -> Result<Option<String>, String> {
+    match winc_backend::fs::read(path) {
+        Ok(bytes) => checked_text(&bytes, name).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(t!(
+            "git-read-file-failed",
+            name = name,
+            error = e.to_string()
+        )),
+    }
+}
+
+/// 文件 `path` 在版本 `rev` 里（重命名时为 `from`）与工作区里的并排差异：左边是该版本，右边是
+/// 磁盘上的内容（文件存在时可直接编辑）。
 pub(super) fn local_diff(
     git: &Git,
     root: &Path,
     rev: &str,
+    from: &Path,
     path: &Path,
     indent_heuristic: bool,
 ) -> Result<DiffView, String> {
     let name = winc_editor::display_name(path).into_owned();
-    let old = revision_text(git, (root, rev, path), &name, &Cancel::default())?;
-    let new = worktree_text(path, &name)?;
+    let old = revision_text(git, (root, rev, from), &name, &Cancel::default())?;
+    let new = optional_worktree_text(path, &name)?;
     let language = winc_syntax::detect(&name);
     let old_title = match old {
         Some(_) => short(rev).to_owned(),
         None => t!("git-diff-side-commit-missing", commit = short(rev)),
     };
-    let blame = |rev: Option<&str>| BlameSource {
+    let (new_title, editable) = match &new {
+        Some(_) => (t!("git-diff-side-worktree"), Some(path.to_path_buf())),
+        None => (t!("git-diff-side-worktree-deleted"), None),
+    };
+    let blame = |rev: Option<&str>, blame_path: &Path| BlameSource {
         root: root.to_path_buf(),
-        path: path.to_path_buf(),
+        path: blame_path.to_path_buf(),
         rev: rev.map(str::to_owned),
     };
+    let mut right = DiffSide::new(new_title, new.as_deref().unwrap_or(""), editable, language)
+        .with_missing(new.is_none());
+    if new.is_some() {
+        right = right.with_blame(blame(None, path));
+    }
     let mut view = DiffView::new_with(
         DiffSide::new(old_title, old.as_deref().unwrap_or(""), None, language)
             .with_missing(old.is_none())
-            .with_blame(blame(Some(rev))),
-        DiffSide::new(t!("git-diff-side-worktree"), &new, None, language).with_blame(blame(None)),
+            .with_blame(blame(Some(rev), from)),
+        right,
         indent_heuristic,
     );
     view.snapshot_path = Some(path.to_path_buf());

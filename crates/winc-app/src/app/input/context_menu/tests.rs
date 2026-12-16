@@ -40,7 +40,7 @@ fn local_only_items_are_left_out_for_remote_files() {
         tree_menu(None, true, false, false),
         tab_menu((0, 0), 1, 3, SAVED_FILE, true, true, false),
         commit_file_menu(true, true, true, &[]),
-        log_file_menu(true, true, true),
+        log_file_menu(true, true, true, true),
     ];
     for menu in menus {
         let before = items(&menu);
