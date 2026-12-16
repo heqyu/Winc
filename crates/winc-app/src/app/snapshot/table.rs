@@ -488,3 +488,46 @@ fn comparing_two_table_files_opens_table_diff() {
     assert!(app.preview.table_layout.card.h > 0.0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn single_table_diff_still_navigates_with_arrows() {
+    use winc_preview::table::{Table, diff, read_delimited};
+
+    let old = Table {
+        sheets: vec![read_delimited("name,value\nA,1\nB,2\n", false)],
+    };
+    let new = Table {
+        sheets: vec![read_delimited("name,value\nA,1\nB,20\n", false)],
+    };
+    let diff = diff::compare(Some(&old), Some(&new));
+    assert_eq!(diff.changes(), 1);
+    let mut app = blank_app(false);
+    app.editor.show_table_diff_in(None, "数据.csv · 差异", "old", "new", diff, None);
+    app.relayout();
+    paint(&mut app);
+    // 默认选中唯一的改动格。
+    assert_eq!(selection(&app), ((0, 1), (0, 1)));
+    assert_eq!(app.table_diff_navigation(), (1, 1));
+    let next = app.preview.table_layout.diff_next;
+    let prev = app.preview.table_layout.diff_prev;
+    assert!(next.w > 0.0 && prev.w > 0.0);
+    // 点到别处后位置为 0 / 1，但箭头仍可点击，能跳回唯一的改动格。
+    let at = cell_center(&app, 0, 0);
+    click(&mut app, at);
+    paint(&mut app);
+    assert_eq!(selection(&app), ((0, 0), (0, 0)));
+    assert_eq!(app.table_diff_navigation(), (0, 1));
+    let next = app.preview.table_layout.diff_next;
+    click(&mut app, (next.x + next.w / 2.0, next.y + next.h / 2.0));
+    assert_eq!(selection(&app), ((0, 1), (0, 1)));
+    assert_eq!(app.table_diff_navigation(), (1, 1));
+    // 同样从 0 / 1 用上一处箭头定位。
+    let at = cell_center(&app, 0, 0);
+    click(&mut app, at);
+    paint(&mut app);
+    assert_eq!(app.table_diff_navigation(), (0, 1));
+    let prev = app.preview.table_layout.diff_prev;
+    click(&mut app, (prev.x + prev.w / 2.0, prev.y + prev.h / 2.0));
+    assert_eq!(selection(&app), ((0, 1), (0, 1)));
+    assert_eq!(app.table_diff_navigation(), (1, 1));
+}
