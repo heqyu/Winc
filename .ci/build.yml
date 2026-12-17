@@ -1,0 +1,71 @@
+# winc 构建流水线
+#
+# 触发方式：仅推送 v* 形式的 tag（如 v0.3.602）时触发。
+# 构建产物：winc + winc-pty（Linux x64 release），打包为 dist/winc-<version>-linux-x64.tar.gz 并归档。
+
+version: v2.0
+name: "winc 构建"
+
+on:
+  tag:
+    tags: [ "v*" ]
+
+stages:
+  - name: 构建
+    jobs:
+      build:
+        name: 构建 Linux x64
+        runs-on:
+          pool-name: docker
+          container:
+            image: mirrors.tencent.com/ci/tlinux3_ci:2.6.0
+        steps:
+          # Stream 不会自动拉取代码，必须显式 checkout
+          - checkout: self
+            name: 拉取当前代码库
+
+          - name: 准备构建环境
+            run: |
+              if command -v dnf >/dev/null 2>&1; then
+                dnf install -y \
+                  gcc gcc-c++ make pkgconf-pkg-config \
+                  libxkbcommon-devel wayland-devel \
+                  libX11-devel libXi-devel libXcursor-devel libXrandr-devel
+              else
+                yum install -y \
+                  gcc gcc-c++ make pkgconfig \
+                  libxkbcommon-devel wayland-devel \
+                  libX11-devel libXi-devel libXcursor-devel libXrandr-devel
+              fi
+
+              export PATH="$HOME/.cargo/bin:$PATH"
+              if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+                sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.99.1
+              fi
+              rustc --version
+              cargo --version
+
+          - name: 构建
+            run: |
+              export PATH="$HOME/.cargo/bin:$PATH"
+
+              VERSION="${{ ci.branch }}"
+              VERSION="${VERSION#v}"
+              echo "构建版本: ${VERSION}"
+
+              cargo build --release --locked -p winc -p winc-pty
+
+              test -f target/release/winc
+              test -f target/release/winc-pty
+
+              mkdir -p dist
+              tar -czf "dist/winc-${VERSION}-linux-x64.tar.gz" -C target/release winc winc-pty
+              ls -lh dist
+
+              echo "::set-variable name=ARTIFACT_VERSION::${VERSION}"
+
+          - name: 归档构建产物
+            uses: UploadArtifactory@1.*
+            with:
+              filePath: "dist/winc-*.tar.gz"
