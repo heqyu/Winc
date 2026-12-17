@@ -9,6 +9,7 @@ cmd-go-to-implementation = Go to Implementation
 cmd-go-to-supertypes = Go to Supertypes
 cmd-go-to-declaration = Go to Declaration
 cmd-switch-header-source = Switch Header/Source
+cmd-go-to-related-file = Go to Related File
 cmd-go-to-type-definition = Go to Type Definition
 cmd-open-link = Open Link
 cmd-find-references = Find References
@@ -46,6 +47,7 @@ cmd-save-all = Save All
 cmd-close-tab = Close Tab
 cmd-close-other-tabs = Close Other Tabs
 cmd-close-all-tabs = Close All Tabs
+cmd-toggle-pin-tab = Toggle Pin Tab
 cmd-reopen-closed = Reopen Closed Tab
 cmd-split-right = Split Right
 cmd-split-down = Split Down
@@ -281,6 +283,7 @@ cmd-next-diff-file = Next File
 cmd-previous-diff-file = Previous File
 cmd-toggle-diff-layout = Toggle Inline Diff
 cmd-git-show-changes = Git: Show Changes
+cmd-diff-open-source = Diff: Jump to Source
 cmd-git-show-all-changes = Git: Show Uncommitted Changes
 cmd-git-toggle-combined-diff = Git: Toggle Combined Diff View
 cmd-changes-show-diff = Git: Show Diff of Selected Change
@@ -319,6 +322,7 @@ cmd-git-compare-with-previous = Git: Compare with Previous Version
 cmd-git-selection-history = Git: Show History for Selection
 cmd-git-blame = Git: Blame
 cmd-show-commit = Git: Commit…
+cmd-git-focus-changes = Git: Focus Changes
 cmd-git-revert-change = Git: Roll Back Change at Cursor
 cmd-toggle-terminal = Focus or Hide Terminal
 cmd-toggle-terminal-panel = Terminal: Show or Hide Panel
@@ -393,6 +397,7 @@ cmd-cli-usage =
       winc                  Restore the last opened folder
       winc .                Open the current folder
       winc file:line[:col]  Open a file and go to that line; a range also works (file:10-20)
+      winc file line [col]  Go to a line and optional column unless the numbers name existing paths
       winc new-file         Open a file that doesn’t exist yet; it’s created on save
       winc ssh://host/folder [ssh://host/file:line[:col]]
                             Open a folder on a remote host and files in it (needs the Remote module)

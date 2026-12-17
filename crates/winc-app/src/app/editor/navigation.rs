@@ -139,10 +139,16 @@ impl Navigation {
 
 impl App {
     /// 把当前标签和光标位置记入后退、前进的历史，每处理完一批事件调用一次。
+    ///
+    /// 尚未读完的标签不记录。
     pub(in crate::app) fn track_navigation(&mut self) {
         let Some(doc) = self.editor.active() else {
             return;
         };
+        // 正在读取的标签只有空的占位内容，光标位置不是真实位置：读完之后再记。已标记的跳转保留。
+        if doc.is_pending() {
+            return;
+        }
         // 键盘在表格上时记录选中的单元格；表格没有文字光标，选中的格随点击、按键和查找移动。
         let cell = if self.table_find_subject() {
             self.editor
