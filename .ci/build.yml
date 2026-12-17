@@ -1,8 +1,9 @@
 # winc 构建流水线
 #
 # 触发方式：仅推送 v* 形式的 tag（如 v0.3.602）时触发。
-# 构建产物：winc + winc-pty（Linux x64 release），打包为 dist/winc-<version>-linux-x64.tar.gz 并归档，
-# 同时将标签发布为 Release 并上传该附件。
+# 构建目标：x86_64-pc-windows-msvc（Linux 容器中使用 cargo-xwin 交叉编译）。
+# 构建产物：winc.exe、winc-pty.exe、conpty.dll、OpenConsole.exe，以及
+# Winc-<version>-windows-x64-portable.zip；归档后同时将标签发布为 Release 并上传 portable zip。
 #
 # 使用前需在 Stream 凭据管理中创建 Password 类型凭据 git_private_token，
 # 值为有 Releases API 与附件上传权限的工蜂个人访问令牌。
@@ -18,7 +19,7 @@ stages:
   - name: 构建
     jobs:
       build:
-        name: 构建 Linux x64
+        name: 构建 Windows x64
         runs-on:
           pool-name: docker
           container:
@@ -31,15 +32,15 @@ stages:
           - name: 准备构建环境
             run: |
               if command -v dnf >/dev/null 2>&1; then
-                dnf install -y \
-                  gcc gcc-c++ make pkgconf-pkg-config \
-                  libxkbcommon-devel wayland-devel \
-                  libX11-devel libXi-devel libXcursor-devel libXrandr-devel
+                dnf install -y clang lld zip unzip
               else
-                yum install -y \
-                  gcc gcc-c++ make pkgconfig \
-                  libxkbcommon-devel wayland-devel \
-                  libX11-devel libXi-devel libXcursor-devel libXrandr-devel
+                yum install -y clang lld zip unzip
+              fi
+              if ! command -v clang-cl >/dev/null 2>&1; then
+                ln -sf "$(command -v clang)" /usr/local/bin/clang-cl
+              fi
+              if ! command -v lld-link >/dev/null 2>&1; then
+                ln -sf "$(command -v lld)" /usr/local/bin/lld-link
               fi
 
               export PATH="$HOME/.cargo/bin:$PATH"
@@ -47,36 +48,75 @@ stages:
                 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
                 sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.99.1
               fi
+              rustup target add x86_64-pc-windows-msvc
+              rustup component add llvm-tools || true
+              if ! command -v cargo-xwin >/dev/null 2>&1; then
+                cargo install --locked cargo-xwin
+              fi
+
               rustc --version
               cargo --version
+              cargo xwin build --help >/dev/null
+              clang-cl --version | head -n 2
 
           - name: 构建
             run: |
               export PATH="$HOME/.cargo/bin:$PATH"
 
-              VERSION="${{ ci.branch }}"
-              VERSION="${VERSION#v}"
+              if [ "${{ ci.event }}" = "tag_push" ]; then
+                VERSION="${{ ci.branch }}"
+                VERSION="${VERSION#v}"
+              else
+                VERSION="$(tr -d '\r\n' < VERSION)"
+              fi
               echo "构建版本: ${VERSION}"
 
-              cargo build --release --locked -p winc -p winc-pty
+              cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p winc -p winc-pty
 
-              test -f target/release/winc
-              test -f target/release/winc-pty
+              test -f target/x86_64-pc-windows-msvc/release/winc.exe
+              test -f target/x86_64-pc-windows-msvc/release/winc-pty.exe
 
               mkdir -p dist
-              tar -czf "dist/winc-${VERSION}-linux-x64.tar.gz" -C target/release winc winc-pty
+              cp target/x86_64-pc-windows-msvc/release/winc.exe dist/
+              cp target/x86_64-pc-windows-msvc/release/winc-pty.exe dist/
+
+              # 终端宿主文件来自微软 NuGet 包（与 release/windows/conpty.ps1 固定版本和 sha256 一致）
+              CONPTY_VERSION=1.25.260930003
+              CONPTY_SHA=02b07b349af66d801159bdf9e440d4a1ce78bb951f37fc8609731665afdae7ee
+              curl -fsSL "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$CONPTY_VERSION/microsoft.windows.console.conpty.$CONPTY_VERSION.nupkg" -o /tmp/conpty.nupkg
+              echo "$CONPTY_SHA  /tmp/conpty.nupkg" | sha256sum -c -
+              unzip -o -j /tmp/conpty.nupkg \
+                "runtimes/win-x64/native/conpty.dll" \
+                "build/native/runtimes/x64/OpenConsole.exe" \
+                -d dist/
               ls -lh dist
 
               echo "::set-variable name=ARTIFACT_VERSION::${VERSION}"
 
+          - name: 打包 portable zip
+            run: |
+              VERSION="${{ variables.ARTIFACT_VERSION }}"
+              STAGE=/tmp/winc-portable
+              rm -rf "$STAGE"
+              mkdir -p "$STAGE/bin" "$STAGE/data"
+              cp dist/winc.exe dist/winc-pty.exe dist/conpty.dll dist/OpenConsole.exe "$STAGE/"
+              cp release/windows/winc.cmd "$STAGE/bin/winc.cmd"
+              tr -d '\r' < release/windows/winc > "$STAGE/bin/winc"
+              cp release/windows/portable-data-readme.txt "$STAGE/data/README.txt"
+              cp LICENSE NOTICE "$STAGE/"
+              WORKSPACE="$(pwd)"
+              (cd "$STAGE" && zip -r -q "${WORKSPACE}/dist/Winc-${VERSION}-windows-x64-portable.zip" .)
+              ls -lh dist
+
           - name: 归档构建产物
             uses: UploadArtifactory@1.*
             with:
-              filePath: "dist/winc-*.tar.gz"
+              filePath: "dist/*"
 
-          # ===== 以下为 tag 发布部分 =====
+          # ===== 以下为 tag 发布部分（手动触发时跳过） =====
 
           - name: 准备 gitbranchop 运行环境
+            if: ci.event == tag_push
             run: |
               if ! command -v pip >/dev/null 2>&1; then
                 if ! command -v pip3 >/dev/null 2>&1; then
@@ -103,6 +143,7 @@ stages:
               cp /root/.pip/pip.conf /etc/pip.conf
 
           - name: 将标签标记为 Release
+            if: ci.event == tag_push
             env:
               GIT_PRIVATE_TOKEN: ${{ settings.git_private_token.password }}
             run: |
@@ -114,13 +155,15 @@ stages:
                 --data-urlencode "description=winc ${{ variables.ARTIFACT_VERSION }} 由 Stream 流水线自动发布"
 
           - name: 准备 Release 附件
+            if: ci.event == tag_push
             run: |
               # gitbranchop 从工作空间根目录读取附件
-              ARTIFACT="winc-${{ variables.ARTIFACT_VERSION }}-linux-x64.tar.gz"
+              ARTIFACT="Winc-${{ variables.ARTIFACT_VERSION }}-windows-x64-portable.zip"
               cp "dist/${ARTIFACT}" "./${ARTIFACT}"
               ls -lh "./${ARTIFACT}"
 
           - name: 上传附件到 Release
+            if: ci.event == tag_push
             uses: gitbranchop@3.*
             with:
               git_type: git_woa
@@ -129,4 +172,4 @@ stages:
               repositoryUrl: "https://git.woa.com/${{ ci.repo }}"
               ld_selectop: upload_one_attachment
               ld_input_branch: "${{ ci.branch }}"
-              ld_input_upload_file_name: "winc-${{ variables.ARTIFACT_VERSION }}-linux-x64.tar.gz"
+              ld_input_upload_file_name: "Winc-${{ variables.ARTIFACT_VERSION }}-windows-x64-portable.zip"
