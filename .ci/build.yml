@@ -1,7 +1,11 @@
 # winc 构建流水线
 #
 # 触发方式：仅推送 v* 形式的 tag（如 v0.3.602）时触发。
-# 构建产物：winc + winc-pty（Linux x64 release），打包为 dist/winc-<version>-linux-x64.tar.gz 并归档。
+# 构建产物：winc + winc-pty（Linux x64 release），打包为 dist/winc-<version>-linux-x64.tar.gz 并归档，
+# 同时将标签发布为 Release 并上传该附件。
+#
+# 使用前需在 Stream 凭据管理中创建 Password 类型凭据 git_private_token，
+# 值为有 Releases API 与附件上传权限的工蜂个人访问令牌。
 
 version: v2.0
 name: "winc 构建"
@@ -69,3 +73,60 @@ stages:
             uses: UploadArtifactory@1.*
             with:
               filePath: "dist/winc-*.tar.gz"
+
+          # ===== 以下为 tag 发布部分 =====
+
+          - name: 准备 gitbranchop 运行环境
+            run: |
+              if ! command -v pip >/dev/null 2>&1; then
+                if ! command -v pip3 >/dev/null 2>&1; then
+                  # 工作区镜像预置的公网 PPA 在内网会 403，只使用内网 sources.list
+                  APT_OPTS="-o Dir::Etc::sourcelist=sources.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0"
+                  if ! (apt-get $APT_OPTS update -qq && apt-get $APT_OPTS install -y -qq python3-pip); then
+                    curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
+                    python3 /tmp/get-pip.py
+                  fi
+                fi
+                if ! command -v pip >/dev/null 2>&1 && command -v pip3 >/dev/null 2>&1; then
+                  ln -sf "$(command -v pip3)" /usr/local/bin/pip
+                fi
+              fi
+              if ! command -v python >/dev/null 2>&1; then
+                ln -sf "$(command -v python3)" /usr/local/bin/python
+              fi
+              mkdir -p /root/.pip
+              {
+                echo '[global]'
+                echo 'index-url = https://mirrors.tencent.com/pypi/simple/'
+                echo 'trusted-host = mirrors.tencent.com'
+              } > /root/.pip/pip.conf
+              cp /root/.pip/pip.conf /etc/pip.conf
+
+          - name: 将标签标记为 Release
+            env:
+              GIT_PRIVATE_TOKEN: ${{ settings.git_private_token.password }}
+            run: |
+              REPO=$(printf '%s' "${{ ci.repo }}" | sed 's|/|%2F|g')
+              TAG=$(printf '%s' "${{ ci.branch }}" | sed 's|/|%2F|g')
+              curl -fsS -X PUT "https://git.woa.com/api/v3/projects/$REPO/releases/$TAG" \
+                -H "PRIVATE-TOKEN: $GIT_PRIVATE_TOKEN" \
+                --data-urlencode "type=release" \
+                --data-urlencode "description=winc ${{ variables.ARTIFACT_VERSION }} 由 Stream 流水线自动发布"
+
+          - name: 准备 Release 附件
+            run: |
+              # gitbranchop 从工作空间根目录读取附件
+              ARTIFACT="winc-${{ variables.ARTIFACT_VERSION }}-linux-x64.tar.gz"
+              cp "dist/${ARTIFACT}" "./${ARTIFACT}"
+              ls -lh "./${ARTIFACT}"
+
+          - name: 上传附件到 Release
+            uses: gitbranchop@3.*
+            with:
+              git_type: git_woa
+              code_auth_type: MANUAL_INPUT
+              git_private_token: "${{ settings.git_private_token.password }}"
+              repositoryUrl: "https://git.woa.com/${{ ci.repo }}"
+              ld_selectop: upload_one_attachment
+              ld_input_branch: "${{ ci.branch }}"
+              ld_input_upload_file_name: "winc-${{ variables.ARTIFACT_VERSION }}-linux-x64.tar.gz"
