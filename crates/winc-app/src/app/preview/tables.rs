@@ -453,7 +453,11 @@ impl App {
             return true;
         }
         if self.preview.table_layout.card.contains(x, y) {
+            let count = self.click_count(x, y);
             self.begin_table_card_selection(x, y);
+            if count >= 2 {
+                self.expand_table_card_selection(count);
+            }
             self.pointer.drag = Drag::TableCard;
             return true;
         }
