@@ -38,7 +38,17 @@ fn local_only_items_are_left_out_for_remote_files() {
         tree_menu(Some(EntryKind::File), true, true, false),
         tree_selection_menu(2, true),
         tree_menu(None, true, false, false),
-        tab_menu((0, 0), 1, 3, SAVED_FILE, true, true, false),
+        tab_menu(
+            &[
+                winc_editor::Document::empty(winc_editor::DocumentId(1)),
+                winc_editor::Document::empty(winc_editor::DocumentId(2)),
+                winc_editor::Document::empty(winc_editor::DocumentId(3)),
+            ],
+            &[1],
+            SAVED_FILE,
+            true,
+            false,
+        ),
         commit_file_menu(true, true, true, &[]),
         log_file_menu(true, true, true, true),
     ];

@@ -400,7 +400,7 @@ impl CommandFrom<'_> {
             needs_root: command_references(command)
                 .any(|reference| reference == Reference::Context(ContextVariable::ProjectRoot)),
             needs_line: command_references(command)
-                .any(|reference| reference == Reference::Context(ContextVariable::FileLine)),
+                .any(|reference| matches!(reference, Reference::Context(v) if v.is_position())),
             needs_table: command_references(command).any(|reference| {
                 matches!(
                     reference,
