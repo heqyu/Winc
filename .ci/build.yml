@@ -1,7 +1,7 @@
 # winc 构建流水线
 #
 # 触发方式：仅推送 v* 形式的 tag（如 v0.3.602）时触发。
-# 构建目标：x86_64-pc-windows-msvc（Linux 容器中使用 cargo-xwin 交叉编译）。
+# 构建目标：x86_64-pc-windows-gnu（Linux 容器中使用 cargo-zigbuild + Zig 交叉编译）。
 # 构建产物：winc.exe、winc-pty.exe、conpty.dll、OpenConsole.exe，以及
 # Winc-<version>-windows-x64-portable.zip；归档后同时将标签发布为 Release 并上传 portable zip。
 #
@@ -32,15 +32,9 @@ stages:
           - name: 准备构建环境
             run: |
               if command -v dnf >/dev/null 2>&1; then
-                dnf install -y clang lld zip unzip
+                dnf install -y zip unzip xz
               else
-                yum install -y clang lld zip unzip
-              fi
-              if ! command -v clang-cl >/dev/null 2>&1; then
-                ln -sf "$(command -v clang)" /usr/local/bin/clang-cl
-              fi
-              if ! command -v lld-link >/dev/null 2>&1; then
-                ln -sf "$(command -v lld)" /usr/local/bin/lld-link
+                yum install -y zip unzip xz
               fi
 
               export PATH="$HOME/.cargo/bin:$PATH"
@@ -48,16 +42,25 @@ stages:
                 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
                 sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.99.1
               fi
-              rustup target add x86_64-pc-windows-msvc
-              rustup component add llvm-tools || true
-              if ! command -v cargo-xwin >/dev/null 2>&1; then
-                cargo install --locked cargo-xwin
+              rustup target add x86_64-pc-windows-gnu
+              if ! command -v cargo-zigbuild >/dev/null 2>&1; then
+                cargo install --locked cargo-zigbuild
               fi
+
+              ZIG_VERSION=0.17.1
+              ZIG_SHA=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+              if [ ! -x /opt/zig/zig ]; then
+                curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+                echo "$ZIG_SHA  /tmp/zig.tar.xz" | sha256sum -c -
+                mkdir -p /opt/zig
+                tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+              fi
+              ln -sf /opt/zig/zig /usr/local/bin/zig
 
               rustc --version
               cargo --version
-              cargo xwin build --help >/dev/null
-              clang-cl --version | head -n 2
+              zig version
+              cargo zigbuild --help >/dev/null
 
           - name: 构建
             run: |
@@ -71,14 +74,14 @@ stages:
               fi
               echo "构建版本: ${VERSION}"
 
-              cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p winc -p winc-pty
+              cargo zigbuild --release --locked --target x86_64-pc-windows-gnu -p winc -p winc-pty
 
-              test -f target/x86_64-pc-windows-msvc/release/winc.exe
-              test -f target/x86_64-pc-windows-msvc/release/winc-pty.exe
+              test -f target/x86_64-pc-windows-gnu/release/winc.exe
+              test -f target/x86_64-pc-windows-gnu/release/winc-pty.exe
 
               mkdir -p dist
-              cp target/x86_64-pc-windows-msvc/release/winc.exe dist/
-              cp target/x86_64-pc-windows-msvc/release/winc-pty.exe dist/
+              cp target/x86_64-pc-windows-gnu/release/winc.exe dist/
+              cp target/x86_64-pc-windows-gnu/release/winc-pty.exe dist/
 
               # 终端宿主文件来自微软 NuGet 包（与 release/windows/conpty.ps1 固定版本和 sha256 一致）
               CONPTY_VERSION=1.25.260930003
