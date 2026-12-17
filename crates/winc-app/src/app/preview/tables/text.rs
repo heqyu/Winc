@@ -360,6 +360,51 @@ impl App {
         }
     }
 
+    /// 双击（`count` 为 2）把卡片里的文字选区扩大为按下处的词，三击选中卡片里的全部文字。
+    pub(crate) fn expand_table_card_selection(&mut self, count: u8) {
+        let Some(selection) = self.preview.tables.card_text.as_ref() else {
+            return;
+        };
+        let Some(card) = self.preview.table_layout.card_text.as_ref() else {
+            return;
+        };
+        let (line_index, offset) = selection.head;
+        let Some(line) = card.lines.get(line_index) else {
+            return;
+        };
+        let chars: Vec<char> = line.chars().collect();
+        if chars.is_empty() {
+            return;
+        }
+        let (anchor, head) = if count >= 3 {
+            let last = card.lines.len().saturating_sub(1);
+            let last_chars = card.lines.get(last).map_or(0, |line| line.chars().count());
+            ((0usize, 0usize), (last, last_chars))
+        } else {
+            let is_word = |c: char| c.is_alphanumeric() || c == '_';
+            let at = offset.min(chars.len() - 1);
+            let (from, to) = if !is_word(chars[at]) {
+                (at, at + 1)
+            } else {
+                let mut from = at;
+                while from > 0 && is_word(chars[from - 1]) {
+                    from -= 1;
+                }
+                let mut to = at + 1;
+                while to < chars.len() && is_word(chars[to]) {
+                    to += 1;
+                }
+                (from, to)
+            };
+            ((line_index, from), (line_index, to))
+        };
+        if let Some(selection) = self.preview.tables.card_text.as_mut() {
+            selection.anchor = anchor;
+            selection.head = head;
+        }
+        self.request_redraw();
+    }
+
     /// 松开鼠标：卡片里只按下没有拖动时清掉空的文字选区。
     pub(crate) fn finish_table_card_drag(&mut self) {
         if let Some(selection) = self.preview.tables.card_text.as_ref()
