@@ -17,9 +17,10 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// 本机 Hy Jump 需要等待项目搜索和模型应答，普通语言服务器仍使用默认时限。
 pub(super) const HY_JUMP_NAVIGATION_TIMEOUT: Duration = Duration::from_secs(40);
 
-/// 重命名、执行命令与拉取诊断的时限（秒，30）。
+/// 重命名、执行命令、拉取诊断与搜索工作区符号的时限（秒，30）。
 ///
-/// 重命名与执行命令要遍历整个工作区，拉取诊断要检查文件及其依赖，耗时随项目规模增长，大型
+/// 重命名与执行命令要遍历整个工作区，拉取诊断要检查文件及其依赖，搜索工作区符号首次要建立
+/// 全工程的符号索引，耗时随项目规模增长，大型
 /// 项目常需数秒。重命名等待期间文档只读，用户可按 `Esc` 随时取消，因此取较长的上限，只防止
 /// 服务器无应答时一直等待。
 pub(super) const WORKSPACE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -281,7 +282,9 @@ impl App {
         &mut self,
         now: std::time::Instant,
     ) -> Option<std::time::Instant> {
-        let manifest = self.manifest_tick(now);
+        let manifest = (self.manifest_tick(now).into_iter())
+            .chain(self.lsp_workspace_symbols_tick(now))
+            .min();
         // 就地重命名期间不查询悬停说明、补全等：临时修改不发给服务器。
         if self.lsp_renaming() {
             return manifest;
