@@ -368,6 +368,16 @@ impl App {
         {
             self.load_project_plugins();
         }
+        // 项目配置（`.winc/config.json`）变化时重新读取工程只读设置。
+        if changes.rescan
+            || changes.paths.iter().any(|path| {
+                self.editor
+                    .root()
+                    .is_some_and(|root| path == &winc_config::project_config_path(root))
+            })
+        {
+            self.refresh_project_read_only();
+        }
         self.snippet_paths_changed(changes.rescan, &changes.paths);
         self.sync_documents(|path| changes.rescan || changes.paths.iter().any(|p| p == path));
         self.git_paths_changed(&changes);

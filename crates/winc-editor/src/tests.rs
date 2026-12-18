@@ -361,3 +361,41 @@ fn missing_files_from_the_command_line_open_as_new_files() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn project_read_only_locks_project_files_but_not_new_ones() {
+    let base = crate::test_util::scratch("project-read-only");
+    let existing = base.join("a.txt");
+    std::fs::write(&existing, "hello\n").unwrap();
+    let missing = base.join("new.txt");
+
+    let mut editor = Editor::default();
+    editor.open_folder(&base).unwrap();
+    editor.set_project_read_only(true);
+
+    let index = editor.open(&existing);
+    assert!(editor.documents[index].is_locked());
+    assert!(editor.documents[index].is_project_locked());
+    assert_eq!(
+        editor.documents[index].readonly_reason(),
+        Some(winc_i18n::t!("editor-readonly-project"))
+    );
+
+    // 新建的未命名文件仍可编辑。
+    let untitled = editor.new_untitled();
+    assert!(!editor.documents[untitled].is_locked());
+    assert!(!editor.documents[untitled].is_project_locked());
+
+    // 命令行为不存在的路径新建的文件仍可编辑。
+    let created = editor.open_tab_or_new(&missing);
+    assert!(editor.load(created));
+    assert!(editor.documents[created].is_new_file());
+    assert!(!editor.documents[created].is_locked());
+
+    // 关闭工程只读时解除。
+    editor.set_project_read_only(false);
+    assert!(!editor.documents[index].is_locked());
+    assert!(!editor.documents[index].is_project_locked());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

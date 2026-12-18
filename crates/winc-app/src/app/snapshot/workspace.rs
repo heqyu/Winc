@@ -13,6 +13,7 @@ mod panes;
 pub(super) mod picker;
 mod places;
 mod project;
+mod read_only;
 pub(super) mod search;
 mod search_dialog;
 pub(super) mod selection;

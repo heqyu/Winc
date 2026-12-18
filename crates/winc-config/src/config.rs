@@ -541,6 +541,9 @@ pub struct Config {
     /// 的写法；为 `None` 时使用默认的名单（`winc_search::DEFAULT_EXCLUDE`）。项目配置中的规则
     /// 追加在用户配置之后。
     pub files_exclude: Option<Vec<String>>,
+    /// 打开工程内的文件时默认设为只读（`files.readOnly`，只在项目配置中读取），默认为否；
+    /// 新建的未命名文件仍可编辑。
+    pub files_read_only: Option<bool>,
     /// 保存时是否删除行尾空白（`files.trimTrailingWhitespace`），默认为否；Markdown 文件不删，
     /// `.editorconfig` 写了的以它为准。
     pub files_trim_trailing_whitespace: Option<bool>,

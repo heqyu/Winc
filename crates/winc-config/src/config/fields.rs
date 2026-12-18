@@ -167,7 +167,7 @@ pub(super) const SECTIONS: &[(&str, &[Field])] = &[
 
 pub(super) const PROJECT_SECTIONS: &[(&str, &[Field])] = &[
     ("format", FORMAT),
-    ("files", FILES),
+    ("files", PROJECT_FILES),
     ("plugins", super::plugins::PROJECT_PLUGINS),
     ("lsp", PROJECT_LSP),
     ("window", WINDOW),
@@ -963,8 +963,10 @@ mod ai;
 use ai::AI;
 mod commands;
 mod editor;
+mod files;
 use commands::{commands_json, read_commands, read_server_commands, server_commands_json};
 use editor::EDITOR;
+use files::{FILES, PROJECT_FILES};
 pub(super) mod hosts;
 use hosts::{hosts_json, read_env, read_hosts, read_trimmed};
 mod network;
@@ -1194,37 +1196,6 @@ const KEYBOARD: &[Field] = &[
                 let object = config.shortcuts.iter().map(|(k, v)| (k.clone(), keys(v)));
                 Json::Object(object.collect())
             })
-        },
-    },
-];
-
-/// `files` 一节，用户配置和项目配置共用。
-pub(super) const FILES: &[Field] = &[
-    bool_field!("trimTrailingWhitespace", files_trim_trailing_whitespace),
-    bool_field!("insertFinalNewline", files_insert_final_newline),
-    Field {
-        key: "exclude",
-        hint: Hint::Array,
-        read: |config, value, name, problems| {
-            let Some(items) = value.as_array() else {
-                problems.push(t!("config-not-array", name = name));
-                return;
-            };
-            let strings = items.iter().enumerate().filter_map(|(index, item)| {
-                let problems = &mut problems.index(index);
-                let text = item.as_str();
-                if text.is_none() {
-                    problems.push(t!("config-item-not-string", name = name));
-                }
-                text.map(str::to_owned)
-            });
-            config.files_exclude = Some(strings.collect());
-        },
-        write: |config| {
-            let patterns = config.files_exclude.as_ref()?;
-            Some(Json::Array(
-                patterns.iter().cloned().map(Json::String).collect(),
-            ))
         },
     },
 ];

@@ -568,6 +568,8 @@ pub struct Document {
     pub readonly: bool,
     /// 用户是否把文档设为只读：不接受编辑，已有的修改仍可保存。
     locked: bool,
+    /// 工程配置（`files.readOnly`）是否把文档设为只读：打开工程内的文件时默认只读。
+    project_locked: bool,
     /// 标签是否固定：固定的标签排在最左边，批量关闭时保留。
     pinned: bool,
     /// 用户是否锁定了 Markdown 预览里的编辑：只在只看预览时有效，换到源代码或分栏即解除。
@@ -755,6 +757,7 @@ impl Document {
             tab_width_override: None,
             readonly: false,
             locked: false,
+            project_locked: false,
             pinned: false,
             preview_locked: false,
             all_locked: false,
@@ -1003,9 +1006,24 @@ impl Document {
         self.text.is_large()
     }
 
-    /// 用户是否把文档设为只读。
+    /// 用户是否把文档设为只读（含工程只读）。
     pub fn is_locked(&self) -> bool {
+        self.locked || self.project_locked
+    }
+
+    /// 用户自己是否把文档设为只读（不含工程只读）。
+    pub fn is_locked_by_user(&self) -> bool {
         self.locked
+    }
+
+    /// 工程配置是否把文档设为只读。
+    pub fn is_project_locked(&self) -> bool {
+        self.project_locked
+    }
+
+    /// 由工程配置把文档设为只读或恢复；与用户自己的只读各自独立。
+    pub fn set_project_locked(&mut self, locked: bool) {
+        self.project_locked = locked;
     }
 
     /// 用户能否切换文档的只读状态：因自身的状态而只读的文档不能。
@@ -1023,9 +1041,12 @@ impl Document {
         self.pinned = pinned;
     }
 
-    /// 由用户把文档设为只读或恢复为可以编辑。
+    /// 由用户把文档设为只读或恢复为可以编辑；恢复时一并解除工程只读。
     pub fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
+        if !locked {
+            self.project_locked = false;
+        }
     }
 
     /// 是否正在只看 Markdown 的预览、可以锁定预览里的编辑：文档自身可以编辑，窗口也没有把全部
@@ -1057,9 +1078,12 @@ impl Document {
         self.all_locked = locked;
     }
 
-    /// 是否被用户或预览模式锁定为只读。
+    /// 是否被用户、工程或预览模式锁定为只读。
     pub(crate) fn is_user_locked(&self) -> bool {
-        self.locked || self.all_locked || (self.preview_locked && self.rendered)
+        self.locked
+            || self.project_locked
+            || self.all_locked
+            || (self.preview_locked && self.rendered)
     }
 
     /// 是否是仅因「存在超长行」而只读打开的 UTF-8 大文件（不含用户锁定、预览、二进制等情况）。
@@ -1081,22 +1105,24 @@ impl Document {
                 .then(|| t!("editor-readonly-long-lines"))
         };
         let locked = || self.locked.then(|| t!("editor-readonly-locked"));
+        let project = || self.project_locked.then(|| t!("editor-readonly-project"));
         let all = || self.all_locked.then(|| t!("editor-readonly-all"));
         let preview =
             || (self.preview_locked && self.rendered).then(|| t!("editor-readonly-preview-locked"));
         self.unwritable_reason()
             .or_else(overlong)
             .or_else(locked)
+            .or_else(project)
             .or_else(all)
             .or_else(preview)
     }
 
     /// 应用不由用户发起的事务（磁盘上的新内容、备份中的内容），不受用户设置的只读限制。
     pub(crate) fn apply_unlocked(&mut self, transaction: Transaction) {
-        let held = (self.locked, self.all_locked);
-        (self.locked, self.all_locked) = (false, false);
+        let held = (self.locked, self.project_locked, self.all_locked);
+        (self.locked, self.project_locked, self.all_locked) = (false, false, false);
         self.apply(transaction);
-        (self.locked, self.all_locked) = held;
+        (self.locked, self.project_locked, self.all_locked) = held;
     }
 
     /// 返回文档因自身的状态而只读的原因（显示给用户），此时也不能保存。
@@ -1357,7 +1383,7 @@ impl Document {
 
     /// [`Document::apply`] 与 [`Document::amend`] 的实现。
     fn apply_as(&mut self, transaction: Transaction, amend: bool) {
-        if self.readonly || self.locked || self.all_locked {
+        if self.readonly || self.locked || self.project_locked || self.all_locked {
             return;
         }
         let transaction = self.leave_provisional_for(transaction);

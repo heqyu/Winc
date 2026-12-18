@@ -83,11 +83,12 @@ impl App {
 
     /// 按已知的项目配置为 `root` 登记规则，返回规则是否与之前不同。
     fn apply_exclude(&mut self, root: &Path) -> bool {
-        let (project, color) = if winc_backend::is_remote(root) {
+        let (project, color, read_only) = if winc_backend::is_remote(root) {
             let config = self.remote_project(root);
             (
                 config.and_then(|config| config.files_exclude.clone()),
                 config.and_then(|config| config.window_color),
+                config.and_then(|config| config.files_read_only),
             )
         } else {
             let started = self.lsp_enabled().then(std::time::SystemTime::now);
@@ -120,7 +121,9 @@ impl App {
                     );
                 }
             }
-            config.map_or((None, None), |c| (c.files_exclude, c.window_color))
+            config.map_or((None, None, None), |c| {
+                (c.files_exclude, c.window_color, c.files_read_only)
+            })
         };
         let previous = match color {
             Some(rgb) => self.status.colors.insert(root.to_owned(), rgb),
@@ -129,6 +132,7 @@ impl App {
         if previous != color {
             self.request_redraw();
         }
+        self.apply_project_read_only(root, read_only);
         let patterns = match (&self.config.files_exclude, project) {
             (None, None) => None,
             (user, project) => {
@@ -152,6 +156,44 @@ impl App {
         changed
     }
 
+    /// 设置 `root` 的工程只读（`files.readOnly`）：工程内的文件打开时默认只读。
+    ///
+    /// 打开或关闭开关时更新工程内已打开的文档；新建的未命名文件不受影响。
+    fn apply_project_read_only(&mut self, root: &Path, read_only: Option<bool>) {
+        let on = read_only == Some(true);
+        if self.editor.root() == Some(root) {
+            self.set_project_read_only(on);
+        }
+    }
+
+    /// 设置当前窗口的工程只读（`files.readOnly`），有变化时请求重绘。
+    fn set_project_read_only(&mut self, on: bool) {
+        if self.editor.project_read_only() == on {
+            return;
+        }
+        self.editor.set_project_read_only(on);
+        self.request_redraw();
+    }
+
+    /// 按当前打开的目录的项目配置（`.winc/config.json` 的 `files.readOnly`）设置工程只读。
+    ///
+    /// 在打开或切换目录、窗口就绪时重新读取；远端的目录取最近一次后台读到的配置。
+    pub(crate) fn refresh_project_read_only(&mut self) {
+        let Some(root) = self.editor.root().map(Path::to_path_buf) else {
+            self.editor.set_project_read_only(false);
+            return;
+        };
+        let read_only = if winc_backend::is_remote(&root) {
+            self.remote_project(&root)
+                .and_then(|config| config.files_read_only)
+        } else {
+            Config::load_project(&root)
+                .and_then(|(config, _)| config)
+                .and_then(|config| config.files_read_only)
+        };
+        self.set_project_read_only(read_only == Some(true));
+    }
+
     /// 为打开的各个目录重新登记规则，返回是否因规则变化而重新列出了文件和搜索结果。
     pub(in crate::app) fn refresh_exclude(&mut self) -> bool {
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
@@ -161,6 +203,7 @@ impl App {
         for folder in self.extra_folders() {
             changed |= self.register_exclude(&folder);
         }
+        self.refresh_project_read_only();
         if changed {
             self.relist_excluded();
         }

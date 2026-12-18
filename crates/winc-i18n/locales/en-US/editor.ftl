@@ -243,6 +243,7 @@ editor-readonly-previewing = Previewing; switch to the source to edit
 editor-readonly-tab = This tab is read-only
 editor-readonly-all = All files are set to read-only
 editor-readonly-locked = The file is set to read-only
+editor-readonly-project = The project is set to read-only
 editor-readonly-binary = Binary file; opened as read-only
 editor-readonly-long-lines = The file has lines longer than 16 MB; opened as read-only
 editor-readonly-not-utf8 = The file isn’t UTF-8 encoded; opened as read-only

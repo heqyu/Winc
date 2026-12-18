@@ -134,6 +134,23 @@ fn project_configs_accept_format_and_file_settings_and_reject_editor_settings() 
 }
 
 #[test]
+fn project_configs_read_files_read_only_only_in_project_config() {
+    let path = Path::new(".winc/config.json");
+    let (project, problems) = Config::parse_at(path, r#"{"files":{"readOnly":true}}"#, true);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(project.unwrap().files_read_only, Some(true));
+
+    // 默认关闭（未写时不读为只读）。
+    let (default, _) = Config::parse_at(path, r#"{"files":{}}"#, true);
+    assert_eq!(default.unwrap().files_read_only, None);
+
+    // 用户配置不认这个键：只在项目配置中读取。
+    let (user, problems) = Config::parse(r#"{"files":{"readOnly":true}}"#);
+    assert_eq!(user.files_read_only, None);
+    assert!(!problems.is_empty());
+}
+
+#[test]
 fn saving_keeps_keys_this_version_does_not_know() {
     let dir = std::env::temp_dir().join(format!("winc-config-merge-{}", std::process::id()));
     let path = dir.join("config.json");

@@ -441,6 +441,7 @@ impl App {
     pub(super) fn folder_opened(&mut self) {
         self.prune_config_problems();
         self.reset_folder_views();
+        self.refresh_project_read_only();
         self.watch_folder();
         self.set_sidebar(true);
         if self.panels.sidebar.view == SidebarView::Search
@@ -467,6 +468,7 @@ impl App {
             });
         }
         self.editor.workspace = None;
+        self.editor.set_project_read_only(false);
         self.prune_config_problems();
         self.disk.restoring = None;
         // 放开这个目录的备份锁（见 `release_folder_lock`）。留下的未命名文档之后备份到没有目录的
@@ -717,7 +719,7 @@ impl App {
         let sidebar_hidden = !self.panels.sidebar.visible;
         let outline_open = self.panels.outline.open;
         let outline_height = self.panels.outline.height;
-        let locked = (self.editor.documents.iter()).filter(|doc| doc.is_locked());
+        let locked = (self.editor.documents.iter()).filter(|doc| doc.is_locked_by_user());
         let readonly = locked.filter_map(|doc| doc.path.clone()).collect();
         let readonly_all = self.editor.all_locked();
         let pinned = (self.editor.documents.iter())

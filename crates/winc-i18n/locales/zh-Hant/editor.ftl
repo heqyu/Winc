@@ -204,6 +204,7 @@ editor-readonly-previewing = 正在預覽，切換到原始碼後才能編輯
 editor-readonly-tab = 此分頁為只讀
 editor-readonly-all = 所有檔案已設為只讀
 editor-readonly-locked = 檔案已設為只讀
+editor-readonly-project = 專案已設為只讀
 editor-readonly-binary = 二進位制檔案，已以只讀方式開啟
 editor-readonly-long-lines = 檔案中有超過 16 MB 的行，已以只讀方式開啟
 editor-readonly-not-utf8 = 檔案不是 UTF-8 編碼，已以只讀方式開啟

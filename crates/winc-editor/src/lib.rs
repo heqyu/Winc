@@ -93,6 +93,8 @@ pub struct Editor {
     render_controls: bool,
     /// 读好的 CSV、TSV 是否设为只读（见 [`Self::set_lock_tables`]）。
     lock_tables: bool,
+    /// 工程配置是否要求工程内的文件默认只读（`files.readOnly`）。
+    project_read_only: bool,
     /// 已经从磁盘读好过一次的文档：重新读取（换编码、以文本打开）时不再套用打开时的默认只读。
     loaded: std::collections::HashSet<DocumentId>,
     /// 窗口中当前字体的宽字符步进。
@@ -137,6 +139,7 @@ impl Default for Editor {
             align_columns: true,
             render_controls: true,
             lock_tables: true,
+            project_read_only: false,
             loaded: Default::default(),
             advance: winc_core::text::Advance::GRID,
             tab_width: 4,
@@ -367,6 +370,15 @@ impl Editor {
             .is_some_and(winc_preview::table::is_delimited);
         if first && self.lock_tables && table && !new && doc.unsupported.is_none() {
             doc.set_locked(true);
+        }
+        // 工程只读：打开工程内的文件默认只读，新建的文件仍可编辑。
+        let in_project = doc.path.as_deref().is_some_and(|path| {
+            self.workspace
+                .as_ref()
+                .is_some_and(|ws| ws.folder_of(path).is_some())
+        });
+        if first && self.project_read_only && in_project && !new && doc.unsupported.is_none() {
+            doc.set_project_locked(true);
         }
         Some(index)
     }
@@ -919,6 +931,32 @@ impl Editor {
         self.lock_tables = lock;
     }
 
+    /// 设置工程内的文件是否默认只读（工程配置 `files.readOnly`）。
+    ///
+    /// 打开开关时把已经读好的工程内文件设为只读；关闭时解除工程只读。之后打开或读好的文件
+    /// 按新值处理；新建的未命名文件和新文件始终可编辑。
+    pub fn set_project_read_only(&mut self, read_only: bool) {
+        if self.project_read_only == read_only {
+            return;
+        }
+        self.project_read_only = read_only;
+        for document in &mut self.documents {
+            if !document.is_pending() && !document.is_new_file() {
+                let inside = document.path.as_deref().is_some_and(|path| {
+                    self.workspace
+                        .as_ref()
+                        .is_some_and(|ws| ws.folder_of(path).is_some())
+                });
+                document.set_project_locked(read_only && inside);
+            }
+        }
+    }
+
+    /// 工程内的文件是否默认只读（工程配置 `files.readOnly`）。
+    pub fn project_read_only(&self) -> bool {
+        self.project_read_only
+    }
+
     /// 新建一个未命名的空文档并切换到对应标签，返回标签序号（从 0 起）。
     pub fn new_untitled(&mut self) -> usize {
         let id = self.allocate_id();
@@ -1330,7 +1368,8 @@ fn replace_document(
     if let (Some(old), Some(new)) = (slot.diff.as_deref(), fresh.diff.as_deref_mut()) {
         new.keep_blame(old);
     }
-    fresh.set_locked(slot.is_locked());
+    fresh.set_locked(slot.is_locked_by_user());
+    fresh.set_project_locked(slot.is_project_locked());
     fresh.set_pinned(slot.is_pinned());
     fresh.set_all_locked(slot.all_locked());
     fresh.set_align_columns(slot.aligns_columns());
